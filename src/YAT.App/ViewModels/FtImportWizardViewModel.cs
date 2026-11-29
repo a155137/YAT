@@ -157,11 +157,14 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
     private CancellationTokenSource? _backgroundCts;
     private CancellationTokenSource? _importCts;
+    private Task _currentDiscoveryTask = Task.CompletedTask;
     private long _discoveryGeneration;
     private long _scanGeneration;
     private bool _suppressStageCallback;
     private bool _suppressProfileCallback;
     private bool _disposed;
+
+    internal Task CurrentDiscoveryTask => _currentDiscoveryTask;
 
     public FtImportWizardViewModel(
         IImportProfileStore profileStore,
@@ -396,6 +399,9 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         }
         else
         {
+            CancelBackgroundOperations();
+            _discoveryGeneration++;
+            IsBusy = false;
             ClearDiscoveryPresentation();
         }
     }
@@ -868,7 +874,14 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         _importCts = null;
     }
 
-    private async Task RunDiscoveryAsync()
+    private Task RunDiscoveryAsync()
+    {
+        var task = RunDiscoveryCoreAsync();
+        _currentDiscoveryTask = task;
+        return task;
+    }
+
+    private async Task RunDiscoveryCoreAsync()
     {
         if (SelectedProfile is not { } profile || !HasSources)
         {

@@ -458,6 +458,7 @@ public sealed class FtImportWizardViewModelTests : IDisposable
         var addTask = vm.AddFolderFromPathAsync(Path.Combine(_tempDir, "scale800"));
         vm.SelectedProfile = p2;
         await addTask;
+        await vm.CurrentDiscoveryTask;
         Assert.Equal("P2", vm.SelectedProfile!.Name);
 
         await vm.NextCommand.ExecuteAsync(null);
@@ -567,5 +568,38 @@ public sealed class FtImportWizardViewModelTests : IDisposable
         Assert.Contains("*.csv", defaultFilters[0].Patterns!);
         Assert.Contains("*.Reg.zip", defaultFilters[0].Patterns!);
         Assert.Equal(Avalonia.Platform.Storage.FilePickerFileTypes.All.Patterns, defaultFilters[1].Patterns);
+    }
+
+    [Fact]
+    public async Task RapidProfileChangeDuringDiscovery_SettlesDeterministicallyOnLatestProfile()
+    {
+        WriteCsv("race_det", NameOf("LOTA", "F1", 1), "UNIT_ID,SOFT_BIN,SITE_NUM,M1", "1,01,0,1.0");
+        var p1 = CreateProfile("P1");
+        var p2 = CreateProfile("P2");
+        var (lifecycle, store, dialogs) = await StartLifecycleAsync(p1, p2);
+
+        using var vm = new FtImportWizardViewModel(store, dialogs, lifecycle.CurrentSession!, ["Sheet1"]);
+        await vm.InitializeAsync(Token);
+
+        for (var i = 0; i < 10; i++)
+        {
+            var addTask = vm.AddFolderFromPathAsync(Path.Combine(_tempDir, "race_det"));
+            vm.SelectedProfile = i % 2 == 0 ? p2 : p1;
+            await addTask;
+            await vm.CurrentDiscoveryTask;
+
+            Assert.False(vm.IsBusy);
+            Assert.True(vm.CanGoNext);
+            Assert.Single(vm.LotGroups);
+        }
+
+        // Clearing SelectedProfile mid-discovery cancels in-flight discovery without leaving stale results.
+        var inFlight = vm.AddFolderFromPathAsync(Path.Combine(_tempDir, "race_det"));
+        vm.SelectedProfile = null;
+        await inFlight;
+        await vm.CurrentDiscoveryTask;
+        Assert.False(vm.IsBusy);
+        Assert.False(vm.CanGoNext);
+        Assert.Empty(vm.LotGroups);
     }
 }
