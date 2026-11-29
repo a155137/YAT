@@ -578,7 +578,8 @@ public sealed class FtSchemaPreparationService
             frozenComposites[i] = new ResolvedCompositePlan(
                 plan.RawColumnIndex,
                 plan.Separator,
-                Array.AsReadOnly(plan.OutputNames.ToArray()));
+                Array.AsReadOnly(plan.OutputNames.ToArray()),
+                plan.SplitMode);
         }
 
         return new DatalogStructureScanResult(

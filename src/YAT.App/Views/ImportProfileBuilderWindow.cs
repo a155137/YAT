@@ -20,6 +20,7 @@ internal sealed class ImportProfileBuilderWindow : Window
     private static readonly RowMatchKind[] RowMatchKinds = Enum.GetValues<RowMatchKind>();
     private static readonly KeywordMatchMode[] KeywordMatchModes = Enum.GetValues<KeywordMatchMode>();
     private static readonly ColumnSelectorKind[] ColumnSelectorKinds = Enum.GetValues<ColumnSelectorKind>();
+    private static readonly CompositeSplitMode[] CompositeSplitModes = Enum.GetValues<CompositeSplitMode>();
     private static readonly MissingValuePolicy[] MissingPolicies = Enum.GetValues<MissingValuePolicy>();
 
     private readonly List<NumericUpDown> _numericInputs = [];
@@ -438,8 +439,23 @@ internal sealed class ImportProfileBuilderWindow : Window
             ItemsSource = vm.CompositeFields,
             ItemTemplate = new FuncDataTemplate<CompositeFieldDraft>((draft, _) =>
             {
+                var splitModeCombo = new ComboBox { ItemsSource = CompositeSplitModes, Width = 125 };
+                splitModeCombo.Bind(ComboBox.SelectedItemProperty, new Binding(nameof(CompositeFieldDraft.SplitMode)) { Source = draft, Mode = BindingMode.TwoWay });
+
                 var sepBox = new TextBox { Width = 80, PlaceholderText = "/" };
                 sepBox.Bind(TextBox.TextProperty, new Binding(nameof(CompositeFieldDraft.Separator)) { Source = draft, Mode = BindingMode.TwoWay });
+
+                var sepInputGroup = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 6,
+                    Children =
+                    {
+                        new TextBlock { Text = "Separator:", VerticalAlignment = VerticalAlignment.Center },
+                        sepBox
+                    }
+                };
+                sepInputGroup.Bind(IsVisibleProperty, new Binding(nameof(CompositeFieldDraft.ShowLiteralSeparator)) { Source = draft });
 
                 var newOutBox = new TextBox { Width = 180, PlaceholderText = "New output column name" };
                 newOutBox.Bind(TextBox.TextProperty, new Binding(nameof(CompositeFieldDraft.NewOutputName)) { Source = draft, Mode = BindingMode.TwoWay });
@@ -479,8 +495,9 @@ internal sealed class ImportProfileBuilderWindow : Window
                             Children =
                             {
                                 CreateColumnSelectorInline(draft.SourceColumn),
-                                new TextBlock { Text = "Separator:", VerticalAlignment = VerticalAlignment.Center },
-                                sepBox,
+                                new TextBlock { Text = "Split:", VerticalAlignment = VerticalAlignment.Center },
+                                splitModeCombo,
+                                sepInputGroup,
                                 new Button { Content = "Remove Rule", Command = vm.RemoveCompositeFieldCommand, CommandParameter = draft }
                             }
                         },

@@ -137,10 +137,17 @@ public sealed record ColumnSelector
     public string? HeaderName { get; init; }
 }
 
+public enum CompositeSplitMode
+{
+    Literal,
+    Whitespace
+}
+
 public sealed record CompositeFieldRule(
     ColumnSelector Column,
     string Separator,
-    IReadOnlyList<string> OutputNames);
+    IReadOnlyList<string> OutputNames,
+    CompositeSplitMode SplitMode = CompositeSplitMode.Literal);
 
 public sealed record DatalogStructureRuleSet
 {

@@ -935,10 +935,101 @@ public async Task Import_ProgressCountersAreMonotonicThrottledAccurateAndComplet
         Assert.Equal(20_001, final.ProcessedRowCount);
         Assert.Equal(16_001, final.RetainedRowCount);
         Assert.Equal(4_000, final.FilteredRowCount);
+        }
     }
-}
 
-private sealed class SyncProgress<T>(Action<T> handler) : IProgress<T>
+    [Fact]
+    public async Task Import_CompositeWhitespaceMode_ImportsRepresentativeOsatDatalogAndRollsBackOnBadCount()
+    {
+        var profile = new ImportProfile
+        {
+            Id = Guid.NewGuid(),
+            Name = "OSAT_Composite_Whitespace",
+            SchemaVersion = ImportProfile.CurrentSchemaVersion,
+            FilenameRules = new FilenameRuleSet
+            {
+                AcceptedExtensions = [".csv"],
+                Mode = FilenameRuleMode.Structured,
+                SegmentDelimiters = ['.', '_'],
+                LotId = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 2 },
+                TestStage = new FilenameFieldRule { Kind = FilenameFieldKind.FixedRange, SegmentIndex = 4, StartIndex = 0, Length = 2 },
+                Retest = new FilenameRetestRule
+                {
+                    RoleField = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 4 },
+                    RetestMarker = "R",
+                    RetestRoundField = new FilenameFieldRule { Kind = FilenameFieldKind.MarkerAfter, SegmentIndex = 4, Marker = "R" }
+                },
+                FilePart = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 5 }
+            },
+            StructureRules = new DatalogStructureRuleSet
+            {
+                Delimiter = ",",
+                CompositeFields =
+                [
+                    new CompositeFieldRule(
+                        new ColumnSelector { Kind = ColumnSelectorKind.Index, ColumnIndex = 0 },
+                        string.Empty,
+                        ["NO.", "BIN", "SITE", "UNUSED"],
+                        CompositeSplitMode.Whitespace)
+                ],
+                HeaderRow = new RowIdentifier { Kind = RowMatchKind.FixedRowIndex, RowNumber = 1 },
+                DataStartRow = new RowIdentifier { Kind = RowMatchKind.FixedRowIndex, RowNumber = 2 },
+                BinColumn = new ColumnSelector { Kind = ColumnSelectorKind.HeaderName, HeaderName = "BIN" },
+                SiteColumn = new ColumnSelector { Kind = ColumnSelectorKind.HeaderName, HeaderName = "SITE" },
+                IgnoredColumns =
+                [
+                    new ColumnSelector { Kind = ColumnSelectorKind.HeaderName, HeaderName = "NO." },
+                    new ColumnSelector { Kind = ColumnSelectorKind.HeaderName, HeaderName = "UNUSED" }
+                ]
+            },
+            BinRules = new BinRuleSet { GoodBins = ["1"], NonRetestFailBins = ["2"] },
+            MissingValueRules = new MissingValueRuleSet { Markers = ["", "N/A"], Policy = MissingValuePolicy.UseMissing }
+        };
+
+        WritePlain("osat_ws_ok", NameOf("LOTA", "F1", 1, ".csv"),
+            "NO.    BIN SITE ,PARM000,PARM001",
+            "1 1 0 1 ,0,0",
+            " 2   1\t1 1 ,1.5,2.5",
+            "3 1 2 2 ,0,0",
+            "4 1 3 2 ,0,0");
+
+        var okPlan = PreparePlan(profile, "osat_ws_ok");
+        Assert.Equal(["PARM000", "PARM001"], okPlan.SelectedMeasurementHeaders);
+
+        var (db, project, _) = await CreateProjectAsync();
+        using (db)
+        {
+            var tp = new FixedTimeProvider(BaseTime);
+            var creator = new DuckDbAtomicWorksheetCreator(db, tp);
+            var okRes = await _importer.ImportAsync(creator, project.Id, "OsatWhitespace", okPlan, cancellationToken: Token);
+            Assert.True(okRes.IsSuccess, string.Join(" | ", okRes.Errors.Select(e => e.Message)));
+            Assert.Equal(4, okRes.TotalRetainedRowCount);
+
+            var page = await new WorksheetDataQueryService(
+                new DuckDbWorksheetRepository(db),
+                new DuckDbWorksheetColumnRepository(db, tp),
+                new DuckDbWorksheetRawDataStore(db)).GetPageAsync(okRes.Worksheet!.Id, 0, 10, Token);
+
+            Assert.Equal(["1", "1", "1", "1"], Assert.IsType<StringRawDataColumn>(page.Columns[1].Values).Values);
+            Assert.Equal(["0", "1", "2", "3"], Assert.IsType<StringRawDataColumn>(page.Columns[2].Values).Values);
+            Assert.Equal([0.0, 1.5, 0.0, 0.0], Assert.IsType<NumericRawDataColumn>(page.Columns[4].Values).Values);
+            Assert.Equal([0.0, 2.5, 0.0, 0.0], Assert.IsType<NumericRawDataColumn>(page.Columns[5].Values).Values);
+
+            // Incorrect field count in row 3 (5 tokens instead of 4) must fail and roll back cleanly.
+            WritePlain("osat_ws_bad", NameOf("LOTA", "F1", 1, ".csv"),
+                "NO.    BIN SITE ,PARM000,PARM001",
+                "1 1 0 1 ,0,0",
+                "2 1 1 1 99 ,0,0");
+            var badPlan = PreparePlan(profile, "osat_ws_bad");
+            var before = CaptureSnapshot(db);
+            var badRes = await _importer.ImportAsync(creator, project.Id, "OsatWhitespaceBad", badPlan, cancellationToken: Token);
+            Assert.False(badRes.IsSuccess);
+            Assert.Contains(badRes.Errors, e => e.Code == FtImportDiagnosticCode.RowParseFailed);
+            Assert.Equal(before, CaptureSnapshot(db));
+        }
+    }
+
+    private sealed class SyncProgress<T>(Action<T> handler) : IProgress<T>
     {
         public void Report(T value) => handler(value);
     }

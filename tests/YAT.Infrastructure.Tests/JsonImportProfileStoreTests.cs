@@ -323,4 +323,66 @@ public sealed class JsonImportProfileStoreTests : IDisposable
             Environment.CurrentDirectory = originalCwd;
         }
     }
+
+    [Fact]
+    public void CompositeSplitMode_RoundTripsWhitespaceAndBackwardCompatiblyDefaultsLegacyLiteral()
+    {
+        var baseProfile = CreateProfile(name: "CompositeWs");
+        var wsProfile = baseProfile with
+        {
+            StructureRules = baseProfile.StructureRules with
+            {
+                CompositeFields =
+                [
+                    new CompositeFieldRule(
+                        new ColumnSelector { Kind = ColumnSelectorKind.Index, ColumnIndex = 0 },
+                        string.Empty,
+                        ["NO.", "BIN", "SITE", "UNUSED"],
+                        CompositeSplitMode.Whitespace)
+                ]
+            }
+        };
+
+        var json = ImportProfileJsonSerializer.Serialize(wsProfile);
+        var roundTripped = ImportProfileJsonSerializer.Deserialize(json);
+        Assert.Single(roundTripped.StructureRules.CompositeFields);
+        Assert.Equal(CompositeSplitMode.Whitespace, roundTripped.StructureRules.CompositeFields[0].SplitMode);
+
+        // Legacy JSON without "splitMode" property must deserialize as CompositeSplitMode.Literal.
+        var legacyJson = """
+            {
+              "id": "11111111-1111-1111-1111-111111111111",
+              "name": "LegacyComposite",
+              "schemaVersion": 1,
+              "filenameRules": {
+                "acceptedExtensions": [".csv"],
+                "mode": "structured",
+                "segmentDelimiters": ["_"],
+                "lotId": { "kind": "wholeSegment", "segmentIndex": 0 },
+                "testStage": { "kind": "wholeSegment", "segmentIndex": 1 },
+                "retest": { "retestMarker": "R" }
+              },
+              "structureRules": {
+                "delimiter": ",",
+                "compositeFields": [
+                  {
+                    "column": { "kind": "index", "columnIndex": 0 },
+                    "separator": "/",
+                    "outputNames": ["A", "B"]
+                  }
+                ],
+                "headerRow": { "kind": "fixedRowIndex", "rowNumber": 1 },
+                "dataStartRow": { "kind": "fixedRowIndex", "rowNumber": 2 },
+                "binColumn": { "kind": "headerName", "headerName": "BIN" },
+                "ignoredColumns": []
+              },
+              "binRules": { "goodBins": ["1"], "nonRetestFailBins": [] },
+              "missingValueRules": { "markers": [""], "policy": "useMissing" }
+            }
+            """u8.ToArray();
+        var legacyProfile = ImportProfileJsonSerializer.Deserialize(legacyJson);
+        Assert.Single(legacyProfile.StructureRules.CompositeFields);
+        Assert.Equal(CompositeSplitMode.Literal, legacyProfile.StructureRules.CompositeFields[0].SplitMode);
+        Assert.Equal("/", legacyProfile.StructureRules.CompositeFields[0].Separator);
+    }
 }

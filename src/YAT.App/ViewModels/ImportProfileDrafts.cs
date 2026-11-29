@@ -265,6 +265,12 @@ public sealed partial class CompositeFieldDraft : ObservableObject
     public ColumnSelectorDraft SourceColumn { get; } = new("Source Column", isRequired: true);
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowLiteralSeparator))]
+    public partial CompositeSplitMode SplitMode { get; set; } = CompositeSplitMode.Literal;
+
+    public bool ShowLiteralSeparator => SplitMode == CompositeSplitMode.Literal;
+
+    [ObservableProperty]
     public partial string Separator { get; set; } = "/";
 
     [ObservableProperty]
@@ -284,6 +290,7 @@ public sealed partial class CompositeFieldDraft : ObservableObject
     {
         ArgumentNullException.ThrowIfNull(rule);
         SourceColumn.LoadFrom(rule.Column);
+        SplitMode = rule.SplitMode;
         Separator = rule.Separator;
         OutputNames.Clear();
         foreach (var name in rule.OutputNames)
@@ -294,8 +301,9 @@ public sealed partial class CompositeFieldDraft : ObservableObject
 
     public CompositeFieldRule ToModel() => new(
         SourceColumn.ToModel()!,
-        Separator,
-        OutputNames.Select(o => o.Name).ToArray());
+        SplitMode == CompositeSplitMode.Whitespace ? string.Empty : Separator,
+        OutputNames.Select(o => o.Name).ToArray(),
+        SplitMode);
 
     private void AddOutputName()
     {

@@ -372,7 +372,11 @@ public sealed class ImportProfileValidator
                 }
 
                 ValidateColumnSelector(composite.Column, $"{field}.Column", required: true, errors);
-                if (string.IsNullOrEmpty(composite.Separator))
+                if (!Enum.IsDefined(composite.SplitMode))
+                {
+                    errors.Add(new(ImportProfileValidationCode.InvalidStructureRules, $"{field}.SplitMode", "Invalid composite field split mode."));
+                }
+                else if (composite.SplitMode == CompositeSplitMode.Literal && string.IsNullOrEmpty(composite.Separator))
                 {
                     errors.Add(new(ImportProfileValidationCode.InvalidStructureRules, $"{field}.Separator", "Composite field separator is required."));
                 }

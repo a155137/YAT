@@ -168,7 +168,8 @@ internal static class FtImportProfileCloner
                                 : new CompositeFieldRule(
                                     c.Column is null ? null! : c.Column with { },
                                     c.Separator,
-                                    c.OutputNames is null ? null! : Array.AsReadOnly(c.OutputNames.ToArray())))
+                                    c.OutputNames is null ? null! : Array.AsReadOnly(c.OutputNames.ToArray()),
+                                    c.SplitMode))
                             .ToArray()),
                     HeaderRow = st.HeaderRow is null ? null! : st.HeaderRow with { },
                     UnitRow = st.UnitRow is null ? null : st.UnitRow with { },

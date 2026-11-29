@@ -223,7 +223,7 @@ public sealed class DatalogRecordTokenizer
         {
             if (ruleByRawIndex.TryGetValue(i, out var rule))
             {
-                plans.Add(new ResolvedCompositePlan(i, rule.Separator, rule.OutputNames));
+                plans.Add(new ResolvedCompositePlan(i, rule.Separator, rule.OutputNames, rule.SplitMode));
                 output.AddRange(rule.OutputNames);
             }
             else
@@ -257,14 +257,17 @@ public sealed class DatalogRecordTokenizer
         {
             if (planByIndex.TryGetValue(i, out var plan))
             {
-                var parts = rawFields[i].Split(plan.Separator, StringSplitOptions.None);
+                var parts = plan.SplitMode == CompositeSplitMode.Whitespace
+                    ? rawFields[i].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                    : rawFields[i].Split(plan.Separator, StringSplitOptions.None);
                 if (parts.Length != plan.OutputNames.Count)
                 {
                     expandedFields = [];
+                    var modeText = plan.SplitMode == CompositeSplitMode.Whitespace ? "Whitespace" : $"'{plan.Separator}'";
                     error = new DatalogDiagnostic(
                         DatalogScanErrorCode.InvalidCompositeField,
                         sourceRowNumber,
-                        $"Row {sourceRowNumber} composite column {i} produced {parts.Length} parts using '{plan.Separator}', expected {plan.OutputNames.Count}.");
+                        $"Row {sourceRowNumber} composite column {i} produced {parts.Length} parts using {modeText}, expected {plan.OutputNames.Count}.");
                     return false;
                 }
 
@@ -284,6 +287,7 @@ public sealed class DatalogRecordTokenizer
 public sealed record ResolvedCompositePlan(
     int RawColumnIndex,
     string Separator,
-    IReadOnlyList<string> OutputNames);
+    IReadOnlyList<string> OutputNames,
+    CompositeSplitMode SplitMode = CompositeSplitMode.Literal);
 
 internal sealed class DatalogRecordLimitException(string message) : Exception(message);

@@ -204,4 +204,74 @@ public sealed class ImportProfileValidationTests
         Assert.False(result.IsValid);
         Assert.Contains(result.Errors, e => e.Code == ImportProfileValidationCode.InvalidFilenameRules && e.Field == nameof(FilenameRuleSet.LotId));
     }
+
+    [Fact]
+    public void CompositeWhitespaceMode_AllowsEmptySeparatorAndHandlesLeadingTrailingTabsAndRepeatedSpacesStrictly()
+    {
+        var baseProfile = CreateRepresentativeProfile();
+        var whitespaceProfile = baseProfile with
+        {
+            StructureRules = baseProfile.StructureRules with
+            {
+                CompositeFields =
+                [
+                    new CompositeFieldRule(
+                        new ColumnSelector { Kind = ColumnSelectorKind.Index, ColumnIndex = 0 },
+                        string.Empty,
+                        ["NO.", "BIN", "SITE", "UNUSED"],
+                        CompositeSplitMode.Whitespace)
+                ],
+                BinColumn = new ColumnSelector { Kind = ColumnSelectorKind.HeaderName, HeaderName = "BIN" },
+                SiteColumn = new ColumnSelector { Kind = ColumnSelectorKind.HeaderName, HeaderName = "SITE" },
+                IgnoredColumns =
+                [
+                    new ColumnSelector { Kind = ColumnSelectorKind.HeaderName, HeaderName = "NO." },
+                    new ColumnSelector { Kind = ColumnSelectorKind.HeaderName, HeaderName = "UNUSED" }
+                ]
+            }
+        };
+        Assert.True(_validator.Validate(whitespaceProfile).IsValid);
+
+        // Literal mode still rejects empty separator.
+        var literalEmptyProfile = baseProfile with
+        {
+            StructureRules = baseProfile.StructureRules with
+            {
+                CompositeFields =
+                [
+                    new CompositeFieldRule(
+                        new ColumnSelector { Kind = ColumnSelectorKind.Index, ColumnIndex = 0 },
+                        string.Empty,
+                        ["A", "B"],
+                        CompositeSplitMode.Literal)
+                ]
+            }
+        };
+        Assert.False(_validator.Validate(literalEmptyProfile).IsValid);
+
+        // Tokenizer tests: leading, trailing, repeated spaces, mixed spaces and tabs.
+        var wsPlan = new List<YAT.Application.FtImport.ResolvedCompositePlan>
+        {
+            new(0, string.Empty, ["NO.", "BIN", "SITE", "UNUSED"], CompositeSplitMode.Whitespace)
+        };
+        Assert.True(YAT.Application.FtImport.DatalogRecordTokenizer.TryExpandCompositeRow(
+            ["  1   1\t 0 \t 1  ", "0", "0"], wsPlan, 2, out var expandedWs, out _));
+        Assert.Equal(["1", "1", "0", "1", "0", "0"], expandedWs);
+
+        // Strict output-count validation in Whitespace mode: 3 or 5 tokens must fail.
+        Assert.False(YAT.Application.FtImport.DatalogRecordTokenizer.TryExpandCompositeRow(
+            ["1 1 0", "0", "0"], wsPlan, 3, out _, out var tooFew));
+        Assert.Equal(YAT.Application.FtImport.DatalogScanErrorCode.InvalidCompositeField, tooFew!.Code);
+        Assert.False(YAT.Application.FtImport.DatalogRecordTokenizer.TryExpandCompositeRow(
+            ["1 1 0 1 9", "0", "0"], wsPlan, 4, out _, out var tooMany));
+        Assert.Equal(YAT.Application.FtImport.DatalogScanErrorCode.InvalidCompositeField, tooMany!.Code);
+
+        // Existing literal separator must NOT silently discard empty values.
+        var litPlan = new List<YAT.Application.FtImport.ResolvedCompositePlan>
+        {
+            new(0, " ", ["NO.", "BIN", "SITE", "UNUSED"], CompositeSplitMode.Literal)
+        };
+        Assert.False(YAT.Application.FtImport.DatalogRecordTokenizer.TryExpandCompositeRow(
+            ["1 1 0 1 ", "0", "0"], litPlan, 5, out _, out _));
+    }
 }
