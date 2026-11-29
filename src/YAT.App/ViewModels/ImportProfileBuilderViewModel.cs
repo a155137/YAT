@@ -26,7 +26,39 @@ public enum ProfileBuilderStep
     BinRulesAndValidation = 4
 }
 
-// ViewModel for the Visual FT Import Profile Builder (FT-02.2 / FT-02.3 / UX-02).
+public enum FilenameAssignmentRole
+{
+    LotId,
+    TestStage,
+    RetestRole,
+    RetestRound,
+    FilePart
+}
+
+public sealed record FilenameSegmentChip(
+    int SegmentIndex,
+    int Position,
+    string Text,
+    string? RetestText,
+    string AssignedRolesBadge,
+    bool HasAssignedRoles);
+
+public sealed record FilenameLiveIdentificationCard(
+    bool HasSample,
+    string FileName,
+    bool IsSuccess,
+    string? LotId,
+    string? TestStage,
+    string? Role,
+    string? RetestRound,
+    string? FilePart,
+    string StatusText)
+{
+    public static FilenameLiveIdentificationCard Empty(string placeholder) =>
+        new(false, placeholder, false, null, null, null, null, null, placeholder);
+}
+
+// ViewModel for the Visual FT Import Profile Builder (FT-02.2 / FT-02.3 / UX-02 / UX-03).
 // Operates strictly on an isolated draft; uses ImportProfileValidator as the sole validation authority.
 public sealed partial class ImportProfileBuilderViewModel : ObservableObject, IDisposable
 {
@@ -34,6 +66,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
     private static readonly char[] InvalidExtensionChars = ['/', '\\', '*', '?', ':', '<', '>', '|'];
 
     private readonly ImportProfileValidator _validator = new();
+    private readonly FilenameRuleMatcher _filenameMatcher = new();
     private ProfileBuilderStep _maxReachedStep;
     private bool _suppressAutoRefresh;
 
@@ -75,6 +108,8 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         GoToStepCommand = new RelayCommand<ProfileBuilderStep>(GoToStep, IsStepAccessible);
         ClearOriginalSampleCommand = new RelayCommand(ClearOriginalSampleFile);
         ClearRetestSampleCommand = new RelayCommand(ClearRetestSampleFile);
+        AssignSegmentToSelectedRoleCommand = new RelayCommand<FilenameSegmentChip>(AssignSegmentToSelectedRole);
+        ApplySuggestedFilenameRulesCommand = new RelayCommand(ApplySuggestedFilenameRules, () => HasSuggestedFilenameRules);
 
         _maxReachedStep = Mode == ImportProfileEditorMode.Edit
             ? ProfileBuilderStep.BinRulesAndValidation
@@ -92,6 +127,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         Preview = new ImportProfileSamplePreviewViewModel(this, previewService, previewUiDispatch, previewDebounce);
         Preview.PropertyChanged += OnPreviewPropertyChanged;
         SubscribeDraftChanges();
+        RefreshFilenameIdentificationPreview();
     }
 
     public ImportProfileSamplePreviewViewModel Preview { get; }
@@ -318,6 +354,29 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
     public IRelayCommand<ProfileBuilderStep> GoToStepCommand { get; }
     public IRelayCommand ClearOriginalSampleCommand { get; }
     public IRelayCommand ClearRetestSampleCommand { get; }
+    public IRelayCommand<FilenameSegmentChip> AssignSegmentToSelectedRoleCommand { get; }
+    public IRelayCommand ApplySuggestedFilenameRulesCommand { get; }
+
+    public ObservableCollection<FilenameSegmentChip> VisualSegments { get; } = [];
+
+    [ObservableProperty]
+    public partial FilenameAssignmentRole SelectedAssignmentRole { get; set; } = FilenameAssignmentRole.LotId;
+
+    [ObservableProperty]
+    public partial FilenameLiveIdentificationCard OriginalIdentification { get; private set; } =
+        FilenameLiveIdentificationCard.Empty("No original sample selected");
+
+    [ObservableProperty]
+    public partial FilenameLiveIdentificationCard RetestIdentification { get; private set; } =
+        FilenameLiveIdentificationCard.Empty("No retest sample selected");
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSuggestedFilenameRules))]
+    public partial string? SuggestedFilenameSummary { get; private set; }
+
+    public bool HasSuggestedFilenameRules => !string.IsNullOrEmpty(SuggestedFilenameSummary);
+
+    private (int LotPos, int StagePos, int StageLen, int RetestPos, string RetestMarker, int? PartPos)? _pendingFilenameSuggestion;
 
     public bool IsStepAccessible(ProfileBuilderStep step) => IsEditMode || step <= _maxReachedStep;
 
@@ -347,6 +406,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         }
 
         InvalidateValidationResults();
+        RefreshFilenameIdentificationPreview();
     }
 
     private void OnPreviewPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -369,6 +429,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         }
 
         InvalidateValidationResults();
+        RefreshFilenameIdentificationPreview();
     }
 
     public void ClearOriginalSampleFile() => SetOriginalSampleFile(null);
@@ -383,6 +444,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         }
 
         InvalidateValidationResults();
+        RefreshFilenameIdentificationPreview();
     }
 
     public void ClearRetestSampleFile() => SetRetestSampleFile(null);
@@ -530,9 +592,44 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
                 "Original sample file is required for a new profile."));
         }
 
+        if (step == ProfileBuilderStep.FilenameIdentification && fullResult.IsValid)
+        {
+            ValidateSampleFilenameClassification(profile, OriginalSampleFilePath, FtTestRole.Original, "Original sample", scoped);
+            ValidateSampleFilenameClassification(profile, RetestSampleFilePath, FtTestRole.Retest, "Retest sample", scoped);
+        }
+
         var includeAllSteps = step == ProfileBuilderStep.BinRulesAndValidation;
         ApplyValidationErrors(scoped, includeAllSteps: includeAllSteps, maxStep: step);
         return scoped.Count == 0 ? ImportProfileValidationResult.Valid : new ImportProfileValidationResult(scoped);
+    }
+
+    private void ValidateSampleFilenameClassification(
+        ImportProfile profile,
+        string? samplePath,
+        FtTestRole expectedRole,
+        string label,
+        List<ImportProfileValidationError> errors)
+    {
+        if (string.IsNullOrWhiteSpace(samplePath))
+        {
+            return;
+        }
+
+        var match = _filenameMatcher.Match(profile, samplePath);
+        if (!match.IsSuccess)
+        {
+            errors.Add(new ImportProfileValidationError(
+                ImportProfileValidationCode.InvalidFilenameRules,
+                nameof(ImportProfile.FilenameRules),
+                $"{label} filename failed: {match.ErrorMessage}"));
+        }
+        else if (match.Value!.TestRole != expectedRole)
+        {
+            errors.Add(new ImportProfileValidationError(
+                ImportProfileValidationCode.InvalidFilenameRules,
+                nameof(ImportProfile.FilenameRules),
+                $"{label} classified as {match.Value.TestRole}, expected {expectedRole}."));
+        }
     }
 
     private static ProfileBuilderStep GetStepForError(ImportProfileValidationError err)
@@ -801,6 +898,8 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
             or nameof(OriginalSampleFilePath) or nameof(HasOriginalSampleFile) or nameof(OriginalSampleFileName)
             or nameof(RetestSampleFilePath) or nameof(HasRetestSampleFile) or nameof(RetestSampleFileName)
             or nameof(ExtensionInputError) or nameof(HasExtensionInputError)
+            or nameof(SelectedAssignmentRole) or nameof(OriginalIdentification) or nameof(RetestIdentification)
+            or nameof(SuggestedFilenameSummary) or nameof(HasSuggestedFilenameRules)
             or nameof(NewExtensionText) or nameof(NewGoodBinText) or nameof(NewNonRetestFailBinText)
             or nameof(NewMissingMarkerText) or nameof(CompositeFieldDraft.NewOutputName))
         {
@@ -808,12 +907,14 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         }
 
         InvalidateValidationResults();
+        RefreshFilenameIdentificationPreview();
         TriggerPreviewRefresh();
     }
 
     private void OnDraftCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
         InvalidateValidationResults();
+        RefreshFilenameIdentificationPreview();
         TriggerPreviewRefresh();
     }
 
@@ -1128,6 +1229,225 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         {
             CustomMissingMarkers.Add(marker);
         }
+    }
+
+    public void AssignSegmentToSelectedRole(FilenameSegmentChip? chip)
+    {
+        if (chip is null)
+        {
+            return;
+        }
+
+        var targetField = SelectedAssignmentRole switch
+        {
+            FilenameAssignmentRole.LotId => LotIdField,
+            FilenameAssignmentRole.TestStage => TestStageField,
+            FilenameAssignmentRole.RetestRole => RetestRoleField,
+            FilenameAssignmentRole.RetestRound => RetestRoundField,
+            FilenameAssignmentRole.FilePart => FilePartField,
+            _ => LotIdField
+        };
+
+        RunSuppressed(() =>
+        {
+            if (FilenameMode != FilenameRuleMode.Structured)
+            {
+                FilenameMode = FilenameRuleMode.Structured;
+            }
+
+            if (!targetField.IsEnabled)
+            {
+                targetField.IsEnabled = true;
+            }
+
+            if (targetField.Kind == FilenameFieldKind.RegexCapture)
+            {
+                targetField.Kind = FilenameFieldKind.WholeSegment;
+            }
+
+            targetField.SegmentPosition = chip.Position;
+        });
+
+        InvalidateValidationResults();
+        RefreshFilenameIdentificationPreview();
+        TriggerPreviewRefresh();
+    }
+
+    private void ApplySuggestedFilenameRules()
+    {
+        if (_pendingFilenameSuggestion is not { } s)
+        {
+            return;
+        }
+
+        RunSuppressed(() =>
+        {
+            FilenameMode = FilenameRuleMode.Structured;
+            LotIdField.Kind = FilenameFieldKind.WholeSegment;
+            LotIdField.SegmentPosition = s.LotPos;
+
+            if (s.StageLen > 0)
+            {
+                TestStageField.Kind = FilenameFieldKind.FixedRange;
+                TestStageField.SegmentPosition = s.StagePos;
+                TestStageField.StartPosition = 1;
+                TestStageField.Length = s.StageLen;
+            }
+            else
+            {
+                TestStageField.Kind = FilenameFieldKind.WholeSegment;
+                TestStageField.SegmentPosition = s.StagePos;
+            }
+
+            RetestRoleField.IsEnabled = true;
+            RetestRoleField.Kind = FilenameFieldKind.WholeSegment;
+            RetestRoleField.SegmentPosition = s.RetestPos;
+            RetestMarker = s.RetestMarker;
+
+            RetestRoundField.IsEnabled = true;
+            RetestRoundField.Kind = FilenameFieldKind.MarkerAfter;
+            RetestRoundField.SegmentPosition = s.RetestPos;
+            RetestRoundField.Marker = s.RetestMarker;
+            RetestRoundField.MarkerOccurrence = 1;
+
+            if (s.PartPos is { } partPos)
+            {
+                FilePartField.IsEnabled = true;
+                FilePartField.Kind = FilenameFieldKind.WholeSegment;
+                FilePartField.SegmentPosition = partPos;
+            }
+        });
+
+        InvalidateValidationResults();
+        RefreshFilenameIdentificationPreview();
+        TriggerPreviewRefresh();
+    }
+
+    public void RefreshFilenameIdentificationPreview()
+    {
+        var profile = BuildProfile();
+        var delimiters = profile.FilenameRules.SegmentDelimiters;
+        var exts = profile.FilenameRules.AcceptedExtensions;
+
+        FilenameSegmentBreakdown? origBreak = HasOriginalSampleFile
+            ? _filenameMatcher.ExtractSegments(OriginalSampleFilePath!, exts, delimiters)
+            : null;
+        FilenameSegmentBreakdown? retestBreak = HasRetestSampleFile
+            ? _filenameMatcher.ExtractSegments(RetestSampleFilePath!, exts, delimiters)
+            : null;
+
+        VisualSegments.Clear();
+        var primarySegs = origBreak?.Segments ?? retestBreak?.Segments ?? [];
+        var retestSegs = retestBreak?.Segments ?? [];
+        var maxSegs = Math.Max(primarySegs.Count, retestSegs.Count);
+
+        for (var i = 0; i < maxSegs; i++)
+        {
+            var pos = i + 1;
+            var origText = i < primarySegs.Count ? primarySegs[i] : string.Empty;
+            var retestText = i < retestSegs.Count ? retestSegs[i] : null;
+            var roles = GetRolesAssignedToSegment(pos);
+            var badge = roles.Count == 0 ? string.Empty : string.Join(", ", roles);
+            VisualSegments.Add(new FilenameSegmentChip(i, pos, origText, retestText, badge, roles.Count > 0));
+        }
+
+        OriginalIdentification = BuildLiveIdentificationCard(profile, OriginalSampleFilePath, FtTestRole.Original, "No original sample selected");
+        RetestIdentification = BuildLiveIdentificationCard(profile, RetestSampleFilePath, FtTestRole.Retest, "No retest sample selected");
+        UpdatePendingSuggestion(origBreak, retestBreak);
+    }
+
+    private List<string> GetRolesAssignedToSegment(int oneBasedPos)
+    {
+        var roles = new List<string>(5);
+        if (FilenameMode != FilenameRuleMode.Structured)
+        {
+            return roles;
+        }
+
+        if (LotIdField.SegmentPosition == oneBasedPos) roles.Add("Lot ID");
+        if (TestStageField.SegmentPosition == oneBasedPos) roles.Add("Stage");
+        if (RetestRoleField.IsEnabled && RetestRoleField.SegmentPosition == oneBasedPos) roles.Add("Role");
+        if (RetestRoundField.IsEnabled && RetestRoundField.SegmentPosition == oneBasedPos) roles.Add("Round");
+        if (FilePartField.IsEnabled && FilePartField.SegmentPosition == oneBasedPos) roles.Add("Part");
+        return roles;
+    }
+
+    private FilenameLiveIdentificationCard BuildLiveIdentificationCard(
+        ImportProfile profile,
+        string? path,
+        FtTestRole expectedRole,
+        string emptyPlaceholder)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return FilenameLiveIdentificationCard.Empty(emptyPlaceholder);
+        }
+
+        var fileName = Path.GetFileName(path);
+        var match = _filenameMatcher.Match(profile, path);
+        if (match.IsSuccess && match.Value is { } m)
+        {
+            var roleMatches = m.TestRole == expectedRole;
+            return new FilenameLiveIdentificationCard(
+                HasSample: true,
+                FileName: m.FileName,
+                IsSuccess: roleMatches,
+                LotId: m.LotId,
+                TestStage: m.TestStage,
+                Role: m.TestRole.ToString(),
+                RetestRound: m.RetestRound?.ToString() ?? "—",
+                FilePart: m.FilePart?.ToString() ?? "—",
+                StatusText: roleMatches
+                    ? $"Matched ({expectedRole})"
+                    : $"Classified as {m.TestRole}, expected {expectedRole}.");
+        }
+
+        return new FilenameLiveIdentificationCard(
+            HasSample: true,
+            FileName: fileName,
+            IsSuccess: false,
+            LotId: null,
+            TestStage: null,
+            Role: null,
+            RetestRound: null,
+            FilePart: null,
+            StatusText: match.ErrorMessage ?? "Filename did not match current rules.");
+    }
+
+    private void UpdatePendingSuggestion(FilenameSegmentBreakdown? orig, FilenameSegmentBreakdown? retest)
+    {
+        _pendingFilenameSuggestion = null;
+        SuggestedFilenameSummary = null;
+
+        if (orig is null || retest is null || orig.Segments.Count == 0 || orig.Segments.Count != retest.Segments.Count)
+        {
+            ApplySuggestedFilenameRulesCommand.NotifyCanExecuteChanged();
+            return;
+        }
+
+        // Look for a segment that differs by a retest marker suffix (e.g., F1 vs F1R1)
+        for (var i = 0; i < orig.Segments.Count; i++)
+        {
+            var o = orig.Segments[i];
+            var r = retest.Segments[i];
+            if (string.Equals(o, r, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (r.StartsWith(o, StringComparison.OrdinalIgnoreCase) && r.Length > o.Length && (r[o.Length] == 'R' || r[o.Length] == 'r'))
+            {
+                var lotPos = i > 0 ? i : 1;
+                int? partPos = orig.Segments.Count > i + 1 && int.TryParse(orig.Segments[i + 1], out _) ? i + 2 : null;
+                _pendingFilenameSuggestion = (lotPos, i + 1, o.Length, i + 1, "R", partPos);
+                var partText = partPos is { } p ? $", File Part = seg {p}" : string.Empty;
+                SuggestedFilenameSummary =
+                    $"Suggestion: Lot ID = seg {lotPos}, Test Stage = seg {i + 1} (chars 1..{o.Length} '{o}'), Retest Role/Round = seg {i + 1} (marker 'R'){partText}. Click Apply Suggestion to overwrite current filename rules.";
+                break;
+            }
+        }
+
+        ApplySuggestedFilenameRulesCommand.NotifyCanExecuteChanged();
     }
 
     private void RemoveMissingMarker(string? marker)

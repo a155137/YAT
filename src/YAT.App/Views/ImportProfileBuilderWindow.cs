@@ -16,6 +16,7 @@ namespace YAT.app.Views;
 internal sealed class ImportProfileBuilderWindow : Window
 {
     private static readonly FilenameRuleMode[] FilenameModes = Enum.GetValues<FilenameRuleMode>();
+    private static readonly FilenameAssignmentRole[] FilenameAssignmentRoles = Enum.GetValues<FilenameAssignmentRole>();
     private static readonly FilenameFieldKind[] FilenameFieldKinds = Enum.GetValues<FilenameFieldKind>();
     private static readonly DelimiterPreset[] DelimiterPresets = Enum.GetValues<DelimiterPreset>();
     private static readonly RowMatchKind[] RowMatchKinds = Enum.GetValues<RowMatchKind>();
@@ -490,6 +491,149 @@ internal sealed class ImportProfileBuilderWindow : Window
 
     private Control BuildFilenameTab(ImportProfileBuilderViewModel vm)
     {
+        var origNameText = new TextBlock { FontSize = 12, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+        origNameText.Bind(TextBlock.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.OriginalSampleFileName)) { Source = vm });
+
+        var retestNameText = new TextBlock { FontSize = 12, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+        retestNameText.Bind(TextBlock.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.RetestSampleFileName)) { Source = vm });
+
+        var delimBox = new TextBox { Name = "SegmentDelimitersTextBox", Width = 140, PlaceholderText = "e.g. _ or ._" };
+        delimBox.Bind(TextBox.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.SegmentDelimitersText)) { Source = vm, Mode = BindingMode.TwoWay });
+
+        var suggestText = new TextBlock { FontSize = 11.5, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        suggestText.Bind(TextBlock.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.SuggestedFilenameSummary)) { Source = vm });
+        var applySuggestBtn = new Button
+        {
+            Name = "ApplySuggestedFilenameButton",
+            Content = "Apply Suggestion",
+            Command = vm.ApplySuggestedFilenameRulesCommand
+        };
+        var suggestBar = new Border
+        {
+            Padding = new Thickness(8, 6),
+            CornerRadius = new CornerRadius(4),
+            BorderThickness = new Thickness(1),
+            BorderBrush = Brushes.Goldenrod,
+            Child = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+                ColumnSpacing = 8,
+                Children = { suggestText }
+            }
+        };
+        Grid.SetColumn(applySuggestBtn, 1);
+        ((Grid)suggestBar.Child).Children.Add(applySuggestBtn);
+        suggestBar.Bind(IsVisibleProperty, new Binding(nameof(ImportProfileBuilderViewModel.HasSuggestedFilenameRules)) { Source = vm });
+
+        var roleCombo = new ComboBox
+        {
+            Name = "AssignRoleComboBox",
+            ItemsSource = FilenameAssignmentRoles,
+            Width = 170
+        };
+        roleCombo.Bind(ComboBox.SelectedItemProperty, new Binding(nameof(ImportProfileBuilderViewModel.SelectedAssignmentRole)) { Source = vm, Mode = BindingMode.TwoWay });
+
+        var segmentsItems = new ItemsControl
+        {
+            Name = "VisualSegmentsList",
+            ItemsSource = vm.VisualSegments,
+            ItemsPanel = new FuncTemplate<Panel?>(() => new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8 }),
+            ItemTemplate = new FuncDataTemplate<FilenameSegmentChip>((chip, _) =>
+            {
+                var stack = new StackPanel { Spacing = 2 };
+                stack.Children.Add(new TextBlock
+                {
+                    Text = $"#{chip.Position}: {(string.IsNullOrEmpty(chip.Text) ? "<empty>" : chip.Text)}",
+                    FontWeight = FontWeight.SemiBold,
+                    FontSize = 12.5
+                });
+                if (chip.RetestText is not null && !string.Equals(chip.RetestText, chip.Text, StringComparison.Ordinal))
+                {
+                    stack.Children.Add(new TextBlock
+                    {
+                        Text = $"Retest: {chip.RetestText}",
+                        FontSize = 11,
+                        Opacity = 0.8
+                    });
+                }
+                if (chip.HasAssignedRoles)
+                {
+                    stack.Children.Add(new TextBlock
+                    {
+                        Text = chip.AssignedRolesBadge,
+                        FontSize = 11,
+                        FontWeight = FontWeight.SemiBold,
+                        Foreground = Brushes.DodgerBlue
+                    });
+                }
+
+                var btn = new Button
+                {
+                    Content = stack,
+                    Command = vm.AssignSegmentToSelectedRoleCommand,
+                    CommandParameter = chip,
+                    Padding = new Thickness(10, 6)
+                };
+                return btn;
+            })
+        };
+
+        var origTokenBox = new TextBox { Name = "OriginalTokenTextBox", Width = 140, PlaceholderText = "Optional" };
+        origTokenBox.Bind(TextBox.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.OriginalToken)) { Source = vm, Mode = BindingMode.TwoWay });
+
+        var retestMarkerBox = new TextBox { Name = "RetestMarkerTextBox", Width = 140, PlaceholderText = "e.g. R or RT" };
+        retestMarkerBox.Bind(TextBox.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.RetestMarker)) { Source = vm, Mode = BindingMode.TwoWay });
+
+        Control BuildLiveCard(string heading, string propertyName, string cardName)
+        {
+            var host = new ContentControl { Name = cardName };
+            host.Bind(ContentControl.ContentProperty, new Binding(propertyName)
+            {
+                Source = vm,
+                Converter = new FuncValueConverter<FilenameLiveIdentificationCard?, Control?>(card =>
+                {
+                    if (card is null || !card.HasSample)
+                    {
+                        return new TextBlock
+                        {
+                            Text = card?.StatusText ?? "No sample selected",
+                            Opacity = 0.68,
+                            FontSize = 11.5,
+                            TextWrapping = TextWrapping.Wrap
+                        };
+                    }
+
+                    var body = new StackPanel { Spacing = 3 };
+                    body.Children.Add(new TextBlock { Text = card.FileName, FontWeight = FontWeight.SemiBold, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis });
+                    if (card.IsSuccess)
+                    {
+                        body.Children.Add(new TextBlock { Text = $"Lot ID: {card.LotId}", FontSize = 11.5 });
+                        body.Children.Add(new TextBlock { Text = $"Stage: {card.TestStage} | Role: {card.Role}", FontSize = 11.5 });
+                        body.Children.Add(new TextBlock { Text = $"Round: {card.RetestRound} | Part: {card.FilePart}", FontSize = 11.5 });
+                    }
+                    else
+                    {
+                        body.Children.Add(new TextBlock { Text = card.StatusText, Foreground = Brushes.IndianRed, FontSize = 11.5, TextWrapping = TextWrapping.Wrap });
+                    }
+                    return body;
+                })
+            });
+
+            return CreateCard(heading, host);
+        }
+
+        var comparisonGrid = new Grid
+        {
+            Name = "LiveFilenameComparisonCard",
+            ColumnDefinitions = new ColumnDefinitions("*,*"),
+            ColumnSpacing = 8
+        };
+        var origCard = BuildLiveCard("Original Result", nameof(ImportProfileBuilderViewModel.OriginalIdentification), "OriginalLiveResultCard");
+        var retestCard = BuildLiveCard("Retest Result", nameof(ImportProfileBuilderViewModel.RetestIdentification), "RetestLiveResultCard");
+        comparisonGrid.Children.Add(origCard);
+        Grid.SetColumn(retestCard, 1);
+        comparisonGrid.Children.Add(retestCard);
+
         var modeCombo = new ComboBox
         {
             Name = "FilenameModeComboBox",
@@ -498,76 +642,19 @@ internal sealed class ImportProfileBuilderWindow : Window
         };
         modeCombo.Bind(ComboBox.SelectedItemProperty, new Binding(nameof(ImportProfileBuilderViewModel.FilenameMode)) { Source = vm, Mode = BindingMode.TwoWay });
 
-        var delimBox = new TextBox { Name = "SegmentDelimitersTextBox", Width = 140, PlaceholderText = "e.g. _ or ._" };
-        delimBox.Bind(TextBox.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.SegmentDelimitersText)) { Source = vm, Mode = BindingMode.TwoWay });
-
-        var origTokenBox = new TextBox { Name = "OriginalTokenTextBox", Width = 140, PlaceholderText = "Optional" };
-        origTokenBox.Bind(TextBox.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.OriginalToken)) { Source = vm, Mode = BindingMode.TwoWay });
-
-        var retestMarkerBox = new TextBox { Name = "RetestMarkerTextBox", Width = 140, PlaceholderText = "e.g. R or RT" };
-        retestMarkerBox.Bind(TextBox.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.RetestMarker)) { Source = vm, Mode = BindingMode.TwoWay });
-
         var structuredPanel = new StackPanel
         {
             Name = "StructuredFilenamePanel",
             Spacing = 10,
             Children =
             {
-                CreateCard("Segment Delimiters", new StackPanel
-                {
-                    Spacing = 6,
-                    Children =
-                    {
-                        new WrapPanel
-                        {
-                            Orientation = Orientation.Horizontal,
-                            ItemSpacing = 10,
-                            LineSpacing = 6,
-                            Children =
-                            {
-                                new TextBlock { Text = "Delimiter character(s):", VerticalAlignment = VerticalAlignment.Center },
-                                delimBox
-                            }
-                        },
-                        new TextBlock { Text = "Each character splits the filename stem; segment positions below are 1-based.", Opacity = 0.7, FontSize = 11.5, TextWrapping = TextWrapping.Wrap }
-                    }
-                }),
                 CreateFilenameFieldCard("LotIdField", vm.LotIdField),
                 CreateFilenameFieldCard("TestStageField", vm.TestStageField),
-                CreateCard("Retest Identification", new StackPanel
+                CreateCard("Retest Role & Round Fields", new StackPanel
                 {
                     Spacing = 8,
                     Children =
                     {
-                        new WrapPanel
-                        {
-                            Orientation = Orientation.Horizontal,
-                            ItemSpacing = 10,
-                            LineSpacing = 6,
-                            Children =
-                            {
-                                new StackPanel
-                                {
-                                    Orientation = Orientation.Horizontal,
-                                    Spacing = 6,
-                                    Children =
-                                    {
-                                        new TextBlock { Text = "Original Token:", VerticalAlignment = VerticalAlignment.Center },
-                                        origTokenBox
-                                    }
-                                },
-                                new StackPanel
-                                {
-                                    Orientation = Orientation.Horizontal,
-                                    Spacing = 6,
-                                    Children =
-                                    {
-                                        new TextBlock { Text = "Retest Marker:", VerticalAlignment = VerticalAlignment.Center },
-                                        retestMarkerBox
-                                    }
-                                }
-                            }
-                        },
                         CreateFilenameFieldEditor("RetestRoleField", vm.RetestRoleField),
                         CreateFilenameFieldEditor("RetestRoundField", vm.RetestRoundField)
                     }
@@ -597,24 +684,114 @@ internal sealed class ImportProfileBuilderWindow : Window
         regexPanel.Name = "AdvancedRegexPanel";
         regexPanel.Bind(IsVisibleProperty, new Binding(nameof(ImportProfileBuilderViewModel.IsRegexMode)) { Source = vm });
 
+        var advancedExpander = new Expander
+        {
+            Name = "FilenameAdvancedExpander",
+            Header = "Advanced Settings (Field Extraction Modes & Regex)",
+            IsExpanded = vm.IsRegexMode,
+            Content = new StackPanel
+            {
+                Spacing = 10,
+                Margin = new Thickness(0, 6, 0, 0),
+                Children =
+                {
+                    new WrapPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        ItemSpacing = 10,
+                        LineSpacing = 6,
+                        Children =
+                        {
+                            new TextBlock { Text = "Filename Matching Mode:", VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold },
+                            modeCombo
+                        }
+                    },
+                    structuredPanel,
+                    regexPanel
+                }
+            }
+        };
+
         return new StackPanel
         {
             Spacing = 12,
             Children =
             {
                 CreateErrorBanner("FilenameErrorsBanner", "FilenameErrorsText", nameof(ImportProfileBuilderViewModel.FilenameErrors), vm),
-                new StackPanel
+                CreateCard("Sample Filenames & Segment Delimiters", new StackPanel
                 {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 10,
+                    Spacing = 6,
                     Children =
                     {
-                        new TextBlock { Text = "Filename Matching Mode:", VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold },
-                        modeCombo
+                        new TextBlock { Text = "Original:", Opacity = 0.7, FontSize = 11.5 },
+                        origNameText,
+                        new TextBlock { Text = "Retest (Optional):", Opacity = 0.7, FontSize = 11.5 },
+                        retestNameText,
+                        new WrapPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            ItemSpacing = 10,
+                            LineSpacing = 6,
+                            Children =
+                            {
+                                new TextBlock { Text = "Delimiter character(s):", VerticalAlignment = VerticalAlignment.Center },
+                                delimBox
+                            }
+                        },
+                        suggestBar
                     }
-                },
-                structuredPanel,
-                regexPanel
+                }),
+                CreateCard("Visual Segment Assignment (Multiple Roles May Share a Segment)", new StackPanel
+                {
+                    Spacing = 8,
+                    Children =
+                    {
+                        new WrapPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            ItemSpacing = 8,
+                            LineSpacing = 6,
+                            Children =
+                            {
+                                new TextBlock { Text = "Assign Role:", VerticalAlignment = VerticalAlignment.Center },
+                                roleCombo,
+                                new TextBlock { Text = "Click a segment below to assign.", Opacity = 0.72, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center }
+                            }
+                        },
+                        segmentsItems
+                    }
+                }),
+                CreateCard("Retest Tokens & Round Extraction", new WrapPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    ItemSpacing = 10,
+                    LineSpacing = 6,
+                    Children =
+                    {
+                        new StackPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            Spacing = 6,
+                            Children =
+                            {
+                                new TextBlock { Text = "Original Token:", VerticalAlignment = VerticalAlignment.Center },
+                                origTokenBox
+                            }
+                        },
+                        new StackPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            Spacing = 6,
+                            Children =
+                            {
+                                new TextBlock { Text = "Retest Marker:", VerticalAlignment = VerticalAlignment.Center },
+                                retestMarkerBox
+                            }
+                        }
+                    }
+                }),
+                comparisonGrid,
+                advancedExpander
             }
         };
     }

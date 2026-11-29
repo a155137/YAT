@@ -544,4 +544,199 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void Step2VisualFilename_CoversRegSamplesCompoundExtensionsDotsInLotId_AndExplicitSuggestions()
+    {
+        using var vm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null));
+        vm.ProfileName = "UX03_Reg";
+        vm.SegmentDelimitersText = "_";
+
+        vm.SetOriginalSampleFile(@"C:\samples\553790_AAAA.01-0051_F1_1.Reg");
+        vm.SetRetestSampleFile(@"C:\samples\553790_AAAA.01-0051_F1R1_1.Reg");
+
+        Assert.Equal(4, vm.VisualSegments.Count);
+        Assert.Equal("553790", vm.VisualSegments[0].Text);
+        Assert.Equal("AAAA.01-0051", vm.VisualSegments[1].Text);
+        Assert.Equal("F1", vm.VisualSegments[2].Text);
+        Assert.Equal("F1R1", vm.VisualSegments[2].RetestText);
+        Assert.Equal("1", vm.VisualSegments[3].Text);
+
+        // Suggestion must NOT auto-overwrite existing draft rules before user confirmation
+        Assert.True(vm.HasSuggestedFilenameRules);
+        Assert.Equal(1, vm.LotIdField.SegmentPosition);
+
+        // User confirms suggestion
+        vm.ApplySuggestedFilenameRulesCommand.Execute(null);
+        Assert.Equal(2, vm.LotIdField.SegmentPosition);
+        Assert.True(vm.OriginalIdentification.IsSuccess);
+        Assert.Equal("AAAA.01-0051", vm.OriginalIdentification.LotId);
+        Assert.Equal("F1", vm.OriginalIdentification.TestStage);
+        Assert.Equal("Original", vm.OriginalIdentification.Role);
+        Assert.Equal("1", vm.OriginalIdentification.FilePart);
+
+        Assert.True(vm.RetestIdentification.IsSuccess);
+        Assert.Equal("AAAA.01-0051", vm.RetestIdentification.LotId);
+        Assert.Equal("F1", vm.RetestIdentification.TestStage);
+        Assert.Equal("Retest", vm.RetestIdentification.Role);
+        Assert.Equal("1", vm.RetestIdentification.RetestRound);
+        Assert.Equal("1", vm.RetestIdentification.FilePart);
+
+        // Compound .Reg.zip with RT2 Part 2
+        vm.SetRetestSampleFile(@"C:\samples\553790_AAAA.01-0051_F1R2_2.Reg.zip");
+        Assert.Contains(".Reg.zip", vm.AcceptedExtensions);
+        Assert.True(vm.RetestIdentification.IsSuccess);
+        Assert.Equal("2", vm.RetestIdentification.RetestRound);
+        Assert.Equal("2", vm.RetestIdentification.FilePart);
+    }
+
+    [Fact]
+    public void Step2VisualFilename_CoversF1B45678R1Convention_SharedSegments_AndAdvancedRulePreservation()
+    {
+        using var vm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null));
+        vm.ProfileName = "UX03_SharedSeg";
+        vm.SegmentDelimitersText = "_";
+
+        // Configure advanced rules: FixedRange for TestStage and MarkerAfter for RetestRound sharing segment 1
+        vm.TestStageField.Kind = FilenameFieldKind.FixedRange;
+        vm.TestStageField.StartPosition = 1;
+        vm.TestStageField.Length = 2;
+        vm.TestStageField.SegmentPosition = 2;
+
+        vm.RetestRoleField.IsEnabled = true;
+        vm.RetestRoleField.Kind = FilenameFieldKind.WholeSegment;
+        vm.RetestRoleField.SegmentPosition = 1;
+        vm.RetestMarker = "R";
+
+        vm.RetestRoundField.IsEnabled = true;
+        vm.RetestRoundField.Kind = FilenameFieldKind.MarkerAfter;
+        vm.RetestRoundField.Marker = "R";
+        vm.RetestRoundField.SegmentPosition = 1;
+
+        vm.LotIdField.Kind = FilenameFieldKind.FixedRange;
+        vm.LotIdField.StartPosition = 3;
+        vm.LotIdField.Length = 6;
+        vm.LotIdField.SegmentPosition = 1;
+
+        vm.SetOriginalSampleFile(@"C:\samples\F1B45678.csv");
+        vm.SetRetestSampleFile(@"C:\samples\F1B45678R1.csv");
+
+        // Reassign TestStage to segment 1 via visual click -> preserves FixedRange!
+        vm.SelectedAssignmentRole = FilenameAssignmentRole.TestStage;
+        vm.AssignSegmentToSelectedRoleCommand.Execute(vm.VisualSegments[0]);
+
+        Assert.Equal(FilenameFieldKind.FixedRange, vm.TestStageField.Kind);
+        Assert.Equal(1, vm.TestStageField.SegmentPosition);
+        // All 4 roles share segment 1
+        Assert.Contains("Lot ID", vm.VisualSegments[0].AssignedRolesBadge);
+        Assert.Contains("Stage", vm.VisualSegments[0].AssignedRolesBadge);
+        Assert.Contains("Role", vm.VisualSegments[0].AssignedRolesBadge);
+        Assert.Contains("Round", vm.VisualSegments[0].AssignedRolesBadge);
+
+        Assert.True(vm.OriginalIdentification.IsSuccess);
+        Assert.Equal("B45678", vm.OriginalIdentification.LotId);
+        Assert.Equal("F1", vm.OriginalIdentification.TestStage);
+        Assert.Equal("Original", vm.OriginalIdentification.Role);
+
+        Assert.True(vm.RetestIdentification.IsSuccess);
+        Assert.Equal("B45678", vm.RetestIdentification.LotId);
+        Assert.Equal("F1", vm.RetestIdentification.TestStage);
+        Assert.Equal("Retest", vm.RetestIdentification.Role);
+        Assert.Equal("1", vm.RetestIdentification.RetestRound);
+    }
+
+    [Fact]
+    public void Step2VisualFilename_SampleClearAndEditWithoutSamples_WorkCleanly()
+    {
+        using var vm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null));
+        vm.ProfileName = "UX03_Clear";
+        vm.SetOriginalSampleFile(@"C:\samples\553790_AAAA.01-0051_F1_1.Reg");
+        vm.SetRetestSampleFile(@"C:\samples\553790_AAAA.01-0051_F1R1_1.Reg");
+        Assert.NotEmpty(vm.VisualSegments);
+
+        vm.ClearOriginalSampleFile();
+        vm.ClearRetestSampleFile();
+        Assert.Empty(vm.VisualSegments);
+        Assert.False(vm.OriginalIdentification.HasSample);
+        Assert.False(vm.RetestIdentification.HasSample);
+
+        // Edit existing profile without samples
+        vm.SetOriginalSampleFile(@"C:\samples\553790_AAAA.01-0051_F1_1.Reg");
+        var saved = vm.BuildProfile();
+        using var editVm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Edit, saved));
+        editVm.GoToStepCommand.Execute(ProfileBuilderStep.FilenameIdentification);
+        Assert.Equal(ProfileBuilderStep.FilenameIdentification, editVm.CurrentStep);
+        Assert.Empty(editVm.VisualSegments);
+        Assert.False(editVm.OriginalIdentification.HasSample);
+        Assert.True(editVm.TrySave());
+    }
+
+    [Fact]
+    public void Step2_MisclassifiedOrInvalidSample_BlocksNext_WhileEditWithoutSampleSucceeds()
+    {
+        using var vm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null));
+        vm.ProfileName = "UX03_RoleCheck";
+        vm.SegmentDelimitersText = "_";
+        vm.LotIdField.Kind = FilenameFieldKind.WholeSegment;
+        vm.LotIdField.SegmentPosition = 2;
+        vm.TestStageField.Kind = FilenameFieldKind.FixedRange;
+        vm.TestStageField.SegmentPosition = 3;
+        vm.TestStageField.StartPosition = 1;
+        vm.TestStageField.Length = 2;
+        vm.RetestRoleField.IsEnabled = true;
+        vm.RetestRoleField.Kind = FilenameFieldKind.WholeSegment;
+        vm.RetestRoleField.SegmentPosition = 3;
+        vm.RetestMarker = "R";
+
+        // Pass a Retest file as Original -> must be flagged as misclassified and block Next on Step 2
+        vm.SetOriginalSampleFile(@"C:\samples\553790_AAAA.01-0051_F1R1_1.Reg");
+        vm.NextCommand.Execute(null); // Step 1 -> Step 2
+        Assert.Equal(ProfileBuilderStep.FilenameIdentification, vm.CurrentStep);
+        Assert.False(vm.OriginalIdentification.IsSuccess);
+        Assert.Contains("Original", vm.OriginalIdentification.StatusText, StringComparison.Ordinal);
+
+        vm.NextCommand.Execute(null); // Blocked on Step 2
+        Assert.Equal(ProfileBuilderStep.FilenameIdentification, vm.CurrentStep);
+        Assert.NotNull(vm.FilenameErrors);
+
+        // Fix Original, but pass an Original file as Retest -> also flagged and blocked
+        vm.SetOriginalSampleFile(@"C:\samples\553790_AAAA.01-0051_F1_1.Reg");
+        vm.SetRetestSampleFile(@"C:\samples\553790_AAAA.01-0051_F1_2.Reg");
+        Assert.True(vm.OriginalIdentification.IsSuccess);
+        Assert.False(vm.RetestIdentification.IsSuccess);
+        Assert.Contains("Retest", vm.RetestIdentification.StatusText, StringComparison.Ordinal);
+
+        vm.NextCommand.Execute(null);
+        Assert.Equal(ProfileBuilderStep.FilenameIdentification, vm.CurrentStep);
+        Assert.NotNull(vm.FilenameErrors);
+
+        // Valid Original + Retest -> advances to Step 3
+        vm.SetRetestSampleFile(@"C:\samples\553790_AAAA.01-0051_F1R1_1.Reg");
+        Assert.True(vm.RetestIdentification.IsSuccess);
+        vm.NextCommand.Execute(null);
+        Assert.Equal(ProfileBuilderStep.DataStructure, vm.CurrentStep);
+    }
+
+    [Fact]
+    public void Step2_StructuredAndRegexProfiles_SurviveSaveAndReopenWithoutUnintendedChanges()
+    {
+        using var regexVm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null));
+        regexVm.ProfileName = "UX03_Regex_Survive";
+        regexVm.SetOriginalSampleFile(@"C:\samples\LOTX_F1.csv");
+        regexVm.FilenameMode = FilenameRuleMode.Regex;
+        regexVm.AdvancedRegexPattern = @"^(?<lot>[A-Z0-9]+)_(?<stage>F\d+)$";
+        Assert.True(regexVm.TrySave());
+
+        var store = new JsonImportProfileStore(_storeDir);
+        store.Create(regexVm.SavedProfile!);
+        var reloaded = store.Load(regexVm.SavedProfile!.Id)!;
+
+        using var editVm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Edit, reloaded));
+        editVm.GoToStepCommand.Execute(ProfileBuilderStep.FilenameIdentification);
+        Assert.Equal(FilenameRuleMode.Regex, editVm.FilenameMode);
+        Assert.Equal(@"^(?<lot>[A-Z0-9]+)_(?<stage>F\d+)$", editVm.AdvancedRegexPattern);
+        Assert.True(editVm.TrySave());
+        Assert.Equal(FilenameRuleMode.Regex, editVm.SavedProfile!.FilenameRules.Mode);
+        Assert.Equal(@"^(?<lot>[A-Z0-9]+)_(?<stage>F\d+)$", editVm.SavedProfile.FilenameRules.AdvancedRegexPattern);
+    }
 }

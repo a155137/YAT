@@ -44,6 +44,12 @@ public sealed record FilenameMatchResult(
     public static FilenameMatchResult Failure(FilenameMatchErrorCode code, string message) => new(false, null, code, message);
 }
 
+public sealed record FilenameSegmentBreakdown(
+    string FileName,
+    string? MatchedExtension,
+    string Stem,
+    IReadOnlyList<string> Segments);
+
 // Deterministic filename identifier supporting Structured (delimiter + marker occurrence) and advanced Regex modes.
 // Contains no OSAT-specific hardcoded rules.
 public sealed class FilenameRuleMatcher
@@ -79,7 +85,7 @@ public sealed class FilenameRuleMatcher
             return FilenameMatchResult.Failure(FilenameMatchErrorCode.InvalidFileName, "File name must not be empty.");
         }
 
-        var fileName = Path.GetFileName(fileNameOrPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        var fileName = ExtractFileName(fileNameOrPath);
         if (string.IsNullOrWhiteSpace(fileName))
         {
             return FilenameMatchResult.Failure(FilenameMatchErrorCode.InvalidFileName, "Could not extract a file name from the path.");
@@ -105,6 +111,53 @@ public sealed class FilenameRuleMatcher
             : MatchStructured(fileName, stem, matchedExt, rules);
     }
 
+    public FilenameSegmentBreakdown ExtractSegments(
+        string fileNameOrPath,
+        IReadOnlyList<string> acceptedExtensions,
+        IReadOnlyList<char> segmentDelimiters)
+    {
+        ArgumentNullException.ThrowIfNull(acceptedExtensions);
+        ArgumentNullException.ThrowIfNull(segmentDelimiters);
+
+        var fileName = ExtractFileName(fileNameOrPath);
+        if (string.IsNullOrEmpty(fileName))
+        {
+            return new FilenameSegmentBreakdown(string.Empty, null, string.Empty, []);
+        }
+
+        var matchedExt = MatchExtension(fileName, acceptedExtensions);
+        var stem = matchedExt is not null
+            ? fileName[..^matchedExt.Length]
+            : Path.GetFileNameWithoutExtension(fileName);
+
+        if (string.IsNullOrEmpty(stem))
+        {
+            return new FilenameSegmentBreakdown(fileName, matchedExt, string.Empty, []);
+        }
+
+        var segments = SplitStemSegments(stem, segmentDelimiters);
+
+        return new FilenameSegmentBreakdown(fileName, matchedExt, stem, segments);
+    }
+
+    private static string[] SplitStemSegments(string stem, IReadOnlyList<char> segmentDelimiters)
+    {
+        var delimiters = segmentDelimiters.ToArray();
+        return delimiters.Length > 0
+            ? stem.Split(delimiters, StringSplitOptions.None)
+            : [stem];
+    }
+
+    private static string ExtractFileName(string fileNameOrPath)
+    {
+        if (string.IsNullOrWhiteSpace(fileNameOrPath))
+        {
+            return string.Empty;
+        }
+
+        return Path.GetFileName(fileNameOrPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+    }
+
     private static string? MatchExtension(string fileName, IReadOnlyList<string> acceptedExtensions)
     {
         // Longest extension first so compound extensions (e.g. ".Reg.zip") win over ".zip".
@@ -121,8 +174,7 @@ public sealed class FilenameRuleMatcher
 
     private FilenameMatchResult MatchStructured(string fileName, string stem, string matchedExt, FilenameRuleSet rules)
     {
-        var delimiters = rules.SegmentDelimiters.ToArray();
-        var segments = stem.Split(delimiters, StringSplitOptions.None);
+        var segments = SplitStemSegments(stem, rules.SegmentDelimiters);
 
         if (!TryExtractField(segments, rules.LotId, nameof(FilenameRuleSet.LotId), out var lotId, out var lotError))
         {

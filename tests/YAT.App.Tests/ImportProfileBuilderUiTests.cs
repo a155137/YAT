@@ -99,6 +99,7 @@ public sealed class ImportProfileBuilderUiTests
                     editVm.AddPresetMissingMarkerCommand.Execute("N/A");
                     editVm.AddPresetMissingMarkerCommand.Execute("NULL");
 
+                    editVm.SetOriginalSampleFile(@"C:\samples\A.B.LOT123_X_F1_1.Reg.zip");
                     Assert.True(editVm.TrySave());
                     var savedProfile = editVm.SavedProfile!;
 
@@ -119,12 +120,29 @@ public sealed class ImportProfileBuilderUiTests
                         CaptureWindow(win, Path.Combine(screenshotDir, "ft02_2_builder_1_general.png"));
                         CaptureWindow(win, Path.Combine(screenshotDir, "ux02_wizard_step1_light.png"));
 
-                        // Step 2: Filename Rules — Structured Mode (+ verify dynamic Regex toggle)
+                        // Step 2: Filename Rules — Visual Segments + Advanced Settings toggle
                         builderVm.GoToStepCommand.Execute(ProfileBuilderStep.FilenameIdentification);
+                        PumpDispatcher();
+                        FindNamed<Expander>(win, "FilenameAdvancedExpander").IsExpanded = true;
                         PumpDispatcher();
                         Assert.True(FindNamed<Control>(win, "StructuredFilenamePanel").IsVisible);
                         Assert.False(FindNamed<Control>(win, "AdvancedRegexPanel").IsVisible);
                         CaptureWindow(win, Path.Combine(screenshotDir, "ft02_2_builder_2_filename_structured.png"));
+
+                        // Capture UX-03 Step 2 screenshots with Original & Retest samples in Light & Dark themes
+                        builderVm.SetOriginalSampleFile(@"C:\samples\553790_AAAA.01-0051_F1_1.Reg");
+                        builderVm.SetRetestSampleFile(@"C:\samples\553790_AAAA.01-0051_F1R2_2.Reg.zip");
+                        FindNamed<Expander>(win, "FilenameAdvancedExpander").IsExpanded = false;
+                        PumpDispatcher();
+                        CaptureWindow(win, Path.Combine(screenshotDir, "ux03_step2_filename_light.png"));
+                        app.RequestedThemeVariant = ThemeVariant.Dark;
+                        PumpDispatcher();
+                        CaptureWindow(win, Path.Combine(screenshotDir, "ux03_step2_filename_dark.png"));
+                        app.RequestedThemeVariant = ThemeVariant.Light;
+                        builderVm.ClearOriginalSampleFile();
+                        builderVm.ClearRetestSampleFile();
+                        FindNamed<Expander>(win, "FilenameAdvancedExpander").IsExpanded = true;
+                        PumpDispatcher();
 
                         builderVm.FilenameMode = FilenameRuleMode.Regex;
                         PumpDispatcher();
@@ -237,7 +255,7 @@ public sealed class ImportProfileBuilderUiTests
 
             // Configure Representative Structured Profile through actual UI controls & Back/Next navigation
             FindNamed<TextBox>(win, "ProfileNameTextBox").Text = "UI_Bound_Representative";
-            vm.SetOriginalSampleFile(Path.Combine(Path.GetTempPath(), "dummy_sample.Reg.zip"));
+            vm.SetOriginalSampleFile(Path.Combine(Path.GetTempPath(), "A.B.LOT123_X_F1_1.Reg.zip"));
             vm.AcceptedExtensions.Clear();
             FindNamed<TextBox>(win, "NewExtensionTextBox").Text = ".Reg.zip";
             FindNamed<Button>(win, "AddExtensionButton").Command!.Execute(null);
@@ -246,6 +264,8 @@ public sealed class ImportProfileBuilderUiTests
             vm.NextCommand.Execute(null);
             PumpDispatcher();
             Assert.Equal(ProfileBuilderStep.FilenameIdentification, vm.CurrentStep);
+            FindNamed<Expander>(win, "FilenameAdvancedExpander").IsExpanded = true;
+            PumpDispatcher();
             FindNamed<ComboBox>(win, "FilenameModeComboBox").SelectedItem = FilenameRuleMode.Structured;
             FindNamed<TextBox>(win, "SegmentDelimitersTextBox").Text = "_";
 
