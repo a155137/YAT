@@ -292,13 +292,21 @@ internal sealed class ImportProfileBuilderWindow : Window
             {
                 CreateCard("Segment Delimiters", new StackPanel
                 {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 10,
+                    Spacing = 6,
                     Children =
                     {
-                        new TextBlock { Text = "Delimiter character(s):", VerticalAlignment = VerticalAlignment.Center },
-                        delimBox,
-                        new TextBlock { Text = "(Each character splits the filename stem; segment positions below are 1-based)", Opacity = 0.7, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center }
+                        new WrapPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            ItemSpacing = 10,
+                            LineSpacing = 6,
+                            Children =
+                            {
+                                new TextBlock { Text = "Delimiter character(s):", VerticalAlignment = VerticalAlignment.Center },
+                                delimBox
+                            }
+                        },
+                        new TextBlock { Text = "Each character splits the filename stem; segment positions below are 1-based.", Opacity = 0.7, FontSize = 11.5, TextWrapping = TextWrapping.Wrap }
                     }
                 }),
                 CreateFilenameFieldCard("LotIdField", vm.LotIdField),
@@ -308,16 +316,33 @@ internal sealed class ImportProfileBuilderWindow : Window
                     Spacing = 8,
                     Children =
                     {
-                        new StackPanel
+                        new WrapPanel
                         {
                             Orientation = Orientation.Horizontal,
-                            Spacing = 12,
+                            ItemSpacing = 10,
+                            LineSpacing = 6,
                             Children =
                             {
-                                new TextBlock { Text = "Original Token:", VerticalAlignment = VerticalAlignment.Center },
-                                origTokenBox,
-                                new TextBlock { Text = "Retest Marker:", VerticalAlignment = VerticalAlignment.Center },
-                                retestMarkerBox
+                                new StackPanel
+                                {
+                                    Orientation = Orientation.Horizontal,
+                                    Spacing = 6,
+                                    Children =
+                                    {
+                                        new TextBlock { Text = "Original Token:", VerticalAlignment = VerticalAlignment.Center },
+                                        origTokenBox
+                                    }
+                                },
+                                new StackPanel
+                                {
+                                    Orientation = Orientation.Horizontal,
+                                    Spacing = 6,
+                                    Children =
+                                    {
+                                        new TextBlock { Text = "Retest Marker:", VerticalAlignment = VerticalAlignment.Center },
+                                        retestMarkerBox
+                                    }
+                                }
                             }
                         },
                         CreateFilenameFieldEditor("RetestRoleField", vm.RetestRoleField),
@@ -420,7 +445,7 @@ internal sealed class ImportProfileBuilderWindow : Window
             ItemsSource = vm.IgnoredColumns,
             ItemTemplate = new FuncDataTemplate<ColumnSelectorDraft>((draft, _) =>
             {
-                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 3) };
+                var row = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 6, Margin = new Thickness(0, 3) };
                 row.Children.Add(CreateColumnSelectorInline(draft));
                 row.Children.Add(new Button
                 {
@@ -467,10 +492,11 @@ internal sealed class ImportProfileBuilderWindow : Window
                     {
                         var nameBox = new TextBox { Width = 180 };
                         nameBox.Bind(TextBox.TextProperty, new Binding(nameof(CompositeOutputNameItem.Name)) { Source = item, Mode = BindingMode.TwoWay });
-                        return new StackPanel
+                        return new WrapPanel
                         {
                             Orientation = Orientation.Horizontal,
-                            Spacing = 6,
+                            ItemSpacing = 6,
+                            LineSpacing = 4,
                             Margin = new Thickness(0, 2),
                             Children =
                             {
@@ -488,23 +514,25 @@ internal sealed class ImportProfileBuilderWindow : Window
                     Spacing = 8,
                     Children =
                     {
-                        new StackPanel
+                        CreateColumnSelectorInline(draft.SourceColumn),
+                        new WrapPanel
                         {
                             Orientation = Orientation.Horizontal,
-                            Spacing = 10,
+                            ItemSpacing = 10,
+                            LineSpacing = 6,
                             Children =
                             {
-                                CreateColumnSelectorInline(draft.SourceColumn),
                                 new TextBlock { Text = "Split:", VerticalAlignment = VerticalAlignment.Center },
                                 splitModeCombo,
                                 sepInputGroup,
                                 new Button { Content = "Remove Rule", Command = vm.RemoveCompositeFieldCommand, CommandParameter = draft }
                             }
                         },
-                        new StackPanel
+                        new WrapPanel
                         {
                             Orientation = Orientation.Horizontal,
-                            Spacing = 8,
+                            ItemSpacing = 8,
+                            LineSpacing = 6,
                             Children =
                             {
                                 new TextBlock { Text = "Outputs (ordered):", VerticalAlignment = VerticalAlignment.Center },
@@ -803,10 +831,11 @@ internal sealed class ImportProfileBuilderWindow : Window
         };
         posGroup.Bind(IsVisibleProperty, new Binding(nameof(ColumnSelectorDraft.ShowColumnPosition)) { Source = draft });
 
-        return new StackPanel
+        return new WrapPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 8,
+            ItemSpacing = 8,
+            LineSpacing = 6,
             Children = { kindCombo, headerBox, posGroup }
         };
     }

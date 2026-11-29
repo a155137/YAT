@@ -338,4 +338,142 @@ public sealed class ImportProfileBuilderUiTests
         rtb.Save(outputPath);
 #pragma warning restore CS0618
     }
+
+    [Fact(Explicit = true)]
+    public void CompositeFieldRuleLayout_DoesNotClipInHeaderOrIndexModeAcrossSizesAndThemes()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                if (AvaloniaApplication.Current is null)
+                {
+                    AppBuilder.Configure<YAT.app.App>()
+                        .UsePlatformDetect()
+                        .WithInterFont()
+                        .SetupWithoutStarting();
+                }
+
+                var app = AvaloniaApplication.Current!;
+                var originalTheme = app.RequestedThemeVariant;
+                var screenshotDir = @"C:\Users\Y X\.gemini\antigravity\brain\f6cf2311-535e-478e-b4a7-2b9711a5ba8f\scratch";
+                Directory.CreateDirectory(screenshotDir);
+
+                var vm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null));
+                vm.AddCompositeFieldCommand.Execute(null);
+                var rule = vm.CompositeFields[0];
+                rule.SourceColumn.Kind = ColumnSelectorKind.Index;
+                rule.SourceColumn.ColumnPosition = 3;
+                rule.Separator = ";";
+                rule.NewOutputName = "IDD_PRE";
+                rule.AddOutputNameCommand.Execute(null);
+                rule.NewOutputName = "VTH_CORE";
+                rule.AddOutputNameCommand.Execute(null);
+
+                var win = CreateOffscreenWindow(vm);
+                try
+                {
+                    app.RequestedThemeVariant = ThemeVariant.Light;
+                    win.Show();
+                    PumpDispatcher();
+
+                    var tabs = FindNamed<TabControl>(win, "BuilderTabs");
+                    tabs.SelectedIndex = 3; // Columns tab
+                    PumpDispatcher();
+
+                    var compositeList = FindNamed<ItemsControl>(win, "CompositeFieldsList");
+                    var scrollViewer = compositeList.GetVisualAncestors().OfType<ScrollViewer>().First();
+                    scrollViewer.Offset = new Vector(0, 400);
+                    PumpDispatcher();
+
+                    var beforePath = Path.Combine(screenshotDir, "uat06_before_composite_index.png");
+                    if (!File.Exists(beforePath))
+                    {
+                        CaptureWindow(win, beforePath);
+                    }
+
+                    // Verify no horizontal clipping across HeaderName/Index modes, min/normal/maximized sizes, and Light/Dark themes.
+                    void AssertNoHorizontalClipping()
+                    {
+                        var card = compositeList.GetVisualDescendants().OfType<Border>().First();
+                        var cardRight = card.Bounds.Width;
+                        foreach (var ctrl in card.GetVisualDescendants().Where(v => v is TextBox or ComboBox or NumericUpDown or Button).OfType<Control>())
+                        {
+                            if (!ctrl.IsVisible)
+                            {
+                                continue;
+                            }
+
+                            var pt = ctrl.TranslatePoint(new Point(ctrl.Bounds.Width, 0), card);
+                            Assert.NotNull(pt);
+                            Assert.True(pt!.Value.X <= cardRight + 0.5,
+                                $"Control '{ctrl.GetType().Name}' clipped horizontally: right={pt.Value.X:F1} > cardWidth={cardRight:F1}");
+                        }
+                    }
+
+                    // 1. Index mode at default width (1220x720, Light)
+                    AssertNoHorizontalClipping();
+                    CaptureWindow(win, Path.Combine(screenshotDir, "uat06_after_composite_index.png"));
+
+                    // 2. Index mode at minimum size (960x580, Light)
+                    win.Width = win.MinWidth;
+                    win.Height = win.MinHeight;
+                    PumpDispatcher();
+                    AssertNoHorizontalClipping();
+                    CaptureWindow(win, Path.Combine(screenshotDir, "uat06_after_composite_index_min.png"));
+
+                    // 3. HeaderName mode at minimum size (960x580, Light)
+                    rule.SourceColumn.Kind = ColumnSelectorKind.HeaderName;
+                    rule.SourceColumn.HeaderName = "COMP_TEST";
+                    PumpDispatcher();
+                    AssertNoHorizontalClipping();
+                    CaptureWindow(win, Path.Combine(screenshotDir, "uat06_after_composite_header_min.png"));
+
+                    // 4. Maximized / large size (1600x900, Dark theme)
+                    app.RequestedThemeVariant = ThemeVariant.Dark;
+                    rule.SourceColumn.Kind = ColumnSelectorKind.Index;
+                    win.WindowState = WindowState.Maximized;
+                    win.Width = 1600;
+                    win.Height = 900;
+                    PumpDispatcher();
+                    AssertNoHorizontalClipping();
+                    CaptureWindow(win, Path.Combine(screenshotDir, "uat06_after_composite_dark.png"));
+
+                    // 5. Whitespace split mode (Light theme, default width) -> hides literal separator, no clipping
+                    app.RequestedThemeVariant = ThemeVariant.Light;
+                    win.WindowState = WindowState.Normal;
+                    win.Width = 1220;
+                    win.Height = 720;
+                    rule.SplitMode = CompositeSplitMode.Whitespace;
+                    PumpDispatcher();
+                    Assert.False(rule.ShowLiteralSeparator);
+                    AssertNoHorizontalClipping();
+                    CaptureWindow(win, Path.Combine(screenshotDir, "uat02_composite_whitespace.png"));
+                }
+                finally
+                {
+                    app.RequestedThemeVariant = originalTheme;
+                    win.Close();
+                    PumpDispatcher();
+                }
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        });
+
+        if (OperatingSystem.IsWindows())
+        {
+            thread.SetApartmentState(ApartmentState.STA);
+        }
+        thread.Start();
+        thread.Join();
+
+        if (failure is not null)
+        {
+            throw new Exception($"CompositeFieldRuleLayout UI test failed: {failure}", failure);
+        }
+    }
 }
