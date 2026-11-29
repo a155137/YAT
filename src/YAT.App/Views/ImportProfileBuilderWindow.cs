@@ -26,6 +26,7 @@ internal sealed class ImportProfileBuilderWindow : Window
     private static readonly MissingValuePolicy[] MissingPolicies = Enum.GetValues<MissingValuePolicy>();
 
     private readonly List<NumericUpDown> _numericInputs = [];
+    private readonly Dictionary<NumericUpDown, bool> _numericUserEdited = [];
 
     public ImportProfileBuilderWindow(ImportProfileBuilderViewModel viewModel)
     {
@@ -92,6 +93,17 @@ internal sealed class ImportProfileBuilderWindow : Window
         splitGrid.Children.Add(rightPreview);
 
         var validationBanner = CreateErrorBanner("ValidationSummaryBanner", "ValidationSummaryText", nameof(ImportProfileBuilderViewModel.ValidationSummary), viewModel);
+
+        viewModel.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(ImportProfileBuilderViewModel.CurrentStep))
+            {
+                foreach (var box in _numericInputs)
+                {
+                    SyncNumericTextFromValue(box);
+                }
+            }
+        };
 
         var scopeNote = new TextBlock
         {
@@ -1589,7 +1601,43 @@ internal sealed class ImportProfileBuilderWindow : Window
             Converter = IntDecimalConverter.Instance
         });
         _numericInputs.Add(box);
+        _numericUserEdited[box] = false;
+
+        box.Loaded += (_, _) => SyncNumericTextFromValue(box);
+        box.TemplateApplied += (_, _) => SyncNumericTextFromValue(box);
+        box.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == NumericUpDown.ValueProperty && !box.IsKeyboardFocusWithin)
+            {
+                SyncNumericTextFromValue(box);
+            }
+            else if (e.Property == NumericUpDown.TextProperty && box.IsKeyboardFocusWithin)
+            {
+                _numericUserEdited[box] = true;
+            }
+            else if (e.Property == IsVisibleProperty && box.IsVisible)
+            {
+                SyncNumericTextFromValue(box);
+            }
+        };
+
         return box;
+    }
+
+    private void SyncNumericTextFromValue(NumericUpDown box)
+    {
+        if (box.Value is not { } val || val < 1 || val > 100_000)
+        {
+            return;
+        }
+
+        var expected = ((int)Math.Round(val)).ToString(CultureInfo.InvariantCulture);
+        if (!string.Equals(box.Text, expected, StringComparison.Ordinal))
+        {
+            box.Text = expected;
+        }
+
+        _numericUserEdited[box] = false;
     }
 
     private bool CommitAndValidateNumericInputs(ImportProfileBuilderViewModel viewModel)
@@ -1598,20 +1646,29 @@ internal sealed class ImportProfileBuilderWindow : Window
         {
             if (!IsRuleControlActive(box))
             {
+                SyncNumericTextFromValue(box);
                 continue;
             }
 
             var rawText = box.Text?.Trim();
+            var userEdited = _numericUserEdited.TryGetValue(box, out var edited) && edited;
+            if (string.IsNullOrEmpty(rawText) && !userEdited && box.Value is { } modelVal && modelVal >= 1 && modelVal <= 100_000)
+            {
+                SyncNumericTextFromValue(box);
+                continue;
+            }
+
             if (!int.TryParse(rawText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
                 || parsed < 1
                 || parsed > 100_000)
             {
-                var label = string.IsNullOrEmpty(box.Name) ? "Numeric position" : box.Name;
+                var label = FormatControlLabel(box.Name);
                 viewModel.SetInputError($"Invalid numeric index input '{rawText ?? string.Empty}' in {label}: enter a whole number >= 1.");
                 return false;
             }
 
             box.Value = parsed;
+            _numericUserEdited[box] = false;
         }
 
         return true;
@@ -1619,10 +1676,20 @@ internal sealed class ImportProfileBuilderWindow : Window
 
     private static bool IsRuleControlActive(Control control)
     {
+        if (!control.IsEffectivelyVisible)
+        {
+            return false;
+        }
+
         Control? current = control;
         while (current is not null && current is not TabItem)
         {
             if (!current.IsVisible)
+            {
+                return false;
+            }
+
+            if (current != control && current is Expander expander && !expander.IsExpanded)
             {
                 return false;
             }
@@ -1632,6 +1699,43 @@ internal sealed class ImportProfileBuilderWindow : Window
 
         return true;
     }
+
+    private static string FormatControlLabel(string? controlName) => controlName switch
+    {
+        "LotIdFieldSegmentBox" => "Lot ID Segment Position",
+        "LotIdFieldOccurrenceBox" => "Lot ID Marker Occurrence",
+        "LotIdFieldStartBox" => "Lot ID Start Position",
+        "LotIdFieldLengthBox" => "Lot ID Length",
+        "TestStageFieldSegmentBox" => "Test Stage Segment Position",
+        "TestStageFieldOccurrenceBox" => "Test Stage Marker Occurrence",
+        "TestStageFieldStartBox" => "Test Stage Start Position",
+        "TestStageFieldLengthBox" => "Test Stage Length",
+        "RetestRoleFieldSegmentBox" => "Retest Role Segment Position",
+        "RetestRoleFieldOccurrenceBox" => "Retest Role Marker Occurrence",
+        "RetestRoleFieldStartBox" => "Retest Role Start Position",
+        "RetestRoleFieldLengthBox" => "Retest Role Length",
+        "RetestRoundFieldSegmentBox" => "Retest Round Segment Position",
+        "RetestRoundFieldOccurrenceBox" => "Retest Round Marker Occurrence",
+        "RetestRoundFieldStartBox" => "Retest Round Start Position",
+        "RetestRoundFieldLengthBox" => "Retest Round Length",
+        "FilePartFieldSegmentBox" => "File Part Segment Position",
+        "FilePartFieldOccurrenceBox" => "File Part Marker Occurrence",
+        "FilePartFieldStartBox" => "File Part Start Position",
+        "FilePartFieldLengthBox" => "File Part Length",
+        "HeaderRowRowNumberBox" => "Header Row Number",
+        "HeaderRowColPosBox" => "Header Row Column Position",
+        "DataStartRowRowNumberBox" => "Data Start Row Number",
+        "DataStartRowColPosBox" => "Data Start Row Column Position",
+        "UnitRowRowNumberBox" => "Unit Row Number",
+        "UnitRowColPosBox" => "Unit Row Column Position",
+        "TargetRowRowNumberBox" => "Target Row Number",
+        "TargetRowColPosBox" => "Target Row Column Position",
+        "LslRowRowNumberBox" => "LSL Row Number",
+        "LslRowColPosBox" => "LSL Row Column Position",
+        "UslRowRowNumberBox" => "USL Row Number",
+        "UslRowColPosBox" => "USL Row Column Position",
+        _ => string.IsNullOrEmpty(controlName) ? "Numeric position" : controlName
+    };
 
     private Border CreateCard(string header, Control content)
     {

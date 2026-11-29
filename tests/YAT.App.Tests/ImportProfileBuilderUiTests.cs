@@ -597,4 +597,191 @@ public sealed class ImportProfileBuilderUiTests
             throw new Exception($"CompositeFieldRuleLayout UI test failed: {failure}", failure);
         }
     }
+
+    [Fact(Explicit = true)]
+    public void UX_B04_VisualFilenameAndStructureAssignments_SynchronizeNumericInputsAcrossStepsAndAdvancedExpander()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            var dir = Path.Combine(Path.GetTempPath(), $"yat_uxb04_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(dir);
+            try
+            {
+                if (AvaloniaApplication.Current is null)
+                {
+                    AppBuilder.Configure<YAT.app.App>()
+                        .UsePlatformDetect()
+                        .WithInterFont()
+                        .SetupWithoutStarting();
+                }
+
+                var samplePath = Path.Combine(dir, "553790_AAAA.01-0051_F1_1.csv");
+                File.WriteAllText(samplePath, "PREAMBLE\nID,BIN,SITE,PARM1,PARM2\n1,1,0,10.5,20.5\n");
+
+                var vm = new ImportProfileBuilderViewModel(
+                    new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                    previewDebounce: TimeSpan.FromMilliseconds(5));
+                var win = new ImportProfileBuilderWindow(vm)
+                {
+                    ShowInTaskbar = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Position = new PixelPoint(-20000, -20000)
+                };
+                win.Show();
+                PumpDispatcher();
+
+                static void ClickButton(Button btn) =>
+                    ((Avalonia.Automation.Provider.IInvokeProvider)new Avalonia.Automation.Peers.ButtonAutomationPeer(btn)).Invoke();
+
+                var nextBtn = win.GetVisualDescendants().OfType<Button>().First(b => b.Name == "NextButton");
+                var backBtn = win.GetVisualDescendants().OfType<Button>().First(b => b.Name == "BackButton");
+                var saveBtn = win.GetVisualDescendants().OfType<Button>().First(b => b.Name == "SaveProfileButton");
+
+                // Step 1: Set Profile Name and Original Sample
+                vm.ProfileName = "UXB04_Visual";
+                vm.SetOriginalSampleFile(samplePath);
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (vm.Preview.LastInspection is null && DateTime.UtcNow < deadline) PumpDispatcher();
+
+                ClickButton(nextBtn);
+                PumpDispatcher();
+                Assert.Equal(ProfileBuilderStep.FilenameIdentification, vm.CurrentStep);
+
+                // Step 2: Assign segments exclusively via visual segment controls (Advanced Settings stays collapsed)
+                vm.SegmentDelimitersText = "_";
+                PumpDispatcher();
+                var seg2 = vm.VisualSegments.Single(s => s.Position == 2); // AAAA.01-0051
+                var seg3 = vm.VisualSegments.Single(s => s.Position == 3); // F1
+                var seg4 = vm.VisualSegments.Single(s => s.Position == 4); // 1
+
+                vm.SelectedAssignmentRole = FilenameAssignmentRole.LotId;
+                vm.AssignSegmentToSelectedRoleCommand.Execute(seg2);
+                vm.SelectedAssignmentRole = FilenameAssignmentRole.TestStage;
+                vm.AssignSegmentToSelectedRoleCommand.Execute(seg3);
+                vm.SelectedAssignmentRole = FilenameAssignmentRole.RetestRole;
+                vm.AssignSegmentToSelectedRoleCommand.Execute(seg3);
+                vm.SelectedAssignmentRole = FilenameAssignmentRole.FilePart;
+                vm.AssignSegmentToSelectedRoleCommand.Execute(seg4);
+                vm.OriginalToken = "F1";
+                vm.RetestRoundField.IsEnabled = false;
+                PumpDispatcher();
+
+                // Click Next without opening Advanced Settings -> must succeed without LotIdFieldSegmentBox error
+                ClickButton(nextBtn);
+                PumpDispatcher();
+                Assert.Equal(ProfileBuilderStep.DataStructure, vm.CurrentStep);
+                Assert.Null(vm.ValidationSummary);
+
+                // Navigate Back/Next repeatedly without opening Advanced Settings
+                ClickButton(backBtn);
+                PumpDispatcher();
+                Assert.Equal(ProfileBuilderStep.FilenameIdentification, vm.CurrentStep);
+                ClickButton(nextBtn);
+                PumpDispatcher();
+                Assert.Equal(ProfileBuilderStep.DataStructure, vm.CurrentStep);
+
+                // Step 3: Assign Header & Data Start via Sample Preview
+                vm.Preview.AssignRowRole(2, PreviewRowRole.Header);
+                vm.Preview.AssignRowRole(3, PreviewRowRole.DataStart);
+                PumpDispatcher();
+
+                // Expand Advanced Settings in Step 3 -> NumericUpDown Text & Value must be synchronized
+                var step3Expander = win.GetVisualDescendants().OfType<Expander>().First(e => e.IsEffectivelyVisible);
+                step3Expander.IsExpanded = true;
+                PumpDispatcher();
+
+                var headerRowBox = win.GetVisualDescendants().OfType<NumericUpDown>().First(b => b.Name == "HeaderRowRowNumberBox");
+                var dataRowBox = win.GetVisualDescendants().OfType<NumericUpDown>().First(b => b.Name == "DataStartRowRowNumberBox");
+                Assert.Equal(2m, headerRowBox.Value);
+                Assert.Equal("2", headerRowBox.Text);
+                Assert.Equal(3m, dataRowBox.Value);
+                Assert.Equal("3", dataRowBox.Text);
+
+                // Invalid manual input while active must still be rejected with user-friendly label
+                headerRowBox.Focus();
+                PumpDispatcher();
+                headerRowBox.Text = "0";
+                PumpDispatcher();
+                ClickButton(nextBtn);
+                PumpDispatcher();
+                Assert.Equal(ProfileBuilderStep.DataStructure, vm.CurrentStep);
+                Assert.NotNull(vm.ValidationSummary);
+                Assert.Contains("Header Row Number", vm.ValidationSummary, StringComparison.Ordinal);
+
+                // Restore valid value & collapse Advanced Settings
+                headerRowBox.Text = "2";
+                PumpDispatcher();
+                step3Expander.IsExpanded = false;
+                PumpDispatcher();
+
+                ClickButton(nextBtn);
+                PumpDispatcher();
+                Assert.Equal(ProfileBuilderStep.ColumnMapping, vm.CurrentStep);
+
+                // Step 4: Assign BIN/SITE/Ignore via Preview columns
+                var binCol = vm.Preview.PreviewColumns.Single(c => c.DisplayHeader == "BIN");
+                var siteCol = vm.Preview.PreviewColumns.Single(c => c.DisplayHeader == "SITE");
+                var idCol = vm.Preview.PreviewColumns.Single(c => c.DisplayHeader == "ID");
+                vm.Preview.AssignColumnRole(binCol, PreviewColumnAction.SetAsBin);
+                vm.Preview.AssignColumnRole(siteCol, PreviewColumnAction.SetAsSite);
+                vm.Preview.AssignColumnRole(idCol, PreviewColumnAction.AddToIgnored);
+                PumpDispatcher();
+
+                ClickButton(nextBtn);
+                PumpDispatcher();
+                Assert.Equal(ProfileBuilderStep.BinRulesAndValidation, vm.CurrentStep);
+
+                // Step 5: Save via actual button click & verify reopened rules
+                ClickButton(saveBtn);
+                PumpDispatcher();
+                Assert.NotNull(vm.SavedProfile);
+                var saved = vm.SavedProfile!;
+                Assert.Equal(1, saved.FilenameRules.LotId!.SegmentIndex); // 1-based Pos 2 -> 0-based 1
+                Assert.Equal(2, saved.StructureRules.HeaderRow.RowNumber);
+                Assert.Equal(3, saved.StructureRules.DataStartRow.RowNumber);
+
+                // Reopen in Edit mode and verify LotIdFieldSegmentBox Text/Value sync when expanded
+                using var editVm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Edit, saved));
+                var editWin = new ImportProfileBuilderWindow(editVm)
+                {
+                    ShowInTaskbar = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Position = new PixelPoint(-20000, -20000)
+                };
+                editWin.Show();
+                PumpDispatcher();
+                editVm.GoToStepCommand.Execute(ProfileBuilderStep.FilenameIdentification);
+                PumpDispatcher();
+                var step2Expander = editWin.GetVisualDescendants().OfType<Expander>().First(e => e.IsEffectivelyVisible);
+                step2Expander.IsExpanded = true;
+                PumpDispatcher();
+                var lotSegBox = editWin.GetVisualDescendants().OfType<NumericUpDown>().First(b => b.Name == "LotIdFieldSegmentBox");
+                Assert.Equal(2m, lotSegBox.Value);
+                Assert.Equal("2", lotSegBox.Text);
+                editWin.Close();
+                PumpDispatcher();
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+            finally
+            {
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+        });
+
+        if (OperatingSystem.IsWindows())
+        {
+            thread.SetApartmentState(ApartmentState.STA);
+        }
+        thread.Start();
+        thread.Join();
+
+        if (failure is not null)
+        {
+            throw new Exception($"UX-B04 UI test failed: {failure}", failure);
+        }
+    }
 }
