@@ -232,6 +232,27 @@ public sealed class ImportProfileBuilderUiTests
                         app.RequestedThemeVariant = ThemeVariant.Light;
                         PumpDispatcher();
 
+                        // UX-B03: Metadata rows configured after Header in Step 3
+                        builderVm.GoToStepCommand.Execute(ProfileBuilderStep.DataStructure);
+                        builderVm.HeaderRow.Kind = RowMatchKind.FixedRowIndex;
+                        builderVm.HeaderRow.RowNumber = 1;
+                        builderVm.UnitRow.IsEnabled = true;
+                        builderVm.UnitRow.Kind = RowMatchKind.FixedRowIndex;
+                        builderVm.UnitRow.RowNumber = 2;
+                        builderVm.TargetRow.IsEnabled = true;
+                        builderVm.TargetRow.Kind = RowMatchKind.FixedRowIndex;
+                        builderVm.TargetRow.RowNumber = 3;
+                        builderVm.LslRow.IsEnabled = true;
+                        builderVm.LslRow.Kind = RowMatchKind.FixedRowIndex;
+                        builderVm.LslRow.RowNumber = 4;
+                        builderVm.UslRow.IsEnabled = true;
+                        builderVm.UslRow.Kind = RowMatchKind.FixedRowIndex;
+                        builderVm.UslRow.RowNumber = 5;
+                        builderVm.DataStartRow.Kind = RowMatchKind.FixedRowIndex;
+                        builderVm.DataStartRow.RowNumber = 6;
+                        PumpDispatcher();
+                        CaptureWindow(win, Path.Combine(screenshotDir, "ux_b03_metadata_after_header_light.png"));
+
                         // 7. Dark Theme screenshot (on Step 1 Sample File + Filename)
                         app.RequestedThemeVariant = ThemeVariant.Dark;
                         builderVm.GoToStepCommand.Execute(ProfileBuilderStep.SampleFile);

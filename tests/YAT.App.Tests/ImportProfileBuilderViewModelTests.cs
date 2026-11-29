@@ -1253,6 +1253,56 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task UX_B03_MetadataRows_SupportedBeforeAfterAndMixedAroundHeader_AndRejectedAtOrAfterDataStart()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"yat_uxb03_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // Row 1: USL, Row 2: LSL, Row 3: Header, Row 4: Target, Row 5: Unit, Row 6: DataStart
+            var path = Path.Combine(dir, "LOT001_F1_1.csv");
+            File.WriteAllText(path,
+                "USL,,,10.0,20.0\n" +
+                "LSL,,,1.0,2.0\n" +
+                "ID,BIN,SITE,PARM1,PARM2\n" +
+                "TARGET,,,5.0,10.0\n" +
+                "UNIT,,,mV,mA\n" +
+                "1,1,0,5.2,11.0\n");
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "UXB03_Mixed";
+            vm.UslRow.IsEnabled = true; vm.UslRow.Kind = RowMatchKind.FixedRowIndex; vm.UslRow.RowNumber = 1;
+            vm.LslRow.IsEnabled = true; vm.LslRow.Kind = RowMatchKind.FixedRowIndex; vm.LslRow.RowNumber = 2;
+            vm.HeaderRow.Kind = RowMatchKind.FixedRowIndex; vm.HeaderRow.RowNumber = 3;
+            vm.TargetRow.IsEnabled = true; vm.TargetRow.Kind = RowMatchKind.FixedRowIndex; vm.TargetRow.RowNumber = 4;
+            vm.UnitRow.IsEnabled = true; vm.UnitRow.Kind = RowMatchKind.FixedRowIndex; vm.UnitRow.RowNumber = 5;
+            vm.DataStartRow.Kind = RowMatchKind.FixedRowIndex; vm.DataStartRow.RowNumber = 6;
+            vm.BinColumn.Kind = ColumnSelectorKind.HeaderName; vm.BinColumn.HeaderName = "BIN";
+            vm.SiteColumn.IsEnabled = true; vm.SiteColumn.Kind = ColumnSelectorKind.HeaderName; vm.SiteColumn.HeaderName = "SITE";
+            vm.AddIgnoredColumnCommand.Execute(null);
+            vm.IgnoredColumns[0].Kind = ColumnSelectorKind.HeaderName;
+            vm.IgnoredColumns[0].HeaderName = "ID";
+
+            vm.SetOriginalSampleFile(path);
+            await vm.Preview.CurrentRefreshTask;
+
+            Assert.True(vm.Preview.IsStructureResolved);
+            Assert.True(vm.Preview.IsMeasurementValidationSuccess);
+            Assert.True(vm.TrySave());
+
+            // Metadata at or after DataStartRow must be rejected
+            vm.UnitRow.RowNumber = 6;
+            Assert.False(vm.ValidateUpToStep(ProfileBuilderStep.DataStructure).IsValid);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
     private sealed class StubClipboard : YAT.app.Clipboard.IClipboardTextReader, YAT.app.Clipboard.IClipboardTextWriter
     {
         public Task<string?> ReadTextAsync(CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);

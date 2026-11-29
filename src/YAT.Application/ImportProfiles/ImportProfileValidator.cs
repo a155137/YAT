@@ -284,11 +284,6 @@ public sealed class ImportProfileValidator
 
             if (row.Kind == RowMatchKind.FixedRowIndex && row.RowNumber is { } metaNum)
             {
-                if (rules.HeaderRow is { Kind: RowMatchKind.FixedRowIndex, RowNumber: { } hNum } && metaNum <= hNum)
-                {
-                    errors.Add(new(ImportProfileValidationCode.ConflictingRowRules, name, $"{name} ({metaNum}) must be after HeaderRow ({hNum})."));
-                }
-
                 if (rules.DataStartRow is { Kind: RowMatchKind.FixedRowIndex, RowNumber: { } dNum } && metaNum >= dNum)
                 {
                     errors.Add(new(ImportProfileValidationCode.ConflictingRowRules, name, $"{name} ({metaNum}) must be before DataStartRow ({dNum})."));

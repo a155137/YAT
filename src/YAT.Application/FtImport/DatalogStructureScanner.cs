@@ -187,6 +187,7 @@ public sealed class DatalogStructureScanner
         var lslNum = GetOptionalRow(nameof(DatalogStructureRuleSet.LslRow));
         var uslNum = GetOptionalRow(nameof(DatalogStructureRuleSet.UslRow));
 
+        var seenMetadataRows = new Dictionary<int, string>();
         foreach (var (name, optNum) in new[]
         {
             (nameof(DatalogStructureRuleSet.UnitRow), unitNum),
@@ -195,14 +196,29 @@ public sealed class DatalogStructureScanner
             (nameof(DatalogStructureRuleSet.UslRow), uslNum)
         })
         {
-            if (optNum is { } n && (n <= headerNum || n >= dataStartNum))
+            if (optNum is not { } n)
+            {
+                continue;
+            }
+
+            if (n == headerNum || n >= dataStartNum)
             {
                 return DatalogStructureScanResult.Failure(
                     rowNumber,
                     new DatalogDiagnostic(
                         DatalogScanErrorCode.InvalidRowOrdering,
                         n,
-                        $"Optional metadata row '{name}' ({n}) must lie strictly between HeaderRow ({headerNum}) and DataStartRow ({dataStartNum})."));
+                        $"Optional metadata row '{name}' ({n}) cannot be HeaderRow ({headerNum}) and must precede DataStartRow ({dataStartNum})."));
+            }
+
+            if (!seenMetadataRows.TryAdd(n, name))
+            {
+                return DatalogStructureScanResult.Failure(
+                    rowNumber,
+                    new DatalogDiagnostic(
+                        DatalogScanErrorCode.InvalidRowOrdering,
+                        n,
+                        $"Optional metadata row '{name}' cannot share row {n} with '{seenMetadataRows[n]}'."));
             }
         }
 

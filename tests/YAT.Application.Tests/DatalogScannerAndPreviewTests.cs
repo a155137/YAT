@@ -203,11 +203,29 @@ public sealed class DatalogScannerAndPreviewTests : IDisposable
             Assert.Equal(DatalogScanErrorCode.AmbiguousRowMatch, res.Diagnostics[0].Code);
         }
 
-        // Metadata row before HeaderRow -> invalid row ordering
-        var badOrderProfile = CreateKeywordProfile();
-        using (var r5 = new StringReader("Unit,bin,mV\nTest_Name,HARD_BIN,300\nDATA_START,1,10\n"))
+        // Metadata row before HeaderRow is valid when it precedes DataStartRow
+        var preHeaderProfile = CreateKeywordProfile();
+        using (var r5 = new StringReader("Unit,bin,IGNORE_ME,mV\nTest_Name,HARD_BIN,IGNORE_ME,300\nDATA_START,1,x,10\n"))
         {
-            var res = _scanner.Scan(badOrderProfile, r5, Token);
+            var res = _scanner.Scan(preHeaderProfile, r5, Token);
+            Assert.True(res.IsSuccess);
+            Assert.Equal(1, res.RowPositions!.UnitRowNumber);
+            Assert.Equal(2, res.RowPositions.HeaderRowNumber);
+            Assert.Equal(3, res.RowPositions.DataStartRowNumber);
+        }
+
+        // Metadata row sharing HeaderRow via keyword -> invalid row ordering
+        var sameRowProfile = CreateKeywordProfile();
+        sameRowProfile = sameRowProfile with
+        {
+            StructureRules = sameRowProfile.StructureRules with
+            {
+                UnitRow = new RowIdentifier { Kind = RowMatchKind.KeywordMatch, ColumnIndex = 1, Keyword = "Unit", MatchMode = KeywordMatchMode.Exact }
+            }
+        };
+        using (var r6 = new StringReader("Test_Name,Unit,IGNORE_ME,300\nDATA_START,1,x,10\n"))
+        {
+            var res = _scanner.Scan(sameRowProfile, r6, Token);
             Assert.False(res.IsSuccess);
             Assert.Equal(DatalogScanErrorCode.InvalidRowOrdering, res.Diagnostics[0].Code);
         }
@@ -401,6 +419,111 @@ public sealed class DatalogScannerAndPreviewTests : IDisposable
         }
 
         Assert.Equal("DATA_START,1,0,12.5", firstDataLine);
+    }
+
+    [Fact]
+    public void UX_B03_MetadataRows_BeforeAfterMixedOmittedAndKeywordOrder_ParseAndPreserveAlignment()
+    {
+        var parser = new DatalogRowParser();
+        ImportProfile BuildFixedProfile(int? usl, int? lsl, int? target, int? unit, int header, int dataStart) => new()
+        {
+            Id = Guid.NewGuid(),
+            Name = "UXB03",
+            SchemaVersion = ImportProfile.CurrentSchemaVersion,
+            FilenameRules = new FilenameRuleSet
+            {
+                AcceptedExtensions = [".csv"],
+                Mode = FilenameRuleMode.Structured,
+                SegmentDelimiters = ['_'],
+                LotId = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 0 },
+                TestStage = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 1 },
+                Retest = new FilenameRetestRule { OriginalToken = "1", RoleField = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 2 } }
+            },
+            StructureRules = new DatalogStructureRuleSet
+            {
+                Delimiter = ",",
+                HeaderRow = new RowIdentifier { Kind = RowMatchKind.FixedRowIndex, RowNumber = header },
+                UslRow = usl is { } u1 ? new RowIdentifier { Kind = RowMatchKind.FixedRowIndex, RowNumber = u1 } : null,
+                LslRow = lsl is { } l1 ? new RowIdentifier { Kind = RowMatchKind.FixedRowIndex, RowNumber = l1 } : null,
+                TargetRow = target is { } t1 ? new RowIdentifier { Kind = RowMatchKind.FixedRowIndex, RowNumber = t1 } : null,
+                UnitRow = unit is { } un1 ? new RowIdentifier { Kind = RowMatchKind.FixedRowIndex, RowNumber = un1 } : null,
+                DataStartRow = new RowIdentifier { Kind = RowMatchKind.FixedRowIndex, RowNumber = dataStart },
+                BinColumn = new ColumnSelector { Kind = ColumnSelectorKind.HeaderName, HeaderName = "BIN" },
+                SiteColumn = new ColumnSelector { Kind = ColumnSelectorKind.HeaderName, HeaderName = "SITE" }
+            },
+            BinRules = new BinRuleSet { GoodBins = ["1"], NonRetestFailBins = [] },
+            MissingValueRules = new MissingValueRuleSet { Policy = MissingValuePolicy.UseMissing, Markers = [] }
+        };
+
+        // 1. All metadata rows before Header (reversed order: Unit, Target, LSL, USL, Header, DataStart)
+        var allBeforeText = "UNIT,,mV,mA\nTARGET,,5,10\nLSL,,1,2\nUSL,,9,20\nBIN,SITE,P1,P2\n1,0,5.5,11.5\n";
+        var allBeforeProfile = BuildFixedProfile(usl: 4, lsl: 3, target: 2, unit: 1, header: 5, dataStart: 6);
+        using (var r = new StringReader(allBeforeText))
+        {
+            var scan = _scanner.Scan(allBeforeProfile, r, Token);
+            Assert.True(scan.IsSuccess);
+            Assert.Equal(5, scan.RowPositions!.HeaderRowNumber);
+            Assert.Equal(6, scan.RowPositions.DataStartRowNumber);
+            using var rParse = new StringReader(allBeforeText);
+            var rows = new List<(string Bin, double?[] Values)>();
+            var parse = parser.ParseReader(rParse, "all_before.csv", allBeforeProfile, scan, ["P1", "P2"], row => rows.Add((row.Bin, row.Measurements.ToArray())), cancellationToken: Token);
+            Assert.True(parse.IsSuccess);
+            Assert.Single(rows);
+            Assert.Equal([5.5, 11.5], rows[0].Values);
+        }
+
+        // 2. All metadata rows after Header (USL, LSL, Target, Unit)
+        var allAfterText = "BIN,SITE,P1,P2\nUSL,,9,20\nLSL,,1,2\nTARGET,,5,10\nUNIT,,mV,mA\n1,0,6.5,12.5\n";
+        var allAfterProfile = BuildFixedProfile(usl: 2, lsl: 3, target: 4, unit: 5, header: 1, dataStart: 6);
+        using (var r = new StringReader(allAfterText))
+        {
+            var scan = _scanner.Scan(allAfterProfile, r, Token);
+            Assert.True(scan.IsSuccess);
+            using var rParse = new StringReader(allAfterText);
+            var rows = new List<double?[]>();
+            var parse = parser.ParseReader(rParse, "all_after.csv", allAfterProfile, scan, ["P1", "P2"], row => rows.Add(row.Measurements.ToArray()), cancellationToken: Token);
+            Assert.True(parse.IsSuccess);
+            Assert.Equal([6.5, 12.5], Assert.Single(rows));
+        }
+
+        // 3. Mixed positions + omitted optional rows (Target & Unit omitted; LSL before Header, USL after Header)
+        var mixedText = "LSL,,1,2\nBIN,SITE,P1,P2\nUSL,,9,20\n1,0,7.5,13.5\n";
+        var mixedProfile = BuildFixedProfile(usl: 3, lsl: 1, target: null, unit: null, header: 2, dataStart: 4);
+        using (var r = new StringReader(mixedText))
+        {
+            var scan = _scanner.Scan(mixedProfile, r, Token);
+            Assert.True(scan.IsSuccess);
+            Assert.Null(scan.RowPositions!.TargetRowNumber);
+            Assert.Null(scan.RowPositions.UnitRowNumber);
+            using var rParse = new StringReader(mixedText);
+            var rows = new List<double?[]>();
+            var parse = parser.ParseReader(rParse, "mixed.csv", mixedProfile, scan, ["P1", "P2"], row => rows.Add(row.Measurements.ToArray()), cancellationToken: Token);
+            Assert.True(parse.IsSuccess);
+            Assert.Equal([7.5, 13.5], Assert.Single(rows));
+        }
+
+        // 4. Keyword matching with metadata before and after Header
+        var kwProfile = BuildFixedProfile(null, null, null, null, 1, 2);
+        kwProfile = kwProfile with
+        {
+            StructureRules = kwProfile.StructureRules with
+            {
+                HeaderRow = new RowIdentifier { Kind = RowMatchKind.KeywordMatch, ColumnIndex = 0, Keyword = "BIN", MatchMode = KeywordMatchMode.Exact },
+                UslRow = new RowIdentifier { Kind = RowMatchKind.KeywordMatch, ColumnIndex = 0, Keyword = "USL", MatchMode = KeywordMatchMode.Exact },
+                UnitRow = new RowIdentifier { Kind = RowMatchKind.KeywordMatch, ColumnIndex = 0, Keyword = "UNIT", MatchMode = KeywordMatchMode.Exact },
+                DataStartRow = new RowIdentifier { Kind = RowMatchKind.KeywordMatch, ColumnIndex = 0, Keyword = "1", MatchMode = KeywordMatchMode.Exact }
+            }
+        };
+        var kwText = "USL,,9,20\nBIN,SITE,P1,P2\nUNIT,,mV,mA\n1,0,8.5,14.5\n";
+        using (var r = new StringReader(kwText))
+        {
+            var scan = _scanner.Scan(kwProfile, r, Token);
+            Assert.True(scan.IsSuccess);
+            Assert.Equal(1, scan.RowPositions!.UslRowNumber);
+            Assert.Equal(2, scan.RowPositions.HeaderRowNumber);
+            Assert.Equal(3, scan.RowPositions.UnitRowNumber);
+            Assert.Equal(4, scan.RowPositions.DataStartRowNumber);
+        }
     }
 
     private sealed class TrackingStreamReader(ByteCountingStream stream, Action<long> onDispose)
