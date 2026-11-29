@@ -63,7 +63,8 @@ public sealed class FtImportWizardUiTests : IDisposable
 
     private sealed class StubWizardDialogs : IFtImportWizardDialogs
     {
-        public Task<IReadOnlyList<string>> PickDatalogFilesAsync() => Task.FromResult<IReadOnlyList<string>>([]);
+        public Task<IReadOnlyList<string>> PickDatalogFilesAsync(IReadOnlyList<string>? acceptedExtensions = null) =>
+            Task.FromResult<IReadOnlyList<string>>([]);
         public Task<string?> PickDatalogFolderAsync() => Task.FromResult<string?>(null);
     }
 

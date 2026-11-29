@@ -8,7 +8,7 @@ namespace YAT.app.Views;
 
 internal sealed class AvaloniaFtImportWizardDialogs : IFtImportWizardDialogs
 {
-    private static readonly FilePickerFileType DatalogFileType = new("FT Datalog Files")
+    private static readonly FilePickerFileType DefaultDatalogFileType = new("FT Datalog Files")
     {
         Patterns = ["*.csv", "*.txt", "*.tsv", "*.dat", "*.zip", "*.Reg.zip"]
     };
@@ -21,14 +21,72 @@ internal sealed class AvaloniaFtImportWizardDialogs : IFtImportWizardDialogs
         _ownerProvider = ownerProvider;
     }
 
-    public async Task<IReadOnlyList<string>> PickDatalogFilesAsync()
+    internal static IReadOnlyList<string> BuildPatterns(IReadOnlyList<string>? acceptedExtensions)
+    {
+        if (acceptedExtensions is null || acceptedExtensions.Count == 0)
+        {
+            return [];
+        }
+
+        var patterns = new List<string>(acceptedExtensions.Count);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rawExtension in acceptedExtensions)
+        {
+            if (string.IsNullOrWhiteSpace(rawExtension))
+            {
+                continue;
+            }
+
+            var trimmed = rawExtension.Trim();
+            string pattern;
+            if (trimmed.StartsWith("*.", StringComparison.Ordinal))
+            {
+                pattern = trimmed;
+            }
+            else if (trimmed.StartsWith('.'))
+            {
+                pattern = $"*{trimmed}";
+            }
+            else
+            {
+                var stripped = trimmed.TrimStart('*');
+                if (string.IsNullOrWhiteSpace(stripped))
+                {
+                    continue;
+                }
+
+                pattern = stripped.StartsWith('.') ? $"*{stripped}" : $"*.{stripped}";
+            }
+
+            if (pattern.Length <= 2 || !seen.Add(pattern))
+            {
+                continue;
+            }
+
+            patterns.Add(pattern);
+        }
+
+        return patterns;
+    }
+
+    internal static IReadOnlyList<FilePickerFileType> BuildFileTypeFilter(IReadOnlyList<string>? acceptedExtensions)
+    {
+        var patterns = BuildPatterns(acceptedExtensions);
+        var primaryType = patterns.Count > 0
+            ? new FilePickerFileType("Profile Datalog Files") { Patterns = patterns }
+            : DefaultDatalogFileType;
+
+        return [primaryType, FilePickerFileTypes.All];
+    }
+
+    public async Task<IReadOnlyList<string>> PickDatalogFilesAsync(IReadOnlyList<string>? acceptedExtensions = null)
     {
         var owner = _ownerProvider();
         var files = await owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = "Select FT Datalog Files",
             AllowMultiple = true,
-            FileTypeFilter = [DatalogFileType, FilePickerFileTypes.All]
+            FileTypeFilter = BuildFileTypeFilter(acceptedExtensions)
         });
 
         var paths = new List<string>(files.Count);

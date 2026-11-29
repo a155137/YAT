@@ -429,7 +429,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     [RelayCommand(CanExecute = nameof(CanEditStep1Sources))]
     private async Task AddFilesAsync()
     {
-        var files = await _dialogs.PickDatalogFilesAsync();
+        var files = await _dialogs.PickDatalogFilesAsync(SelectedProfile?.FilenameRules.AcceptedExtensions);
         if (files.Count > 0)
         {
             await AddFilesFromPathsAsync(files);

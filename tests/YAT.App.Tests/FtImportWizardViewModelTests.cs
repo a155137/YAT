@@ -69,7 +69,12 @@ public sealed class FtImportWizardViewModelTests : IDisposable
     {
         public IReadOnlyList<string> FilesToReturn { get; set; } = [];
         public string? FolderToReturn { get; set; }
-        public Task<IReadOnlyList<string>> PickDatalogFilesAsync() => Task.FromResult(FilesToReturn);
+        public IReadOnlyList<string>? LastAcceptedExtensions { get; private set; }
+        public Task<IReadOnlyList<string>> PickDatalogFilesAsync(IReadOnlyList<string>? acceptedExtensions = null)
+        {
+            LastAcceptedExtensions = acceptedExtensions;
+            return Task.FromResult(FilesToReturn);
+        }
         public Task<string?> PickDatalogFolderAsync() => Task.FromResult(FolderToReturn);
     }
 
@@ -525,5 +530,42 @@ public sealed class FtImportWizardViewModelTests : IDisposable
         Assert.Equal(1, importCalls);
         Assert.Equal(2, lifecycle.Project.Worksheets.Count);
         Assert.Equal(res.Worksheet.Id, lifecycle.Project.SelectedWorksheet!.Id);
+    }
+
+    [Fact]
+    public async Task AddFilesCommand_PassesSelectedProfileAcceptedExtensionsToFilePicker()
+    {
+        var baseProfile = CreateProfile();
+        var profile = baseProfile with
+        {
+            FilenameRules = baseProfile.FilenameRules with
+            {
+                AcceptedExtensions = [".Reg", ".Reg.zip"]
+            }
+        };
+        var (lifecycle, store, dialogs) = await StartLifecycleAsync(profile);
+
+        using var vm = new FtImportWizardViewModel(store, dialogs, lifecycle.CurrentSession!, ["Sheet1"]);
+
+        await vm.InitializeAsync(Token);
+        await vm.AddFilesCommand.ExecuteAsync(null);
+
+        Assert.NotNull(dialogs.LastAcceptedExtensions);
+        Assert.Equal([".Reg", ".Reg.zip"], dialogs.LastAcceptedExtensions);
+    }
+
+    [Fact]
+    public void BuildFileTypeFilter_GeneratesSimpleCompoundAndFallbackFilters()
+    {
+        var filters = YAT.app.Views.AvaloniaFtImportWizardDialogs.BuildFileTypeFilter([".Reg", ".Reg.zip", "csv", "  .reg  ", ""]);
+        Assert.Equal(2, filters.Count);
+        Assert.Equal(["*.Reg", "*.Reg.zip", "*.csv"], filters[0].Patterns);
+        Assert.Equal(Avalonia.Platform.Storage.FilePickerFileTypes.All.Patterns, filters[1].Patterns);
+
+        var defaultFilters = YAT.app.Views.AvaloniaFtImportWizardDialogs.BuildFileTypeFilter(null);
+        Assert.Equal(2, defaultFilters.Count);
+        Assert.Contains("*.csv", defaultFilters[0].Patterns!);
+        Assert.Contains("*.Reg.zip", defaultFilters[0].Patterns!);
+        Assert.Equal(Avalonia.Platform.Storage.FilePickerFileTypes.All.Patterns, defaultFilters[1].Patterns);
     }
 }

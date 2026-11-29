@@ -7,7 +7,7 @@ namespace YAT.app.FtImport;
 
 public interface IFtImportWizardDialogs
 {
-    Task<IReadOnlyList<string>> PickDatalogFilesAsync();
+    Task<IReadOnlyList<string>> PickDatalogFilesAsync(IReadOnlyList<string>? acceptedExtensions = null);
 
     Task<string?> PickDatalogFolderAsync();
 }
