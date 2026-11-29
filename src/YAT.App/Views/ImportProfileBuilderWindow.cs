@@ -6,6 +6,7 @@ using Avalonia.Data;
 using Avalonia.Data.Converters;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using Avalonia.Styling;
 using YAT.Application.ImportProfiles;
 using YAT.app.ViewModels;
@@ -42,27 +43,34 @@ internal sealed class ImportProfileBuilderWindow : Window
         var previewPane = new ImportProfileSamplePreviewPane(this, viewModel.Preview);
         var topSampleBar = previewPane.BuildTopSampleBar();
 
-        var tabs = new TabControl
-        {
-            Name = "BuilderTabs",
-            Items =
-            {
-                new TabItem { Name = "GeneralTab", Header = "General", Content = WrapScroll(BuildGeneralTab(viewModel)) },
-                new TabItem { Name = "FilenameTab", Header = "Filename", Content = WrapScroll(BuildFilenameTab(viewModel)) },
-                new TabItem { Name = "StructureTab", Header = "Structure", Content = WrapScroll(BuildStructureTab(viewModel)) },
-                new TabItem { Name = "ColumnsTab", Header = "Columns", Content = WrapScroll(BuildColumnsTab(viewModel)) },
-                new TabItem { Name = "BinMissingTab", Header = "Bin & Missing", Content = WrapScroll(BuildBinMissingTab(viewModel)) }
-            }
-        };
-        tabs.Styles.Add(new Style(x => x.OfType<TabItem>())
-        {
-            Setters =
-            {
-                new Setter(FontSizeProperty, 13.5),
-                new Setter(PaddingProperty, new Thickness(10, 5)),
-                new Setter(MinHeightProperty, 32.0)
-            }
-        });
+        var stepper = BuildStepperBar(viewModel);
+
+        var step1Scroll = WrapScroll(BuildGeneralTab(viewModel));
+        step1Scroll.Name = "Step1Panel";
+        step1Scroll.Bind(IsVisibleProperty, new Binding(nameof(ImportProfileBuilderViewModel.IsStep1SampleFile)) { Source = viewModel });
+
+        var step2Scroll = WrapScroll(BuildFilenameTab(viewModel));
+        step2Scroll.Name = "Step2Panel";
+        step2Scroll.Bind(IsVisibleProperty, new Binding(nameof(ImportProfileBuilderViewModel.IsStep2Filename)) { Source = viewModel });
+
+        var step3Scroll = WrapScroll(BuildStructureTab(viewModel));
+        step3Scroll.Name = "Step3Panel";
+        step3Scroll.Bind(IsVisibleProperty, new Binding(nameof(ImportProfileBuilderViewModel.IsStep3DataStructure)) { Source = viewModel });
+
+        var step4Scroll = WrapScroll(BuildColumnsTab(viewModel));
+        step4Scroll.Name = "Step4Panel";
+        step4Scroll.Bind(IsVisibleProperty, new Binding(nameof(ImportProfileBuilderViewModel.IsStep4ColumnMapping)) { Source = viewModel });
+
+        var step5Scroll = WrapScroll(BuildBinMissingTab(viewModel));
+        step5Scroll.Name = "Step5Panel";
+        step5Scroll.Bind(IsVisibleProperty, new Binding(nameof(ImportProfileBuilderViewModel.IsStep5BinValidation)) { Source = viewModel });
+
+        var stepHost = new Grid();
+        stepHost.Children.Add(step1Scroll);
+        stepHost.Children.Add(step2Scroll);
+        stepHost.Children.Add(step3Scroll);
+        stepHost.Children.Add(step4Scroll);
+        stepHost.Children.Add(step5Scroll);
 
         var splitter = new GridSplitter
         {
@@ -75,7 +83,7 @@ internal sealed class ImportProfileBuilderWindow : Window
             ColumnDefinitions = new ColumnDefinitions("540,Auto,*"),
             ColumnSpacing = 6
         };
-        splitGrid.Children.Add(tabs);
+        splitGrid.Children.Add(stepHost);
         Grid.SetColumn(splitter, 1);
         splitGrid.Children.Add(splitter);
         var rightPreview = previewPane.BuildPreviewPanel();
@@ -90,6 +98,31 @@ internal sealed class ImportProfileBuilderWindow : Window
             FontSize = 11.5,
             Opacity = 0.72,
             TextWrapping = TextWrapping.Wrap
+        };
+
+        var backButton = new Button
+        {
+            Name = "BackButton",
+            Content = "< Back",
+            MinWidth = 84,
+            Command = viewModel.BackCommand,
+            HorizontalContentAlignment = HorizontalAlignment.Center
+        };
+
+        var nextButton = new Button
+        {
+            Name = "NextButton",
+            Content = "Next >",
+            MinWidth = 84,
+            HorizontalContentAlignment = HorizontalAlignment.Center
+        };
+        nextButton.Bind(IsEnabledProperty, new Binding(nameof(ImportProfileBuilderViewModel.CanGoNext)) { Source = viewModel });
+        nextButton.Click += (_, _) =>
+        {
+            if (CommitAndValidateNumericInputs(viewModel))
+            {
+                viewModel.NextCommand.Execute(null);
+            }
         };
 
         var validateButton = new Button
@@ -116,6 +149,7 @@ internal sealed class ImportProfileBuilderWindow : Window
             HorizontalContentAlignment = HorizontalAlignment.Center
         };
         saveButton.Classes.Add("accent");
+        saveButton.Bind(IsEnabledProperty, new Binding(nameof(ImportProfileBuilderViewModel.CanSave)) { Source = viewModel });
         saveButton.Click += (_, _) =>
         {
             if (CommitAndValidateNumericInputs(viewModel) && viewModel.TrySave())
@@ -139,7 +173,7 @@ internal sealed class ImportProfileBuilderWindow : Window
             Orientation = Orientation.Horizontal,
             Spacing = 8,
             HorizontalAlignment = HorizontalAlignment.Right,
-            Children = { validateButton, saveButton, cancelButton }
+            Children = { backButton, nextButton, validateButton, saveButton, cancelButton }
         };
 
         var footerGrid = new Grid
@@ -154,15 +188,17 @@ internal sealed class ImportProfileBuilderWindow : Window
         var root = new Grid
         {
             Margin = new Thickness(14, 12),
-            RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto"),
-            RowSpacing = 10
+            RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto"),
+            RowSpacing = 8
         };
+        root.Children.Add(stepper);
+        Grid.SetRow(topSampleBar, 1);
         root.Children.Add(topSampleBar);
-        Grid.SetRow(splitGrid, 1);
+        Grid.SetRow(splitGrid, 2);
         root.Children.Add(splitGrid);
-        Grid.SetRow(validationBanner, 2);
+        Grid.SetRow(validationBanner, 3);
         root.Children.Add(validationBanner);
-        Grid.SetRow(footerGrid, 3);
+        Grid.SetRow(footerGrid, 4);
         root.Children.Add(footerGrid);
 
         Closed += (_, _) => viewModel.Dispose();
@@ -182,6 +218,90 @@ internal sealed class ImportProfileBuilderWindow : Window
         }
     };
 
+    private Control BuildStepperBar(ImportProfileBuilderViewModel vm)
+    {
+        var steps = new (ProfileBuilderStep Step, string Name, string Label)[]
+        {
+            (ProfileBuilderStep.SampleFile, "Step1Button", "1. Sample File"),
+            (ProfileBuilderStep.FilenameIdentification, "Step2Button", "2. Filename"),
+            (ProfileBuilderStep.DataStructure, "Step3Button", "3. Structure"),
+            (ProfileBuilderStep.ColumnMapping, "Step4Button", "4. Columns"),
+            (ProfileBuilderStep.BinRulesAndValidation, "Step5Button", "5. Bin & Missing")
+        };
+
+        var panel = new WrapPanel
+        {
+            Name = "WizardStepper",
+            Orientation = Orientation.Horizontal,
+            ItemSpacing = 6,
+            LineSpacing = 4
+        };
+
+        var buttons = new List<(ProfileBuilderStep Step, Button Button)>(steps.Length);
+        foreach (var (step, name, label) in steps)
+        {
+            var btn = new Button
+            {
+                Name = name,
+                Content = label,
+                Command = vm.GoToStepCommand,
+                CommandParameter = step,
+                Padding = new Thickness(10, 5),
+                FontSize = 12.5
+            };
+            buttons.Add((step, btn));
+            panel.Children.Add(btn);
+        }
+
+        void RefreshStepperVisuals()
+        {
+            foreach (var (step, btn) in buttons)
+            {
+                if (vm.CurrentStep == step)
+                {
+                    if (!btn.Classes.Contains("accent"))
+                    {
+                        btn.Classes.Add("accent");
+                    }
+                }
+                else
+                {
+                    btn.Classes.Remove("accent");
+                }
+            }
+        }
+
+        RefreshStepperVisuals();
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(ImportProfileBuilderViewModel.CurrentStep))
+            {
+                RefreshStepperVisuals();
+            }
+        };
+
+        return new Border
+        {
+            Padding = new Thickness(6, 4),
+            CornerRadius = new CornerRadius(6),
+            BorderThickness = new Thickness(1),
+            BorderBrush = Brushes.Gray,
+            Child = panel
+        };
+    }
+
+    private async Task<string?> PickSampleFileAsync(ImportProfileBuilderViewModel vm, string title)
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = title,
+            AllowMultiple = false,
+            FileTypeFilter = AvaloniaFtImportWizardDialogs.BuildFileTypeFilter(vm.AcceptedExtensions)
+        });
+
+        return files.Count > 0 ? files[0].TryGetLocalPath() : null;
+    }
+
     private Control BuildGeneralTab(ImportProfileBuilderViewModel vm)
     {
         var nameBox = new TextBox
@@ -194,6 +314,80 @@ internal sealed class ImportProfileBuilderWindow : Window
         };
         nameBox.Bind(TextBox.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.ProfileName)) { Source = vm, Mode = BindingMode.TwoWay });
 
+        var origSampleBox = new TextBox
+        {
+            Name = "OriginalSamplePathTextBox",
+            IsReadOnly = true,
+            PlaceholderText = vm.IsOriginalSampleRequired
+                ? "Required for new profiles..."
+                : "Optional when editing existing profile...",
+            MinWidth = 240
+        };
+        origSampleBox.Bind(TextBox.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.OriginalSampleFilePath)) { Source = vm, Mode = BindingMode.OneWay });
+
+        var browseOrigBtn = new Button { Name = "BrowseOriginalSampleButton", Content = "Browse..." };
+        browseOrigBtn.Click += async (_, _) =>
+        {
+            var path = await PickSampleFileAsync(vm, "Select Original Sample FT Datalog File");
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                vm.SetOriginalSampleFile(path);
+            }
+        };
+        var clearOrigBtn = new Button
+        {
+            Name = "ClearOriginalSampleButton",
+            Content = "Clear",
+            Command = vm.ClearOriginalSampleCommand
+        };
+
+        var origRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"),
+            ColumnSpacing = 6
+        };
+        origRow.Children.Add(origSampleBox);
+        Grid.SetColumn(browseOrigBtn, 1);
+        origRow.Children.Add(browseOrigBtn);
+        Grid.SetColumn(clearOrigBtn, 2);
+        origRow.Children.Add(clearOrigBtn);
+
+        var retestSampleBox = new TextBox
+        {
+            Name = "RetestSamplePathTextBox",
+            IsReadOnly = true,
+            PlaceholderText = "Optional Retest sample file...",
+            MinWidth = 240
+        };
+        retestSampleBox.Bind(TextBox.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.RetestSampleFilePath)) { Source = vm, Mode = BindingMode.OneWay });
+
+        var browseRetestBtn = new Button { Name = "BrowseRetestSampleButton", Content = "Browse..." };
+        browseRetestBtn.Click += async (_, _) =>
+        {
+            var path = await PickSampleFileAsync(vm, "Select Optional Retest Sample FT Datalog File");
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                vm.SetRetestSampleFile(path);
+            }
+        };
+        var clearRetestBtn = new Button
+        {
+            Name = "ClearRetestSampleButton",
+            Content = "Clear",
+            Command = vm.ClearRetestSampleCommand
+        };
+
+        var retestRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"),
+            ColumnSpacing = 6
+        };
+        retestRow.Children.Add(retestSampleBox);
+        Grid.SetColumn(browseRetestBtn, 1);
+        retestRow.Children.Add(browseRetestBtn);
+        Grid.SetColumn(clearRetestBtn, 2);
+        retestRow.Children.Add(clearRetestBtn);
+
         var extInput = new TextBox
         {
             Name = "NewExtensionTextBox",
@@ -203,6 +397,16 @@ internal sealed class ImportProfileBuilderWindow : Window
         extInput.Bind(TextBox.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.NewExtensionText)) { Source = vm, Mode = BindingMode.TwoWay });
 
         var addExtBtn = new Button { Name = "AddExtensionButton", Content = "Add Extension", Command = vm.AddExtensionCommand };
+
+        var extErrorText = new TextBlock
+        {
+            Name = "ExtensionInputErrorText",
+            Foreground = Brushes.IndianRed,
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap
+        };
+        extErrorText.Bind(TextBlock.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.ExtensionInputError)) { Source = vm });
+        extErrorText.Bind(IsVisibleProperty, new Binding(nameof(ImportProfileBuilderViewModel.HasExtensionInputError)) { Source = vm });
 
         var extList = new ItemsControl
         {
@@ -250,13 +454,32 @@ internal sealed class ImportProfileBuilderWindow : Window
                         nameBox
                     }
                 }),
+                CreateCard(vm.IsOriginalSampleRequired ? "Original Sample File (Required)" : "Original Sample File (Optional)", new StackPanel
+                {
+                    Spacing = 6,
+                    Children =
+                    {
+                        new TextBlock { Text = "Drives live preview and suggests accepted file extensions. Never saved into the Profile.", Opacity = 0.72, FontSize = 12, TextWrapping = TextWrapping.Wrap },
+                        origRow
+                    }
+                }),
+                CreateCard("Retest Sample File (Optional)", new StackPanel
+                {
+                    Spacing = 6,
+                    Children =
+                    {
+                        new TextBlock { Text = "Optional sample for comparing Retest filenames in Step 2. Never saved into the Profile.", Opacity = 0.72, FontSize = 12, TextWrapping = TextWrapping.Wrap },
+                        retestRow
+                    }
+                }),
                 CreateCard("Accepted File Extensions", new StackPanel
                 {
                     Spacing = 8,
                     Children =
                     {
-                        new TextBlock { Text = "Supports simple (.csv, .txt) and compound (.Reg.zip) extensions.", Opacity = 0.72, FontSize = 12 },
-                        new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { extInput, addExtBtn } },
+                        new TextBlock { Text = "Supports simple (.Reg, .csv, .txt) and compound (.Reg.zip) extensions.", Opacity = 0.72, FontSize = 12 },
+                        new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 6, Children = { extInput, addExtBtn } },
+                        extErrorText,
                         extList
                     }
                 }),

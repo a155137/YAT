@@ -190,6 +190,7 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
     {
         var vm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null));
         vm.ProfileName = "Representative_Structured_FT";
+        vm.SetOriginalSampleFile(@"C:\temp\sample.Reg.zip");
         vm.AcceptedExtensions.Clear();
         vm.NewExtensionText = ".Reg.zip";
         vm.AddExtensionCommand.Execute(null);
@@ -310,6 +311,7 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
         {
             var bvm = new ImportProfileBuilderViewModel(req);
             bvm.ProfileName = "Created_In_Builder";
+            bvm.SetOriginalSampleFile(@"C:\temp\created.csv");
             Assert.True(bvm.TrySave());
             return bvm.SavedProfile;
         });
@@ -356,6 +358,7 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
     {
         var vm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null));
         vm.ProfileName = $"Policy_{policy}";
+        vm.SetOriginalSampleFile(@"C:\temp\policy.csv");
         vm.IncludeBlankMissingMarker = true;
         vm.AddPresetMissingMarkerCommand.Execute("N/A");
         vm.AddPresetMissingMarkerCommand.Execute("*****");
@@ -364,5 +367,181 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
         Assert.True(vm.TrySave());
         Assert.Equal(policy, vm.SavedProfile!.MissingValueRules.Policy);
         Assert.Equal(["", "N/A", "*****"], vm.SavedProfile.MissingValueRules.Markers);
+    }
+
+    [Fact]
+    public void WizardStep1_RequiresOriginalSampleForNewProfile_AndDownstreamErrorsDoNotBlockEarlierSteps()
+    {
+        using var vm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null));
+        vm.ProfileName = "Wizard_New";
+
+        // Downstream errors on Step 4 & Step 5
+        vm.BinColumn.HeaderName = string.Empty;
+        vm.GoodBins.Clear();
+
+        // Step 1 blocks Next without OriginalSampleFilePath
+        Assert.Equal(ProfileBuilderStep.SampleFile, vm.CurrentStep);
+        vm.NextCommand.Execute(null);
+        Assert.Equal(ProfileBuilderStep.SampleFile, vm.CurrentStep);
+        Assert.NotNull(vm.GeneralErrors);
+
+        // Provide transient OriginalSampleFilePath -> Step 1 -> 2 -> 3 succeed despite Step 4/5 errors
+        vm.SetOriginalSampleFile(@"C:\temp\553790_AAAA.01-0051_F1_1.Reg");
+        Assert.False(vm.HasValidationErrors); // invalidated on change
+
+        vm.NextCommand.Execute(null);
+        Assert.Equal(ProfileBuilderStep.FilenameIdentification, vm.CurrentStep);
+        vm.NextCommand.Execute(null);
+        Assert.Equal(ProfileBuilderStep.DataStructure, vm.CurrentStep);
+
+        // Step 3 -> 4 succeeds; Step 4 -> 5 blocks because BinColumn.HeaderName is empty
+        vm.NextCommand.Execute(null);
+        Assert.Equal(ProfileBuilderStep.ColumnMapping, vm.CurrentStep);
+        vm.NextCommand.Execute(null);
+        Assert.Equal(ProfileBuilderStep.ColumnMapping, vm.CurrentStep);
+        Assert.NotNull(vm.ColumnsErrors);
+
+        // Back preserves settings
+        vm.BackCommand.Execute(null);
+        Assert.Equal(ProfileBuilderStep.DataStructure, vm.CurrentStep);
+        Assert.Equal("Wizard_New", vm.ProfileName);
+    }
+
+    [Fact]
+    public void Wizard_EditModeAllowsFreeStepJumpingWithoutSample_AndPreservesExistingMissingPolicy()
+    {
+        var baseProfile = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null));
+        baseProfile.ProfileName = "Existing_Profile";
+        var existing = baseProfile.BuildProfile() with
+        {
+            MissingValueRules = new MissingValueRuleSet
+            {
+                Markers = [""],
+                Policy = MissingValuePolicy.ReplaceWithZero
+            }
+        };
+        baseProfile.Dispose();
+
+        using var editVm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Edit, existing));
+        Assert.True(editVm.IsEditMode);
+        Assert.False(editVm.IsOriginalSampleRequired);
+        Assert.Null(editVm.OriginalSampleFilePath);
+        Assert.Equal(MissingValuePolicy.ReplaceWithZero, editVm.MissingPolicy);
+        Assert.True(editVm.IsStepAccessible(ProfileBuilderStep.BinRulesAndValidation));
+
+        editVm.GoToStepCommand.Execute(ProfileBuilderStep.BinRulesAndValidation);
+        Assert.Equal(ProfileBuilderStep.BinRulesAndValidation, editVm.CurrentStep);
+        Assert.True(editVm.TrySave());
+        Assert.Equal(MissingValuePolicy.ReplaceWithZero, editVm.SavedProfile!.MissingValueRules.Policy);
+    }
+
+    [Fact]
+    public void WizardStep1_AutoSuggestsSimpleAndCompoundExtensions_RejectsInvalidOrDuplicate_AndKeepsSamplesTransient()
+    {
+        using var vm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null));
+        vm.ProfileName = "Transient_Sample_Test";
+        Assert.Equal(MissingValuePolicy.UseMissing, vm.MissingPolicy);
+        Assert.Contains("numeric 0", vm.MissingPolicyNote, StringComparison.OrdinalIgnoreCase);
+
+        vm.SetOriginalSampleFile(@"C:\samples\553790_AAAA.01-0051_F1_1.Reg.zip");
+        vm.SetRetestSampleFile(@"C:\samples\553790_AAAA.01-0051_F1R1_1.Reg");
+
+        Assert.Contains(".Reg.zip", vm.AcceptedExtensions);
+        Assert.Contains(".Reg", vm.AcceptedExtensions);
+
+        // Invalid extension rejected
+        vm.NewExtensionText = "bad*ext";
+        vm.AddExtensionCommand.Execute(null);
+        Assert.True(vm.HasExtensionInputError);
+        Assert.Equal("bad*ext", vm.NewExtensionText);
+
+        // Duplicate extension rejected (case-insensitive)
+        vm.NewExtensionText = ".reg";
+        vm.AddExtensionCommand.Execute(null);
+        Assert.True(vm.HasExtensionInputError);
+
+        // Transient sample paths are not serialized into ImportProfile
+        var json = System.Text.Json.JsonSerializer.Serialize(vm.BuildProfile());
+        Assert.DoesNotContain(@"C:\samples", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("553790_AAAA", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void CreateMode_CannotBypassRequiredOriginalSampleThroughSaveOrStepNavigation()
+    {
+        using var vm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null));
+        vm.ProfileName = "NoSample_Bypass_Attempt";
+
+        // Cannot jump to Step 5 in Create mode before reaching it
+        vm.GoToStepCommand.Execute(ProfileBuilderStep.BinRulesAndValidation);
+        Assert.Equal(ProfileBuilderStep.SampleFile, vm.CurrentStep);
+
+        // Cannot bypass via TrySave() either
+        Assert.False(vm.TrySave());
+        Assert.Null(vm.SavedProfile);
+        Assert.NotNull(vm.GeneralErrors);
+
+        // Clearing an already-set Original Sample also blocks Save
+        vm.SetOriginalSampleFile(@"C:\samples\sample.csv");
+        Assert.True(vm.TrySave());
+        vm.ClearOriginalSampleFile();
+        Assert.False(vm.TrySave());
+        Assert.Null(vm.SavedProfile);
+    }
+
+    [Fact]
+    public void EditModeWithoutSample_StillRequiresFullProfileValidationOnSave()
+    {
+        var baseProfile = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null));
+        baseProfile.ProfileName = "Editable_Profile";
+        var existing = baseProfile.BuildProfile();
+        baseProfile.Dispose();
+
+        using var editVm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Edit, existing));
+        editVm.GoodBins.Clear(); // invalid BinRules on Step 5
+
+        Assert.False(editVm.TrySave());
+        Assert.Null(editVm.SavedProfile);
+        Assert.NotNull(editVm.BinMissingErrors);
+    }
+
+    [Fact]
+    public async Task PreviewSampleSelectionAndClearing_SyncWithStep1OriginalSample_AndInvalidateStaleState()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-ux02-sync-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var sample1 = Path.Combine(dir, "LOT1_F1_1.Reg");
+            File.WriteAllText(sample1, "NO. BIN SITE ,P1\n1 1 0 1 ,1.0\n");
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "Sync_Test";
+
+            // Simulate user selecting a file via the Preview bar -> syncs to Step 1 OriginalSampleFilePath
+            vm.Preview.SetSampleFile(sample1);
+            await vm.Preview.CurrentRefreshTask;
+
+            Assert.Equal(sample1, vm.OriginalSampleFilePath);
+            Assert.Contains(".Reg", vm.AcceptedExtensions);
+            Assert.NotEmpty(vm.Preview.PreviewTableRows);
+
+            // Trigger validation error, then clear Original Sample -> clears Preview & invalidates validation
+            vm.GoodBins.Clear();
+            Assert.False(vm.TrySave());
+            Assert.True(vm.HasValidationErrors);
+
+            vm.ClearOriginalSampleFile();
+            Assert.Null(vm.Preview.SampleFilePath);
+            Assert.Empty(vm.Preview.PreviewTableRows);
+            Assert.Empty(vm.Preview.PreviewColumns);
+            Assert.False(vm.HasValidationErrors);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
     }
 }

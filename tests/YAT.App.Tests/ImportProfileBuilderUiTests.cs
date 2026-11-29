@@ -110,17 +110,17 @@ public sealed class ImportProfileBuilderUiTests
                         win.Show();
                         PumpDispatcher();
 
-                        var tabs = FindNamed<TabControl>(win, "BuilderTabs");
+                        var stepper = FindNamed<WrapPanel>(win, "WizardStepper");
 
-                        // Tab 1: General + verify all 5 tab headers fit on a single row at default width (860px)
-                        tabs.SelectedIndex = 0;
+                        // Step 1: Sample File + verify stepper fits cleanly
+                        builderVm.GoToStepCommand.Execute(ProfileBuilderStep.SampleFile);
                         PumpDispatcher();
-                        var tabYs = tabs.Items.OfType<TabItem>().Select(t => t.Bounds.Y).Distinct().ToArray();
-                        Assert.Single(tabYs);
+                        Assert.True(FindNamed<Control>(win, "Step1Panel").IsVisible);
                         CaptureWindow(win, Path.Combine(screenshotDir, "ft02_2_builder_1_general.png"));
+                        CaptureWindow(win, Path.Combine(screenshotDir, "ux02_wizard_step1_light.png"));
 
-                        // Tab 2: Filename Rules — Structured Mode (+ verify dynamic Regex toggle)
-                        tabs.SelectedIndex = 1;
+                        // Step 2: Filename Rules — Structured Mode (+ verify dynamic Regex toggle)
+                        builderVm.GoToStepCommand.Execute(ProfileBuilderStep.FilenameIdentification);
                         PumpDispatcher();
                         Assert.True(FindNamed<Control>(win, "StructuredFilenamePanel").IsVisible);
                         Assert.False(FindNamed<Control>(win, "AdvancedRegexPanel").IsVisible);
@@ -133,24 +133,27 @@ public sealed class ImportProfileBuilderUiTests
                         builderVm.FilenameMode = FilenameRuleMode.Structured;
                         PumpDispatcher();
 
-                        // Tab 3: Datalog Structure
-                        tabs.SelectedIndex = 2;
+                        // Step 3: Datalog Structure
+                        builderVm.GoToStepCommand.Execute(ProfileBuilderStep.DataStructure);
                         PumpDispatcher();
                         CaptureWindow(win, Path.Combine(screenshotDir, "ft02_2_builder_3_structure.png"));
 
-                        // Tab 4: Column & Composite Rules
-                        tabs.SelectedIndex = 3;
+                        // Step 4: Column & Composite Rules
+                        builderVm.GoToStepCommand.Execute(ProfileBuilderStep.ColumnMapping);
                         PumpDispatcher();
                         CaptureWindow(win, Path.Combine(screenshotDir, "ft02_2_builder_4_columns_composite.png"));
 
-                        // Tab 5: Bin & Missing Rules
-                        tabs.SelectedIndex = 4;
+                        // Step 5: Bin & Missing Rules
+                        builderVm.GoToStepCommand.Execute(ProfileBuilderStep.BinRulesAndValidation);
                         PumpDispatcher();
                         CaptureWindow(win, Path.Combine(screenshotDir, "ft02_2_builder_5_bin_missing.png"));
 
-                        // 7. Dark Theme screenshot (on Filename Rules tab)
+                        // 7. Dark Theme screenshot (on Step 1 Sample File + Filename)
                         app.RequestedThemeVariant = ThemeVariant.Dark;
-                        tabs.SelectedIndex = 1;
+                        builderVm.GoToStepCommand.Execute(ProfileBuilderStep.SampleFile);
+                        PumpDispatcher();
+                        CaptureWindow(win, Path.Combine(screenshotDir, "ux02_wizard_step1_dark.png"));
+                        builderVm.GoToStepCommand.Execute(ProfileBuilderStep.FilenameIdentification);
                         PumpDispatcher();
                         CaptureWindow(win, Path.Combine(screenshotDir, "ft02_2_builder_7_dark_theme.png"));
                     }
@@ -218,28 +221,31 @@ public sealed class ImportProfileBuilderUiTests
             win.Show();
             PumpDispatcher();
 
-            var tabs = FindNamed<TabControl>(win, "BuilderTabs");
+            var stepper = FindNamed<WrapPanel>(win, "WizardStepper");
+            var backBtn = FindNamed<Button>(win, "BackButton");
+            var nextBtn = FindNamed<Button>(win, "NextButton");
             var saveBtn = FindNamed<Button>(win, "SaveProfileButton");
             var cancelBtn = FindNamed<Button>(win, "CancelProfileButton");
 
-            // Minimum size + 1.25x DPI check: tabs stay single-row and Save/Cancel stay within bounds
+            // Minimum size + 1.25x DPI check: stepper & footer buttons stay within bounds
             win.Width = win.MinWidth;
             win.Height = win.MinHeight;
             PumpDispatcher();
-            Assert.Single(tabs.Items.OfType<TabItem>().Select(t => t.Bounds.Y).Distinct());
-            Assert.True(saveBtn.IsVisible && cancelBtn.IsVisible);
+            Assert.True(stepper.Bounds.Width <= win.Width);
+            Assert.True(backBtn.IsVisible && nextBtn.IsVisible && saveBtn.IsVisible && cancelBtn.IsVisible);
             Assert.True(saveBtn.Bounds.Bottom <= win.Height && cancelBtn.Bounds.Right <= win.Width);
 
-            // Configure Representative Structured Profile through actual UI controls
-            tabs.SelectedIndex = 0;
-            PumpDispatcher();
+            // Configure Representative Structured Profile through actual UI controls & Back/Next navigation
             FindNamed<TextBox>(win, "ProfileNameTextBox").Text = "UI_Bound_Representative";
+            vm.SetOriginalSampleFile(Path.Combine(Path.GetTempPath(), "dummy_sample.Reg.zip"));
             vm.AcceptedExtensions.Clear();
             FindNamed<TextBox>(win, "NewExtensionTextBox").Text = ".Reg.zip";
             FindNamed<Button>(win, "AddExtensionButton").Command!.Execute(null);
 
-            tabs.SelectedIndex = 1;
+            nextBtn.Command = vm.NextCommand;
+            vm.NextCommand.Execute(null);
             PumpDispatcher();
+            Assert.Equal(ProfileBuilderStep.FilenameIdentification, vm.CurrentStep);
             FindNamed<ComboBox>(win, "FilenameModeComboBox").SelectedItem = FilenameRuleMode.Structured;
             FindNamed<TextBox>(win, "SegmentDelimitersTextBox").Text = "_";
 
@@ -272,25 +278,32 @@ public sealed class ImportProfileBuilderUiTests
             FindNamed<CheckBox>(win, "FilePartFieldEnableCheck").IsChecked = true;
             FindNamed<NumericUpDown>(win, "FilePartFieldSegmentBox").Text = "4";
 
-            // Switch to Structure tab, toggle optional UnitRow, and return (edits must survive tab switch)
-            tabs.SelectedIndex = 2;
+            // Advance to Step 3 (Structure), toggle optional UnitRow, and go Back (edits must survive Back/Next)
+            vm.NextCommand.Execute(null);
             PumpDispatcher();
+            Assert.Equal(ProfileBuilderStep.DataStructure, vm.CurrentStep);
             FindNamed<CheckBox>(win, "UnitRowEnableCheck").IsChecked = true;
             PumpDispatcher();
             Assert.True(vm.UnitRow.IsEnabled);
             FindNamed<CheckBox>(win, "UnitRowEnableCheck").IsChecked = false;
 
-            // Invalid numeric input ("abc") must NOT silently save an older valid value
-            tabs.SelectedIndex = 1;
+            // Invalid numeric input ("abc") must NOT silently validate/save an older valid value
+            vm.BackCommand.Execute(null);
             PumpDispatcher();
+            Assert.Equal(ProfileBuilderStep.FilenameIdentification, vm.CurrentStep);
             FindNamed<NumericUpDown>(win, "LotIdFieldSegmentBox").Text = "abc";
-            saveBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            FindNamed<Button>(win, "ValidateProfileButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             PumpDispatcher();
             Assert.Null(vm.SavedProfile);
             Assert.True(FindNamed<Control>(win, "ValidationSummaryBanner").IsVisible);
 
-            // Restore valid input ("1") and immediately click Save (without LostFocus)
+            // Restore valid input ("1"), advance to Step 5, and immediately click Save (without LostFocus)
             FindNamed<NumericUpDown>(win, "LotIdFieldSegmentBox").Text = "1";
+            vm.NextCommand.Execute(null); // Step 3
+            vm.NextCommand.Execute(null); // Step 4
+            vm.NextCommand.Execute(null); // Step 5
+            PumpDispatcher();
+            Assert.Equal(ProfileBuilderStep.BinRulesAndValidation, vm.CurrentStep);
             saveBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             PumpDispatcher();
 
@@ -378,8 +391,7 @@ public sealed class ImportProfileBuilderUiTests
                     win.Show();
                     PumpDispatcher();
 
-                    var tabs = FindNamed<TabControl>(win, "BuilderTabs");
-                    tabs.SelectedIndex = 3; // Columns tab
+                    vm.CurrentStep = ProfileBuilderStep.ColumnMapping;
                     PumpDispatcher();
 
                     var compositeList = FindNamed<ItemsControl>(win, "CompositeFieldsList");

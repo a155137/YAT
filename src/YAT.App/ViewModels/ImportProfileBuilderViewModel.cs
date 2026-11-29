@@ -17,11 +17,24 @@ public enum DelimiterPreset
     Custom
 }
 
-// ViewModel for the Visual FT Import Profile Builder (FT-02.2 / FT-02.3).
+public enum ProfileBuilderStep
+{
+    SampleFile = 0,
+    FilenameIdentification = 1,
+    DataStructure = 2,
+    ColumnMapping = 3,
+    BinRulesAndValidation = 4
+}
+
+// ViewModel for the Visual FT Import Profile Builder (FT-02.2 / FT-02.3 / UX-02).
 // Operates strictly on an isolated draft; uses ImportProfileValidator as the sole validation authority.
 public sealed partial class ImportProfileBuilderViewModel : ObservableObject, IDisposable
 {
+    private static readonly string[] CompoundArchiveSuffixes = [".zip", ".gz", ".bz2", ".xz"];
+    private static readonly char[] InvalidExtensionChars = ['/', '\\', '*', '?', ':', '<', '>', '|'];
+
     private readonly ImportProfileValidator _validator = new();
+    private ProfileBuilderStep _maxReachedStep;
     private bool _suppressAutoRefresh;
 
     public ImportProfileBuilderViewModel(
@@ -57,6 +70,15 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         AddMissingMarkerCommand = new RelayCommand(AddMissingMarker);
         AddPresetMissingMarkerCommand = new RelayCommand<string>(AddPresetMissingMarker);
         RemoveMissingMarkerCommand = new RelayCommand<string>(RemoveMissingMarker);
+        BackCommand = new RelayCommand(GoBack, () => CanGoBack);
+        NextCommand = new RelayCommand(GoNext, () => CanGoNext);
+        GoToStepCommand = new RelayCommand<ProfileBuilderStep>(GoToStep, IsStepAccessible);
+        ClearOriginalSampleCommand = new RelayCommand(ClearOriginalSampleFile);
+        ClearRetestSampleCommand = new RelayCommand(ClearRetestSampleFile);
+
+        _maxReachedStep = Mode == ImportProfileEditorMode.Edit
+            ? ProfileBuilderStep.BinRulesAndValidation
+            : ProfileBuilderStep.SampleFile;
 
         if (request.ExistingProfile is { } existing)
         {
@@ -68,6 +90,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         }
 
         Preview = new ImportProfileSamplePreviewViewModel(this, previewService, previewUiDispatch, previewDebounce);
+        Preview.PropertyChanged += OnPreviewPropertyChanged;
         SubscribeDraftChanges();
     }
 
@@ -91,7 +114,61 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         "Configuration validation checks rule consistency. Sample validation inspects a bounded sample only (not a full-file guarantee).";
 
     public string MissingPolicyNote =>
-        "The selected policy applies to missing measurement cells in present columns. Columns absent from a source file always remain missing (never zero-filled).";
+        "The selected policy applies to missing measurement cells in present columns. Measurement columns absent from a source file are always filled with numeric 0.";
+
+    public bool IsEditMode => Mode == ImportProfileEditorMode.Edit;
+
+    public bool IsOriginalSampleRequired => Mode == ImportProfileEditorMode.Create;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsStep1SampleFile))]
+    [NotifyPropertyChangedFor(nameof(IsStep2Filename))]
+    [NotifyPropertyChangedFor(nameof(IsStep3DataStructure))]
+    [NotifyPropertyChangedFor(nameof(IsStep4ColumnMapping))]
+    [NotifyPropertyChangedFor(nameof(IsStep5BinValidation))]
+    [NotifyPropertyChangedFor(nameof(CurrentStepNumber))]
+    [NotifyPropertyChangedFor(nameof(CanGoBack))]
+    [NotifyPropertyChangedFor(nameof(CanGoNext))]
+    [NotifyPropertyChangedFor(nameof(CanSave))]
+    public partial ProfileBuilderStep CurrentStep { get; set; } = ProfileBuilderStep.SampleFile;
+
+    public bool IsStep1SampleFile => CurrentStep == ProfileBuilderStep.SampleFile;
+    public bool IsStep2Filename => CurrentStep == ProfileBuilderStep.FilenameIdentification;
+    public bool IsStep3DataStructure => CurrentStep == ProfileBuilderStep.DataStructure;
+    public bool IsStep4ColumnMapping => CurrentStep == ProfileBuilderStep.ColumnMapping;
+    public bool IsStep5BinValidation => CurrentStep == ProfileBuilderStep.BinRulesAndValidation;
+    public int CurrentStepNumber => (int)CurrentStep + 1;
+    public bool CanGoBack => CurrentStep > ProfileBuilderStep.SampleFile;
+    public bool CanGoNext => CurrentStep < ProfileBuilderStep.BinRulesAndValidation;
+    public bool CanSave => CurrentStep == ProfileBuilderStep.BinRulesAndValidation || IsEditMode;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasOriginalSampleFile))]
+    [NotifyPropertyChangedFor(nameof(OriginalSampleFileName))]
+    public partial string? OriginalSampleFilePath { get; private set; }
+
+    public bool HasOriginalSampleFile => !string.IsNullOrWhiteSpace(OriginalSampleFilePath);
+
+    public string OriginalSampleFileName => string.IsNullOrWhiteSpace(OriginalSampleFilePath)
+        ? "No original sample selected"
+        : Path.GetFileName(OriginalSampleFilePath);
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasRetestSampleFile))]
+    [NotifyPropertyChangedFor(nameof(RetestSampleFileName))]
+    public partial string? RetestSampleFilePath { get; private set; }
+
+    public bool HasRetestSampleFile => !string.IsNullOrWhiteSpace(RetestSampleFilePath);
+
+    public string RetestSampleFileName => string.IsNullOrWhiteSpace(RetestSampleFilePath)
+        ? "No retest sample selected (optional)"
+        : Path.GetFileName(RetestSampleFilePath);
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasExtensionInputError))]
+    public partial string? ExtensionInputError { get; private set; }
+
+    public bool HasExtensionInputError => !string.IsNullOrWhiteSpace(ExtensionInputError);
 
     public ImportProfile? SavedProfile { get; private set; }
 
@@ -236,6 +313,128 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
     public IRelayCommand AddMissingMarkerCommand { get; }
     public IRelayCommand<string> AddPresetMissingMarkerCommand { get; }
     public IRelayCommand<string> RemoveMissingMarkerCommand { get; }
+    public IRelayCommand BackCommand { get; }
+    public IRelayCommand NextCommand { get; }
+    public IRelayCommand<ProfileBuilderStep> GoToStepCommand { get; }
+    public IRelayCommand ClearOriginalSampleCommand { get; }
+    public IRelayCommand ClearRetestSampleCommand { get; }
+
+    public bool IsStepAccessible(ProfileBuilderStep step) => IsEditMode || step <= _maxReachedStep;
+
+    public void SetOriginalSampleFile(string? filePath)
+    {
+        var normalized = string.IsNullOrWhiteSpace(filePath) ? null : filePath.Trim();
+        if (string.Equals(OriginalSampleFilePath, normalized, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        OriginalSampleFilePath = normalized;
+        if (normalized is null)
+        {
+            if (Preview.HasSampleFile)
+            {
+                Preview.ClearSampleFile();
+            }
+        }
+        else
+        {
+            SuggestAndAddExtensionFromSample(normalized);
+            if (!string.Equals(Preview.SampleFilePath, normalized, StringComparison.Ordinal))
+            {
+                Preview.SetSampleFile(normalized);
+            }
+        }
+
+        InvalidateValidationResults();
+    }
+
+    private void OnPreviewPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(ImportProfileSamplePreviewViewModel.SampleFilePath))
+        {
+            return;
+        }
+
+        var previewPath = string.IsNullOrWhiteSpace(Preview.SampleFilePath) ? null : Preview.SampleFilePath.Trim();
+        if (string.Equals(OriginalSampleFilePath, previewPath, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        OriginalSampleFilePath = previewPath;
+        if (previewPath is not null)
+        {
+            SuggestAndAddExtensionFromSample(previewPath);
+        }
+
+        InvalidateValidationResults();
+    }
+
+    public void ClearOriginalSampleFile() => SetOriginalSampleFile(null);
+
+    public void SetRetestSampleFile(string? filePath)
+    {
+        var normalized = string.IsNullOrWhiteSpace(filePath) ? null : filePath.Trim();
+        RetestSampleFilePath = normalized;
+        if (normalized is not null)
+        {
+            SuggestAndAddExtensionFromSample(normalized);
+        }
+
+        InvalidateValidationResults();
+    }
+
+    public void ClearRetestSampleFile() => SetRetestSampleFile(null);
+
+    public static string? SuggestExtensionFromSample(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return null;
+        }
+
+        var fileName = Path.GetFileName(filePath.Trim());
+        if (string.IsNullOrEmpty(fileName))
+        {
+            return null;
+        }
+
+        var outerExt = Path.GetExtension(fileName);
+        if (string.IsNullOrEmpty(outerExt) || outerExt.Length < 2)
+        {
+            return null;
+        }
+
+        if (CompoundArchiveSuffixes.Any(s => string.Equals(s, outerExt, StringComparison.OrdinalIgnoreCase)))
+        {
+            var innerStem = fileName[..^outerExt.Length];
+            var innerExt = Path.GetExtension(innerStem);
+            if (!string.IsNullOrEmpty(innerExt)
+                && innerExt.Length is >= 2 and <= 10
+                && !innerExt.Skip(1).All(char.IsDigit)
+                && innerExt.IndexOfAny(InvalidExtensionChars) < 0)
+            {
+                return innerExt + outerExt;
+            }
+        }
+
+        return outerExt;
+    }
+
+    private void SuggestAndAddExtensionFromSample(string filePath)
+    {
+        var suggested = SuggestExtensionFromSample(filePath);
+        if (string.IsNullOrWhiteSpace(suggested))
+        {
+            return;
+        }
+
+        if (!AcceptedExtensions.Contains(suggested, StringComparer.OrdinalIgnoreCase))
+        {
+            AcceptedExtensions.Add(suggested);
+        }
+    }
 
     public ImportProfile BuildProfile()
     {
@@ -306,18 +505,78 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         };
     }
 
-    public ImportProfileValidationResult Validate()
+    public ImportProfileValidationResult Validate() =>
+        ValidateUpToStep(ProfileBuilderStep.BinRulesAndValidation);
+
+    public ImportProfileValidationResult ValidateUpToStep(ProfileBuilderStep step)
     {
         var profile = BuildProfile();
-        var result = _validator.Validate(profile);
+        var fullResult = _validator.Validate(profile);
+        var scoped = new List<ImportProfileValidationError>();
 
+        foreach (var err in fullResult.Errors)
+        {
+            if (GetStepForError(err) <= step)
+            {
+                scoped.Add(err);
+            }
+        }
+
+        if (step >= ProfileBuilderStep.SampleFile && IsOriginalSampleRequired && !HasOriginalSampleFile)
+        {
+            scoped.Add(new ImportProfileValidationError(
+                ImportProfileValidationCode.InvalidIdentity,
+                nameof(OriginalSampleFilePath),
+                "Original sample file is required for a new profile."));
+        }
+
+        var includeAllSteps = step == ProfileBuilderStep.BinRulesAndValidation;
+        ApplyValidationErrors(scoped, includeAllSteps: includeAllSteps, maxStep: step);
+        return scoped.Count == 0 ? ImportProfileValidationResult.Valid : new ImportProfileValidationResult(scoped);
+    }
+
+    private static ProfileBuilderStep GetStepForError(ImportProfileValidationError err)
+    {
+        if (err.Code is ImportProfileValidationCode.InvalidIdentity or ImportProfileValidationCode.UnsupportedSchemaVersion
+            || err.Field == nameof(FilenameRuleSet.AcceptedExtensions))
+        {
+            return ProfileBuilderStep.SampleFile;
+        }
+
+        if (err.Code == ImportProfileValidationCode.InvalidFilenameRules)
+        {
+            return ProfileBuilderStep.FilenameIdentification;
+        }
+
+        if (err.Code == ImportProfileValidationCode.ConflictingRowRules
+            || (err.Code == ImportProfileValidationCode.InvalidStructureRules
+                && !err.Field.StartsWith("CompositeFields", StringComparison.Ordinal)))
+        {
+            return ProfileBuilderStep.DataStructure;
+        }
+
+        if (err.Code is ImportProfileValidationCode.InvalidColumnSelector or ImportProfileValidationCode.ConflictingColumnRules
+            || (err.Code == ImportProfileValidationCode.InvalidStructureRules
+                && err.Field.StartsWith("CompositeFields", StringComparison.Ordinal)))
+        {
+            return ProfileBuilderStep.ColumnMapping;
+        }
+
+        return ProfileBuilderStep.BinRulesAndValidation;
+    }
+
+    private void ApplyValidationErrors(
+        IReadOnlyList<ImportProfileValidationError> errors,
+        bool includeAllSteps,
+        ProfileBuilderStep maxStep)
+    {
         ValidationErrors.Clear();
-        foreach (var err in result.Errors)
+        foreach (var err in errors)
         {
             ValidationErrors.Add(err);
         }
 
-        if (result.IsValid)
+        if (errors.Count == 0)
         {
             ValidationSummary = null;
             GeneralErrors = null;
@@ -328,22 +587,94 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         }
         else
         {
-            ValidationSummary = $"Configuration has {result.Errors.Count} validation issue(s): {result.Errors[0].Message}";
-            GeneralErrors = JoinErrors(result.Errors, e =>
-                e.Code is ImportProfileValidationCode.InvalidIdentity or ImportProfileValidationCode.UnsupportedSchemaVersion
-                || e.Field == nameof(FilenameRuleSet.AcceptedExtensions));
-            FilenameErrors = JoinErrors(result.Errors, e =>
-                e.Code == ImportProfileValidationCode.InvalidFilenameRules && e.Field != nameof(FilenameRuleSet.AcceptedExtensions));
-            StructureErrors = JoinErrors(result.Errors, e =>
-                e.Code is ImportProfileValidationCode.InvalidStructureRules or ImportProfileValidationCode.ConflictingRowRules);
-            ColumnsErrors = JoinErrors(result.Errors, e =>
-                e.Code is ImportProfileValidationCode.InvalidColumnSelector or ImportProfileValidationCode.ConflictingColumnRules);
-            BinMissingErrors = JoinErrors(result.Errors, e =>
-                e.Code is ImportProfileValidationCode.InvalidBinRules or ImportProfileValidationCode.ConflictingBinRules or ImportProfileValidationCode.InvalidMissingValueRules);
+            ValidationSummary = $"Configuration has {errors.Count} validation issue(s): {errors[0].Message}";
+            GeneralErrors = JoinErrors(errors, e => GetStepForError(e) == ProfileBuilderStep.SampleFile);
+            FilenameErrors = includeAllSteps || maxStep >= ProfileBuilderStep.FilenameIdentification
+                ? JoinErrors(errors, e => GetStepForError(e) == ProfileBuilderStep.FilenameIdentification)
+                : null;
+            StructureErrors = includeAllSteps || maxStep >= ProfileBuilderStep.DataStructure
+                ? JoinErrors(errors, e => GetStepForError(e) == ProfileBuilderStep.DataStructure)
+                : null;
+            ColumnsErrors = includeAllSteps || maxStep >= ProfileBuilderStep.ColumnMapping
+                ? JoinErrors(errors, e => GetStepForError(e) == ProfileBuilderStep.ColumnMapping)
+                : null;
+            BinMissingErrors = includeAllSteps || maxStep >= ProfileBuilderStep.BinRulesAndValidation
+                ? JoinErrors(errors, e => GetStepForError(e) == ProfileBuilderStep.BinRulesAndValidation)
+                : null;
         }
 
         OnPropertyChanged(nameof(HasValidationErrors));
-        return result;
+    }
+
+    private void InvalidateValidationResults()
+    {
+        if (ValidationErrors.Count == 0 && ValidationSummary is null
+            && GeneralErrors is null && FilenameErrors is null
+            && StructureErrors is null && ColumnsErrors is null && BinMissingErrors is null)
+        {
+            return;
+        }
+
+        ValidationErrors.Clear();
+        ValidationSummary = null;
+        GeneralErrors = null;
+        FilenameErrors = null;
+        StructureErrors = null;
+        ColumnsErrors = null;
+        BinMissingErrors = null;
+        OnPropertyChanged(nameof(HasValidationErrors));
+    }
+
+    private void GoBack()
+    {
+        if (CanGoBack)
+        {
+            CurrentStep = (ProfileBuilderStep)((int)CurrentStep - 1);
+            NotifyWizardNavigationChanged();
+        }
+    }
+
+    private void GoNext()
+    {
+        if (!CanGoNext)
+        {
+            return;
+        }
+
+        var check = ValidateUpToStep(CurrentStep);
+        if (!check.IsValid)
+        {
+            return;
+        }
+
+        var next = (ProfileBuilderStep)((int)CurrentStep + 1);
+        if (next > _maxReachedStep)
+        {
+            _maxReachedStep = next;
+        }
+
+        CurrentStep = next;
+        NotifyWizardNavigationChanged();
+    }
+
+    private void GoToStep(ProfileBuilderStep target)
+    {
+        if (!IsStepAccessible(target))
+        {
+            return;
+        }
+
+        CurrentStep = target;
+        NotifyWizardNavigationChanged();
+    }
+
+    partial void OnCurrentStepChanged(ProfileBuilderStep value) => NotifyWizardNavigationChanged();
+
+    private void NotifyWizardNavigationChanged()
+    {
+        BackCommand.NotifyCanExecuteChanged();
+        NextCommand.NotifyCanExecuteChanged();
+        GoToStepCommand.NotifyCanExecuteChanged();
     }
 
     public bool TrySave()
@@ -379,7 +710,11 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         }
     }
 
-    public void Dispose() => Preview.Dispose();
+    public void Dispose()
+    {
+        Preview.PropertyChanged -= OnPreviewPropertyChanged;
+        Preview.Dispose();
+    }
 
     private void SubscribeDraftChanges()
     {
@@ -437,6 +772,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
             }
         }
 
+        InvalidateValidationResults();
         TriggerPreviewRefresh();
     }
 
@@ -450,6 +786,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
             }
         }
 
+        InvalidateValidationResults();
         TriggerPreviewRefresh();
     }
 
@@ -458,16 +795,27 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         if (e.PropertyName is nameof(ValidationSummary) or nameof(HasValidationErrors)
             or nameof(GeneralErrors) or nameof(FilenameErrors) or nameof(StructureErrors)
             or nameof(ColumnsErrors) or nameof(BinMissingErrors)
+            or nameof(CurrentStep) or nameof(IsStep1SampleFile) or nameof(IsStep2Filename)
+            or nameof(IsStep3DataStructure) or nameof(IsStep4ColumnMapping) or nameof(IsStep5BinValidation)
+            or nameof(CurrentStepNumber) or nameof(CanGoBack) or nameof(CanGoNext) or nameof(CanSave)
+            or nameof(OriginalSampleFilePath) or nameof(HasOriginalSampleFile) or nameof(OriginalSampleFileName)
+            or nameof(RetestSampleFilePath) or nameof(HasRetestSampleFile) or nameof(RetestSampleFileName)
+            or nameof(ExtensionInputError) or nameof(HasExtensionInputError)
             or nameof(NewExtensionText) or nameof(NewGoodBinText) or nameof(NewNonRetestFailBinText)
             or nameof(NewMissingMarkerText) or nameof(CompositeFieldDraft.NewOutputName))
         {
             return;
         }
 
+        InvalidateValidationResults();
         TriggerPreviewRefresh();
     }
 
-    private void OnDraftCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e) => TriggerPreviewRefresh();
+    private void OnDraftCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        InvalidateValidationResults();
+        TriggerPreviewRefresh();
+    }
 
     private void TriggerPreviewRefresh()
     {
@@ -632,6 +980,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         var value = NewExtensionText.Trim();
         if (value.Length == 0)
         {
+            ExtensionInputError = "Enter a file extension (for example .Reg or .Reg.zip).";
             return;
         }
 
@@ -640,12 +989,31 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
             value = "." + value;
         }
 
-        if (!AcceptedExtensions.Contains(value, StringComparer.OrdinalIgnoreCase))
+        if (value.Length < 2
+            || value.Any(char.IsWhiteSpace)
+            || value.IndexOfAny(InvalidExtensionChars) >= 0)
         {
-            AcceptedExtensions.Add(value);
+            ExtensionInputError = $"Invalid file extension '{value}'.";
+            return;
         }
 
+        if (AcceptedExtensions.Contains(value, StringComparer.OrdinalIgnoreCase))
+        {
+            ExtensionInputError = $"Extension '{value}' is already in the list.";
+            return;
+        }
+
+        ExtensionInputError = null;
+        AcceptedExtensions.Add(value);
         NewExtensionText = string.Empty;
+    }
+
+    partial void OnNewExtensionTextChanged(string value)
+    {
+        if (ExtensionInputError is not null)
+        {
+            ExtensionInputError = null;
+        }
     }
 
     private void RemoveExtension(string? ext)
