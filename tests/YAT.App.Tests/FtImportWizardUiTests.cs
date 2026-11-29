@@ -308,6 +308,220 @@ public sealed class FtImportWizardUiTests : IDisposable
         }
     }
 
+    [Fact(Explicit = true)]
+    public void UX_B02_ImportCommit_ActualButtonClick_ClosesWizardActivatesWorksheetAndPreventsDuplicateImport()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var screenshotDir = @"C:\Users\Y X\.gemini\antigravity\brain\2c89ef7e-0064-40ee-8b87-8744b8c77d4f\scratch";
+                Directory.CreateDirectory(screenshotDir);
+
+                var dataDir = Path.Combine(_tempDir, "uxb02_data");
+                Directory.CreateDirectory(dataDir);
+                var singleFile = Path.Combine(dataDir, "LOT001_FT1_F1B12345_1.csv");
+                File.WriteAllText(singleFile, "UNIT_ID,SOFT_BIN,SITE_NUM,IDD_STANDBY,ALS_DARK\n1,01,0,1.25,100.5\n2,01,1,1.30,101.2\n");
+                var multiFile2 = Path.Combine(dataDir, "LOT001_FT1_F1B12345R1_1.csv");
+                File.WriteAllText(multiFile2, "UNIT_ID,SOFT_BIN,SITE_NUM,IDD_STANDBY,ALS_DARK\n1,01,0,1.26,100.6\n");
+                var lot2File = Path.Combine(dataDir, "LOT002_FT1_F1B12345_1.csv");
+                File.WriteAllText(lot2File, "UNIT_ID,SOFT_BIN,SITE_NUM,IDD_STANDBY,ALS_DARK\n1,01,0,1.40,102.0\n");
+
+                if (AvaloniaApplication.Current is null)
+                {
+                    AppBuilder.Configure<YAT.app.App>()
+                        .UsePlatformDetect()
+                        .WithInterFont()
+                        .SetupWithoutStarting();
+                }
+
+                var profile = new ImportProfile
+                {
+                    Id = Guid.NewGuid(),
+                    Name = "UXB02_Profile",
+                    SchemaVersion = ImportProfile.CurrentSchemaVersion,
+                    FilenameRules = new FilenameRuleSet
+                    {
+                        AcceptedExtensions = [".csv"],
+                        Mode = FilenameRuleMode.Structured,
+                        SegmentDelimiters = ['_'],
+                        LotId = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 0 },
+                        TestStage = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 1 },
+                        FilePart = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 3 },
+                        Retest = new FilenameRetestRule
+                        {
+                            OriginalToken = "F1B12345",
+                            RetestMarker = "R",
+                            RoleField = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 2 },
+                            RetestRoundField = new FilenameFieldRule { Kind = FilenameFieldKind.MarkerAfter, SegmentIndex = 2, Marker = "R" }
+                        }
+                    },
+                    StructureRules = new DatalogStructureRuleSet
+                    {
+                        Delimiter = ",",
+                        HeaderRow = new RowIdentifier { Kind = RowMatchKind.FixedRowIndex, RowNumber = 1 },
+                        DataStartRow = new RowIdentifier { Kind = RowMatchKind.FixedRowIndex, RowNumber = 2 },
+                        BinColumn = new ColumnSelector { Kind = ColumnSelectorKind.HeaderName, HeaderName = "SOFT_BIN" },
+                        SiteColumn = new ColumnSelector { Kind = ColumnSelectorKind.HeaderName, HeaderName = "SITE_NUM" },
+                        IgnoredColumns = [new ColumnSelector { Kind = ColumnSelectorKind.HeaderName, HeaderName = "UNIT_ID" }]
+                    },
+                    BinRules = new BinRuleSet { GoodBins = ["01"], NonRetestFailBins = ["99"] },
+                    MissingValueRules = new MissingValueRuleSet { Markers = ["", "N/A"], Policy = MissingValuePolicy.UseMissing }
+                };
+
+                var composition = new CompositionRoot(TimeProvider.System, Path.Combine(_tempDir, "uxb02_projects"));
+                using var workspace = composition.CreateProjectWorkspace();
+                var clipboard = new StubClipboard();
+                var lifecycle = composition.CreateProjectLifecycle(workspace, clipboard, clipboard, new StubLifecycleDialogs());
+                RunAndPump(lifecycle.StartAsync());
+
+                var mainWin = new MainWindow { ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.Manual, Position = new PixelPoint(-20000, -20000) };
+                var analysisResults = new FakeAnalysisResultPresenter();
+                var profileStore = new StubProfileStore(profile);
+                var presenter = new AvaloniaFtImportWizardPresenter(mainWin);
+                var controller = composition.CreateFtImportWizard(
+                    lifecycle,
+                    () => new StubWizardDialogs(),
+                    presenter,
+                    store: profileStore);
+                var shell = composition.CreateMainWindowShellViewModel(
+                    lifecycle,
+                    composition.CreateGraphSetup(new FakeGraphSetupDialogs(), new FakeGraphWindowPresenter()),
+                    composition.CreateDescriptiveStatistics(new FakeAnalysisSetupDialogs(), analysisResults),
+                    composition.CreateCapabilityAnalysis(new FakeCapabilityAnalysisSetupDialogs(), analysisResults),
+                    ftImportWizard: controller);
+                mainWin.DataContext = shell;
+                mainWin.Show();
+                PumpDispatcher(100);
+
+                // Helper to drive the real modal Wizard via actual UI button clicks
+                FtStreamingImportResult? RunModalImport(string[] files, string worksheetName, bool deleteFileBeforeImport = false)
+                {
+                    var openTask = controller.OpenAsync();
+                    var deadline = DateTime.UtcNow.AddSeconds(5);
+                    while (presenter.ActiveWindow is null && DateTime.UtcNow < deadline)
+                    {
+                        PumpDispatcher(20);
+                    }
+                    var win = Assert.IsType<FtImportWizardWindow>(presenter.ActiveWindow);
+                    var vm = Assert.IsType<FtImportWizardViewModel>(win.DataContext);
+                    while ((vm.IsBusy || vm.Profiles.Count == 0) && DateTime.UtcNow < deadline)
+                    {
+                        PumpDispatcher(20);
+                    }
+                    Assert.True(vm.Profiles.Count > 0, "Profiles did not load in Wizard.");
+
+                    RunAndPump(vm.AddFilesFromPathsAsync(files));
+                    PumpDispatcher(50);
+
+                    var nextBtn = win.GetVisualDescendants().OfType<Button>().First(b => b.Name == "NextButton");
+                    var importBtn = win.GetVisualDescendants().OfType<Button>().First(b => b.Name == "ImportButton");
+                    static void ClickButton(Button btn) =>
+                        ((Avalonia.Automation.Provider.IInvokeProvider)new Avalonia.Automation.Peers.ButtonAutomationPeer(btn)).Invoke();
+
+                    Assert.True(nextBtn.IsEnabled, $"NextButton disabled on Step 1: {vm.StatusMessage}");
+                    ClickButton(nextBtn);
+                    var step2Deadline = DateTime.UtcNow.AddSeconds(10);
+                    while ((vm.IsScanning || vm.IsBusy || !vm.IsStep2) && DateTime.UtcNow < step2Deadline) PumpDispatcher(20);
+                    Assert.True(vm.IsStep2, $"Failed to reach Step 2: {vm.StatusMessage}");
+
+                    vm.SelectedAvailableHighlights.Add("IDD_STANDBY");
+                    vm.SelectedAvailableHighlights.Add("ALS_DARK");
+                    vm.AddSelectedItemsCommand.Execute(null);
+                    PumpDispatcher(30);
+                    Assert.True(nextBtn.IsEnabled, $"NextButton disabled on Step 2: {vm.StatusMessage}");
+                    ClickButton(nextBtn);
+                    var step3Deadline = DateTime.UtcNow.AddSeconds(5);
+                    while ((vm.IsBusy || !vm.IsStep3) && DateTime.UtcNow < step3Deadline) PumpDispatcher(20);
+                    Assert.True(vm.IsStep3, $"Failed to reach Step 3: {vm.StatusMessage}");
+
+                    vm.WorksheetName = worksheetName;
+                    PumpDispatcher(30);
+                    Assert.True(importBtn.IsEnabled);
+
+                    if (deleteFileBeforeImport)
+                    {
+                        File.Delete(files[0]);
+                        ClickButton(importBtn);
+                        var failDeadline = DateTime.UtcNow.AddSeconds(5);
+                        while ((vm.IsImporting || vm.IsBusy) && DateTime.UtcNow < failDeadline) PumpDispatcher(20);
+                        PumpDispatcher(50);
+
+                        // Pre-commit failure: Wizard stays open, retry is allowed
+                        Assert.NotNull(presenter.ActiveWindow);
+                        Assert.Null(vm.CommittedResult);
+                        Assert.True(importBtn.IsEffectivelyEnabled);
+                        win.Close();
+                        return RunAndPumpResult(openTask);
+                    }
+
+                    ClickButton(importBtn);
+                    Dispatcher.UIThread.RunJobs();
+                    // Immediately disabled upon execution (or already committed and closed)
+                    Assert.True(!importBtn.IsEffectivelyEnabled || vm.CommittedResult is not null);
+
+                    var result = RunAndPumpResult(openTask);
+                    PumpDispatcher(80);
+                    Assert.Null(presenter.ActiveWindow);
+                    Assert.NotNull(vm.CommittedResult);
+                    Assert.False(vm.StartImportCommand.CanExecute(null));
+                    return result;
+                }
+
+                // 1. Single-file import via real button click
+                var resSingle = RunModalImport([singleFile], "FT_Single");
+                Assert.NotNull(resSingle);
+                Assert.True(resSingle!.IsSuccess);
+                Assert.Equal("FT_Single", shell.Project!.SelectedWorksheet?.Name);
+                CaptureWindow(mainWin, Path.Combine(screenshotDir, "ux_b02_wizard_closed_worksheet_active.png"));
+
+                // 2. Multi-file (Original + Retest) import via real button click
+                var resMulti = RunModalImport([singleFile, multiFile2], "FT_MultiFile");
+                Assert.NotNull(resMulti);
+                Assert.True(resMulti!.IsSuccess);
+                Assert.Equal("FT_MultiFile", shell.Project!.SelectedWorksheet?.Name);
+
+                // 3. Multi-Lot import via real button click
+                var resMultiLot = RunModalImport([singleFile, lot2File], "FT_MultiLot");
+                Assert.NotNull(resMultiLot);
+                Assert.True(resMultiLot!.IsSuccess);
+                Assert.Equal("FT_MultiLot", shell.Project!.SelectedWorksheet?.Name);
+
+                // 4. Pre-commit failure allows retry and keeps Wizard open
+                var tempFailFile = Path.Combine(dataDir, "LOT009_FT1_F1B12345_1.csv");
+                File.Copy(singleFile, tempFailFile);
+                var resFail = RunModalImport([tempFailFile], "FT_FailRetry", deleteFileBeforeImport: true);
+                Assert.Null(resFail);
+
+                mainWin.Close();
+                PumpDispatcher(50);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        });
+
+        if (OperatingSystem.IsWindows())
+        {
+            thread.SetApartmentState(ApartmentState.STA);
+        }
+        thread.Start();
+        thread.Join();
+
+        if (failure is not null)
+        {
+            throw new Exception($"UX-B02 UI test failed: {failure}", failure);
+        }
+    }
+
+    private static T RunAndPumpResult<T>(Task<T> task)
+    {
+        RunAndPump(task);
+        return task.GetAwaiter().GetResult();
+    }
+
     private static void RunAndPump(Task task)
     {
         var deadline = DateTime.UtcNow.AddSeconds(15);

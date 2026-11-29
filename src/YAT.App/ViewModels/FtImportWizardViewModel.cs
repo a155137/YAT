@@ -313,11 +313,11 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
     public bool ShowNextButton => CurrentStep is FtImportWizardStep.ProfileAndFiles or FtImportWizardStep.TestItems;
     public bool ShowImportButton => CurrentStep == FtImportWizardStep.Import;
-    public bool CanCloseDialog => !IsImporting;
+    public bool CanCloseDialog => !IsImporting || CommittedResult is not null;
 
-    public bool CanGoBack => !IsBusy && !IsImporting && CurrentStep != FtImportWizardStep.ProfileAndFiles;
+    public bool CanGoBack => !IsBusy && !IsImporting && CommittedResult is null && CurrentStep != FtImportWizardStep.ProfileAndFiles;
 
-    public bool CanGoNext => CurrentStep switch
+    public bool CanGoNext => CommittedResult is null && CurrentStep switch
     {
         FtImportWizardStep.ProfileAndFiles => !IsBusy && _currentPlanResult is { IsValid: true, Plan: not null },
         FtImportWizardStep.TestItems => !IsBusy && !IsScanning && _preparedPlanResult is { IsValid: true, Plan: not null },
@@ -729,7 +729,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     [RelayCommand(CanExecute = nameof(CanStartImport))]
     private async Task StartImportAsync()
     {
-        if (IsImporting || _preparedPlanResult is not { IsValid: true, Plan: { } prepared })
+        if (IsImporting || CommittedResult is not null || _preparedPlanResult is not { IsValid: true, Plan: { } prepared })
         {
             return;
         }
@@ -771,6 +771,11 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
                 CommittedResult = result;
                 ProgressPhaseText = "Import committed.";
                 StatusMessage = $"Imported {result.TotalRetainedRowCount:N0} rows into '{result.Worksheet.Name}'.";
+                IsImporting = false;
+                IsBusy = false;
+                NotifyStepStateChanged();
+                OnPropertyChanged(nameof(CommittedResult));
+                OnPropertyChanged(nameof(CanCloseDialog));
                 RequestClose?.Invoke(result);
                 return;
             }
@@ -789,7 +794,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
             ProgressPhaseText = "Import cancelled. No Worksheet was created.";
             StatusMessage = "Import was cancelled before commit.";
         }
-        catch (Exception ex)
+        catch (Exception ex) when (CommittedResult is null)
         {
             Step3Diagnostics.Add(new FtImportDiagnostic(
                 FtImportDiagnosticSeverity.Error,
@@ -801,7 +806,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            _importCts.Dispose();
+            _importCts?.Dispose();
             _importCts = null;
             IsImporting = false;
             IsBusy = false;
@@ -812,6 +817,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     private bool CanStartImport() =>
         !IsBusy
         && !IsImporting
+        && CommittedResult is null
         && CurrentStep == FtImportWizardStep.Import
         && _preparedPlanResult is { IsValid: true, Plan: not null }
         && string.IsNullOrEmpty(WorksheetNameError)

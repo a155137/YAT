@@ -64,7 +64,7 @@ internal sealed class FtImportWizardWindow : Window
 
         Closing += (_, e) =>
         {
-            if (viewModel.IsImporting)
+            if (viewModel.IsImporting && viewModel.CommittedResult is null)
             {
                 e.Cancel = true;
             }
