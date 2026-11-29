@@ -35,6 +35,42 @@ public enum FilenameAssignmentRole
     FilePart
 }
 
+public enum SampleBinCategory
+{
+    RetestEligible,
+    Good,
+    NonRetestFail
+}
+
+public sealed partial class ObservedSampleBinItem : ObservableObject
+{
+    public ObservedSampleBinItem(string bin, long rowCount, SampleBinCategory category)
+    {
+        Bin = bin;
+        RowCount = rowCount;
+        Category = category;
+    }
+
+    public string Bin { get; }
+    public long RowCount { get; }
+    public SampleBinCategory Category { get; }
+    public string CategoryLabel => Category switch
+    {
+        SampleBinCategory.Good => "Good",
+        SampleBinCategory.NonRetestFail => "Non-Retest Fail",
+        _ => "Retest Eligible"
+    };
+
+    [ObservableProperty]
+    public partial bool IsSelected { get; set; }
+}
+
+public sealed record WizardStepSummaryItem(
+    ProfileBuilderStep Step,
+    string Title,
+    bool IsValid,
+    string StatusText);
+
 public sealed record FilenameSegmentChip(
     int SegmentIndex,
     int Position,
@@ -130,6 +166,21 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
                 : PreviewColumnAction.AddToIgnored);
         });
         ClearSiteColumnCommand = new RelayCommand(() => SiteColumn.IsEnabled = false);
+        ClassifyObservedBinAsGoodCommand = new RelayCommand<ObservedSampleBinItem>(b =>
+        {
+            if (b is not null) SetBinCategory(b.Bin, SampleBinCategory.Good);
+        });
+        ClassifyObservedBinAsNonRetestFailCommand = new RelayCommand<ObservedSampleBinItem>(b =>
+        {
+            if (b is not null) SetBinCategory(b.Bin, SampleBinCategory.NonRetestFail);
+        });
+        ClassifyObservedBinAsRetestEligibleCommand = new RelayCommand<ObservedSampleBinItem>(b =>
+        {
+            if (b is not null) SetBinCategory(b.Bin, SampleBinCategory.RetestEligible);
+        });
+        BatchClassifySelectedBinsAsGoodCommand = new RelayCommand(() => BatchClassifySelectedBins(SampleBinCategory.Good));
+        BatchClassifySelectedBinsAsNonRetestFailCommand = new RelayCommand(() => BatchClassifySelectedBins(SampleBinCategory.NonRetestFail));
+        BatchClassifySelectedBinsAsRetestEligibleCommand = new RelayCommand(() => BatchClassifySelectedBins(SampleBinCategory.RetestEligible));
 
         _maxReachedStep = Mode == ImportProfileEditorMode.Edit
             ? ProfileBuilderStep.BinRulesAndValidation
@@ -148,6 +199,8 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         Preview.PropertyChanged += OnPreviewPropertyChanged;
         SubscribeDraftChanges();
         RefreshFilenameIdentificationPreview();
+        RefreshObservedSampleBins();
+        RefreshStepSummaries(null, ProfileBuilderStep.BinRulesAndValidation, includeAllSteps: false);
     }
 
     public ImportProfileSamplePreviewViewModel Preview { get; }
@@ -383,6 +436,55 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
     public IRelayCommand<PreviewColumnHeaderModel> AssignSitePreviewColumnCommand { get; }
     public IRelayCommand<PreviewColumnHeaderModel> ToggleIgnorePreviewColumnCommand { get; }
     public IRelayCommand ClearSiteColumnCommand { get; }
+    public IRelayCommand<ObservedSampleBinItem> ClassifyObservedBinAsGoodCommand { get; }
+    public IRelayCommand<ObservedSampleBinItem> ClassifyObservedBinAsNonRetestFailCommand { get; }
+    public IRelayCommand<ObservedSampleBinItem> ClassifyObservedBinAsRetestEligibleCommand { get; }
+    public IRelayCommand BatchClassifySelectedBinsAsGoodCommand { get; }
+    public IRelayCommand BatchClassifySelectedBinsAsNonRetestFailCommand { get; }
+    public IRelayCommand BatchClassifySelectedBinsAsRetestEligibleCommand { get; }
+
+    public ObservableCollection<ObservedSampleBinItem> ObservedSampleBins { get; } = [];
+    public ObservableCollection<WizardStepSummaryItem> StepSummaries { get; } = [];
+
+    [ObservableProperty]
+    public partial string ConfigurationStatusText { get; private set; } = "Not validated yet";
+
+    public bool HasObservedSampleBins => ObservedSampleBins.Count > 0;
+
+    public string ObservedBinsNote =>
+        "Bounded sample only — additional Bin values may exist in full files. All unclassified Bins remain Retest Eligible.";
+
+    public string SampleValidationStatusText
+    {
+        get
+        {
+            if (!HasOriginalSampleFile)
+            {
+                return "Not Tested (no original sample loaded)";
+            }
+
+            if (Preview!.IsLoading)
+            {
+                return "Checking bounded sample...";
+            }
+
+            if (Preview.HasOpenError)
+            {
+                return $"Sample Error: {Preview.OpenError}";
+            }
+
+            if (Preview.IsStructureResolved && Preview.IsMeasurementValidationSuccess)
+            {
+                return Preview.MeasurementValidationText;
+            }
+
+            return !string.IsNullOrWhiteSpace(Preview.MeasurementValidationText)
+                ? Preview.MeasurementValidationText
+                : (!string.IsNullOrWhiteSpace(Preview.StructureDiagnosticsText)
+                    ? Preview.StructureDiagnosticsText!
+                    : Preview.StructureStatusText);
+        }
+    }
 
     [ObservableProperty]
     public partial PhysicalPreviewColumn? SelectedPhysicalColumn { get; set; }
@@ -468,6 +570,14 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
 
     private void OnPreviewPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(ImportProfileSamplePreviewViewModel.LastInspection)
+            or nameof(ImportProfileSamplePreviewViewModel.TableRevision)
+            or nameof(ImportProfileSamplePreviewViewModel.IsLoading))
+        {
+            RefreshObservedSampleBins();
+            OnPropertyChanged(nameof(SampleValidationStatusText));
+        }
+
         if (e.PropertyName != nameof(ImportProfileSamplePreviewViewModel.SampleFilePath))
         {
             return;
@@ -757,15 +867,22 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
                 : null;
         }
 
+        ConfigurationStatusText = errors.Count == 0
+            ? (includeAllSteps ? "Configuration valid (ready to save)." : $"Step {(int)maxStep + 1} valid.")
+            : $"Configuration has {errors.Count} issue(s).";
+        RefreshStepSummaries(errors, maxStep, includeAllSteps);
         OnPropertyChanged(nameof(HasValidationErrors));
+        OnPropertyChanged(nameof(SampleValidationStatusText));
     }
 
     private void InvalidateValidationResults()
     {
+        ConfigurationStatusText = "Not validated yet (settings changed).";
         if (ValidationErrors.Count == 0 && ValidationSummary is null
             && GeneralErrors is null && FilenameErrors is null
             && StructureErrors is null && ColumnsErrors is null && BinMissingErrors is null)
         {
+            RefreshStepSummaries(null, CurrentStep, includeAllSteps: false);
             return;
         }
 
@@ -776,6 +893,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         StructureErrors = null;
         ColumnsErrors = null;
         BinMissingErrors = null;
+        RefreshStepSummaries(null, CurrentStep, includeAllSteps: false);
         OnPropertyChanged(nameof(HasValidationErrors));
     }
 
@@ -987,6 +1105,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
             or nameof(SelectedPhysicalColumn) or nameof(QuickSplitMode) or nameof(ShowQuickSplitLiteralSeparator)
             or nameof(QuickSplitLiteralSeparator) or nameof(QuickSplitStatusText) or nameof(HasQuickSplitStatus)
             or nameof(CanUndoSplit) or nameof(RowRoleSummaryText) or nameof(ColumnMappingSummaryText)
+            or nameof(ConfigurationStatusText) or nameof(HasObservedSampleBins) or nameof(SampleValidationStatusText)
             or nameof(NewExtensionText) or nameof(NewGoodBinText) or nameof(NewNonRetestFailBinText)
             or nameof(NewMissingMarkerText) or nameof(CompositeFieldDraft.NewOutputName))
         {
@@ -996,6 +1115,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         InvalidateValidationResults();
         OnPropertyChanged(nameof(RowRoleSummaryText));
         OnPropertyChanged(nameof(ColumnMappingSummaryText));
+        RefreshObservedSampleBins();
         RefreshFilenameIdentificationPreview();
         TriggerPreviewRefresh();
     }
@@ -1005,6 +1125,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         InvalidateValidationResults();
         OnPropertyChanged(nameof(RowRoleSummaryText));
         OnPropertyChanged(nameof(ColumnMappingSummaryText));
+        RefreshObservedSampleBins();
         RefreshFilenameIdentificationPreview();
         TriggerPreviewRefresh();
     }
@@ -1704,6 +1825,140 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         return draft.Kind == ColumnSelectorKind.HeaderName
             ? (string.IsNullOrWhiteSpace(draft.HeaderName) ? "<unset>" : draft.HeaderName)
             : $"Col {draft.ColumnPosition}";
+    }
+
+    private void SetBinCategory(string bin, SampleBinCategory category)
+    {
+        if (string.IsNullOrWhiteSpace(bin))
+        {
+            return;
+        }
+
+        RunSuppressed(() =>
+        {
+            GoodBins.Remove(bin);
+            NonRetestFailBins.Remove(bin);
+            if (category == SampleBinCategory.Good && !GoodBins.Contains(bin, StringComparer.Ordinal))
+            {
+                GoodBins.Add(bin);
+            }
+            else if (category == SampleBinCategory.NonRetestFail && !NonRetestFailBins.Contains(bin, StringComparer.Ordinal))
+            {
+                NonRetestFailBins.Add(bin);
+            }
+        });
+
+        InvalidateValidationResults();
+        RefreshObservedSampleBins();
+    }
+
+    private void BatchClassifySelectedBins(SampleBinCategory category)
+    {
+        var selected = ObservedSampleBins.Where(b => b.IsSelected).Select(b => b.Bin).ToArray();
+        if (selected.Length == 0)
+        {
+            return;
+        }
+
+        RunSuppressed(() =>
+        {
+            foreach (var bin in selected)
+            {
+                GoodBins.Remove(bin);
+                NonRetestFailBins.Remove(bin);
+                if (category == SampleBinCategory.Good && !GoodBins.Contains(bin, StringComparer.Ordinal))
+                {
+                    GoodBins.Add(bin);
+                }
+                else if (category == SampleBinCategory.NonRetestFail && !NonRetestFailBins.Contains(bin, StringComparer.Ordinal))
+                {
+                    NonRetestFailBins.Add(bin);
+                }
+            }
+        });
+
+        InvalidateValidationResults();
+        RefreshObservedSampleBins();
+    }
+
+    public void RefreshObservedSampleBins()
+    {
+        var previouslySelected = ObservedSampleBins
+            .Where(b => b.IsSelected)
+            .Select(b => b.Bin)
+            .ToHashSet(StringComparer.Ordinal);
+
+        ObservedSampleBins.Clear();
+        if (Preview is null)
+        {
+            OnPropertyChanged(nameof(HasObservedSampleBins));
+            return;
+        }
+
+        foreach (var obs in Preview.ObservedBins)
+        {
+            var cat = GoodBins.Contains(obs.Bin, StringComparer.Ordinal)
+                ? SampleBinCategory.Good
+                : (NonRetestFailBins.Contains(obs.Bin, StringComparer.Ordinal)
+                    ? SampleBinCategory.NonRetestFail
+                    : SampleBinCategory.RetestEligible);
+
+            var item = new ObservedSampleBinItem(obs.Bin, obs.RowCount, cat)
+            {
+                IsSelected = previouslySelected.Contains(obs.Bin)
+            };
+            ObservedSampleBins.Add(item);
+        }
+
+        OnPropertyChanged(nameof(HasObservedSampleBins));
+    }
+
+    private void RefreshStepSummaries(
+        IReadOnlyList<ImportProfileValidationError>? errors,
+        ProfileBuilderStep maxStep,
+        bool includeAllSteps)
+    {
+        StepSummaries.Clear();
+        (ProfileBuilderStep Step, string Title)[] steps =
+        [
+            (ProfileBuilderStep.SampleFile, "1. Sample File"),
+            (ProfileBuilderStep.FilenameIdentification, "2. Filename"),
+            (ProfileBuilderStep.DataStructure, "3. Structure"),
+            (ProfileBuilderStep.ColumnMapping, "4. Columns"),
+            (ProfileBuilderStep.BinRulesAndValidation, "5. Bin & Missing")
+        ];
+
+        foreach (var (step, title) in steps)
+        {
+            if (errors is null)
+            {
+                var summary = step switch
+                {
+                    ProfileBuilderStep.SampleFile => $"{ProfileName} ({AcceptedExtensions.Count} ext)",
+                    ProfileBuilderStep.FilenameIdentification => $"{FilenameMode}",
+                    ProfileBuilderStep.DataStructure => RowRoleSummaryText,
+                    ProfileBuilderStep.ColumnMapping => ColumnMappingSummaryText,
+                    _ => $"Good: {GoodBins.Count}, Non-Retest Fail: {NonRetestFailBins.Count}, Missing: {MissingPolicy}"
+                };
+                StepSummaries.Add(new WizardStepSummaryItem(step, title, true, summary));
+            }
+            else
+            {
+                var stepErrs = errors.Where(e => GetStepForError(e) == step).ToArray();
+                if (stepErrs.Length > 0)
+                {
+                    StepSummaries.Add(new WizardStepSummaryItem(step, title, false, stepErrs[0].Message));
+                }
+                else if (includeAllSteps || step <= maxStep)
+                {
+                    StepSummaries.Add(new WizardStepSummaryItem(step, title, true, "Valid"));
+                }
+                else
+                {
+                    StepSummaries.Add(new WizardStepSummaryItem(step, title, true, "Pending"));
+                }
+            }
+        }
     }
 
     private void RemoveMissingMarker(string? marker)

@@ -11,13 +11,16 @@ public sealed record DatalogSampleMeasurementValidation(
     DatalogParseDiagnostic? FailureDiagnostic,
     string Summary);
 
+public sealed record DatalogSampleObservedBin(string Bin, long RowCount);
+
 public sealed record DatalogSampleInspectionResult(
     string FilePath,
     string FileName,
     FilenameMatchResult FilenameMatch,
     DatalogPreviewResult? Preview,
     string? OpenError,
-    DatalogSampleMeasurementValidation? MeasurementValidation)
+    DatalogSampleMeasurementValidation? MeasurementValidation,
+    IReadOnlyList<DatalogSampleObservedBin>? ObservedBins = null)
 {
     public bool IsBoundedSample => true;
 }
@@ -104,14 +107,37 @@ public sealed class DatalogSamplePreviewService
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        // 3. Bounded measurement validation using DatalogRowParser when structure resolved cleanly.
+        // 3. Bounded measurement validation & Bin discovery using DatalogRowParser when structure resolved cleanly.
         DatalogSampleMeasurementValidation? measurementValidation = null;
+        IReadOnlyList<DatalogSampleObservedBin>? observedBins = null;
         if (preview.Structure is { IsSuccess: true } structure)
         {
             var selectedHeaders = structure.AvailableTestHeaders
                 .Take(DefaultMaxMeasurementColumns)
                 .Select(c => c.Name)
                 .ToArray();
+
+            var binCounts = new Dictionary<string, long>(StringComparer.Ordinal);
+            var parseResult = _rowParser.ParseFile(
+                filePath,
+                profile,
+                structure,
+                selectedHeaders,
+                row =>
+                {
+                    binCounts[row.Bin] = binCounts.TryGetValue(row.Bin, out var count) ? count + 1 : 1;
+                },
+                cancellationToken: cancellationToken,
+                maxDataRows: maxMeasurementRows);
+
+            if (binCounts.Count > 0)
+            {
+                observedBins = binCounts
+                    .OrderByDescending(kv => kv.Value)
+                    .ThenBy(kv => kv.Key, StringComparer.Ordinal)
+                    .Select(kv => new DatalogSampleObservedBin(kv.Key, kv.Value))
+                    .ToArray();
+            }
 
             if (selectedHeaders.Length == 0)
             {
@@ -126,15 +152,6 @@ public sealed class DatalogSamplePreviewService
             }
             else
             {
-                var parseResult = _rowParser.ParseFile(
-                    filePath,
-                    profile,
-                    structure,
-                    selectedHeaders,
-                    _ => { },
-                    cancellationToken: cancellationToken,
-                    maxDataRows: maxMeasurementRows);
-
                 if (parseResult.IsSuccess)
                 {
                     if (parseResult.ProcessedRowCount == 0)
@@ -177,7 +194,7 @@ public sealed class DatalogSamplePreviewService
             }
         }
 
-        return new DatalogSampleInspectionResult(filePath, fileName, filenameMatch, preview, null, measurementValidation);
+        return new DatalogSampleInspectionResult(filePath, fileName, filenameMatch, preview, null, measurementValidation, observedBins);
     }
 
     private sealed class DisposingTextReader(OpenedDatalogStream opened) : TextReader

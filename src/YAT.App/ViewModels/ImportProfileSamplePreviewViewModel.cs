@@ -194,6 +194,8 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
 
     public ObservableCollection<PhysicalPreviewColumn> PhysicalColumns { get; } = [];
 
+    public ObservableCollection<DatalogSampleObservedBin> ObservedBins { get; } = [];
+
     public ObservableCollection<PreviewTableRowModel> PreviewTableRows { get; } = [];
 
     [ObservableProperty]
@@ -230,6 +232,7 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
         TruncationText = null;
         PreviewColumns.Clear();
         PhysicalColumns.Clear();
+        ObservedBins.Clear();
         PreviewTableRows.Clear();
         RawPreviewText = string.Empty;
         TableRevision++;
@@ -528,7 +531,16 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
         // 2. Preview Data (Table + Raw)
         PreviewColumns.Clear();
         PhysicalColumns.Clear();
+        ObservedBins.Clear();
         PreviewTableRows.Clear();
+
+        if (result.ObservedBins is not null)
+        {
+            foreach (var bin in result.ObservedBins)
+            {
+                ObservedBins.Add(bin);
+            }
+        }
 
         if (result.Preview is null)
         {

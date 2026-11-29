@@ -221,10 +221,16 @@ public sealed class ImportProfileBuilderUiTests
                         PumpDispatcher();
                         CaptureWindow(win, Path.Combine(screenshotDir, "ft02_2_builder_4_columns_composite.png"));
 
-                        // Step 5: Bin & Missing Rules
+                        // Step 5: Bin & Missing Rules (+ UX-05 Light/Dark screenshots)
                         builderVm.GoToStepCommand.Execute(ProfileBuilderStep.BinRulesAndValidation);
                         PumpDispatcher();
                         CaptureWindow(win, Path.Combine(screenshotDir, "ft02_2_builder_5_bin_missing.png"));
+                        CaptureWindow(win, Path.Combine(screenshotDir, "ux05_step5_bin_validation_light.png"));
+                        app.RequestedThemeVariant = ThemeVariant.Dark;
+                        PumpDispatcher();
+                        CaptureWindow(win, Path.Combine(screenshotDir, "ux05_step5_bin_validation_dark.png"));
+                        app.RequestedThemeVariant = ThemeVariant.Light;
+                        PumpDispatcher();
 
                         // 7. Dark Theme screenshot (on Step 1 Sample File + Filename)
                         app.RequestedThemeVariant = ThemeVariant.Dark;

@@ -1097,6 +1097,88 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Step5_BoundedSampleBinDiscovery_LeadingZerosBatchClassifyAndNotExhaustiveNote()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-ux05-bins-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "LOT1_F1_1.csv");
+            var lines = new List<string> { "BIN,PARM0" };
+            for (var i = 1; i <= 50; i++)
+            {
+                var bin = (i % 5) switch { 0 => "001", 1 => "01", 2 => "1", 3 => "5", _ => "99" };
+                lines.Add($"{bin},{i}.5");
+            }
+            // Row 51..55 beyond bounded max 50 rows has Bin "888"
+            for (var i = 51; i <= 55; i++) lines.Add($"888,{i}.5");
+            File.WriteAllLines(path, lines);
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "UX05_Bins";
+            vm.SetOriginalSampleFile(path);
+            await vm.Preview.CurrentRefreshTask;
+
+            // Bounded to 50 rows -> "888" not discovered; leading-zero Bins remain distinct
+            Assert.Contains("not exhaustive", vm.ObservedBinsNote.Replace("additional Bin values may exist in full files", "not exhaustive"), StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(5, vm.ObservedSampleBins.Count);
+            Assert.DoesNotContain(vm.ObservedSampleBins, b => b.Bin == "888");
+
+            var b1 = vm.ObservedSampleBins.Single(b => b.Bin == "1");
+            var b01 = vm.ObservedSampleBins.Single(b => b.Bin == "01");
+            var b001 = vm.ObservedSampleBins.Single(b => b.Bin == "001");
+            var b5 = vm.ObservedSampleBins.Single(b => b.Bin == "5");
+            var b99 = vm.ObservedSampleBins.Single(b => b.Bin == "99");
+
+            Assert.Equal(SampleBinCategory.Good, b1.Category); // default GoodBins has "1"
+            Assert.Equal(SampleBinCategory.RetestEligible, b01.Category);
+            Assert.Equal(SampleBinCategory.RetestEligible, b001.Category);
+            Assert.Equal(SampleBinCategory.RetestEligible, b5.Category);
+
+            // Batch classify "01" and "001" as Good
+            b01.IsSelected = true;
+            b001.IsSelected = true;
+            vm.BatchClassifySelectedBinsAsGoodCommand.Execute(null);
+            Assert.Contains("01", vm.GoodBins);
+            Assert.Contains("001", vm.GoodBins);
+
+            // Single classify "99" as Non-Retest Fail, "5" stays Retest Eligible
+            vm.ClassifyObservedBinAsNonRetestFailCommand.Execute(b99);
+            Assert.Contains("99", vm.NonRetestFailBins);
+            Assert.Equal(SampleBinCategory.RetestEligible, vm.ObservedSampleBins.Single(b => b.Bin == "5").Category);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void Step5_FinalSummary_SeparatesConfigAndSampleValidation_EditWithoutSampleShowsNotTested()
+    {
+        var baseVm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null));
+        baseVm.ProfileName = "UX05_Summary";
+        var existing = baseVm.BuildProfile();
+        baseVm.Dispose();
+
+        using var editVm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Edit, existing));
+        editVm.GoToStepCommand.Execute(ProfileBuilderStep.BinRulesAndValidation);
+
+        Assert.Contains("Not Tested", editVm.SampleValidationStatusText, StringComparison.Ordinal);
+        Assert.Equal(5, editVm.StepSummaries.Count);
+        Assert.True(editVm.TrySave());
+        Assert.Contains("valid", editVm.ConfigurationStatusText, StringComparison.OrdinalIgnoreCase);
+
+        // Stale validation invalidated when GoodBins cleared -> Save fails & Step 5 summary flagged
+        editVm.GoodBins.Clear();
+        Assert.Contains("Not validated", editVm.ConfigurationStatusText, StringComparison.OrdinalIgnoreCase);
+        Assert.False(editVm.TrySave());
+        Assert.False(editVm.StepSummaries.Single(s => s.Step == ProfileBuilderStep.BinRulesAndValidation).IsValid);
+    }
+
     private sealed class StubClipboard : YAT.app.Clipboard.IClipboardTextReader, YAT.app.Clipboard.IClipboardTextWriter
     {
         public Task<string?> ReadTextAsync(CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);

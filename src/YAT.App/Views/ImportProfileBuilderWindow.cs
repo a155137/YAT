@@ -1198,12 +1198,120 @@ internal sealed class ImportProfileBuilderWindow : Window
         };
         policyCombo.Bind(ComboBox.SelectedItemProperty, new Binding(nameof(ImportProfileBuilderViewModel.MissingPolicy)) { Source = vm, Mode = BindingMode.TwoWay });
 
+        var observedBinsList = new ItemsControl
+        {
+            Name = "ObservedSampleBinsList",
+            ItemsSource = vm.ObservedSampleBins,
+            ItemTemplate = new FuncDataTemplate<ObservedSampleBinItem>((item, _) =>
+            {
+                var chk = new CheckBox
+                {
+                    Content = $"Bin '{item.Bin}' ({item.RowCount} row(s)) — {item.CategoryLabel}",
+                    VerticalAlignment = VerticalAlignment.Center,
+                    MinWidth = 220
+                };
+                chk.Bind(CheckBox.IsCheckedProperty, new Binding(nameof(ObservedSampleBinItem.IsSelected)) { Source = item, Mode = BindingMode.TwoWay });
+
+                return new WrapPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    ItemSpacing = 6,
+                    LineSpacing = 4,
+                    Margin = new Thickness(0, 2),
+                    Children =
+                    {
+                        chk,
+                        new Button { Content = "Good", Command = vm.ClassifyObservedBinAsGoodCommand, CommandParameter = item, Padding = new Thickness(6, 2), FontSize = 11 },
+                        new Button { Content = "Fail", Command = vm.ClassifyObservedBinAsNonRetestFailCommand, CommandParameter = item, Padding = new Thickness(6, 2), FontSize = 11 },
+                        new Button { Content = "Retest", Command = vm.ClassifyObservedBinAsRetestEligibleCommand, CommandParameter = item, Padding = new Thickness(6, 2), FontSize = 11 }
+                    }
+                };
+            })
+        };
+
+        var observedBinsCard = CreateCard("Sample Bin Discovery (Bounded Sample)", new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                new TextBlock { Text = vm.ObservedBinsNote, Opacity = 0.75, FontSize = 11.5, TextWrapping = TextWrapping.Wrap },
+                new WrapPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    ItemSpacing = 6,
+                    LineSpacing = 4,
+                    Children =
+                    {
+                        new Button { Name = "BatchGoodBinsButton", Content = "Selected -> Good", Command = vm.BatchClassifySelectedBinsAsGoodCommand, Padding = new Thickness(8, 3), FontSize = 11.5 },
+                        new Button { Name = "BatchFailBinsButton", Content = "Selected -> Fail", Command = vm.BatchClassifySelectedBinsAsNonRetestFailCommand, Padding = new Thickness(8, 3), FontSize = 11.5 },
+                        new Button { Name = "BatchRetestBinsButton", Content = "Selected -> Retest", Command = vm.BatchClassifySelectedBinsAsRetestEligibleCommand, Padding = new Thickness(8, 3), FontSize = 11.5 }
+                    }
+                },
+                observedBinsList
+            }
+        });
+        observedBinsCard.Name = "ObservedSampleBinsCard";
+        observedBinsCard.Bind(IsVisibleProperty, new Binding(nameof(ImportProfileBuilderViewModel.HasObservedSampleBins)) { Source = vm });
+
+        var configStatusText = new TextBlock { Name = "FinalConfigurationStatusText", FontWeight = FontWeight.SemiBold, FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        configStatusText.Bind(TextBlock.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.ConfigurationStatusText)) { Source = vm });
+
+        var sampleStatusText = new TextBlock { Name = "FinalSampleStatusText", FontSize = 12, Opacity = 0.85, TextWrapping = TextWrapping.Wrap };
+        sampleStatusText.Bind(TextBlock.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.SampleValidationStatusText)) { Source = vm });
+
+        var stepSummaryList = new ItemsControl
+        {
+            Name = "StepSummariesList",
+            ItemsSource = vm.StepSummaries,
+            ItemTemplate = new FuncDataTemplate<WizardStepSummaryItem>((s, _) =>
+            {
+                var row = new Grid
+                {
+                    ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+                    ColumnSpacing = 8,
+                    Margin = new Thickness(0, 2)
+                };
+                row.Children.Add(new TextBlock
+                {
+                    Text = $"{s.Title}: {s.StatusText}",
+                    Foreground = s.IsValid ? Brushes.ForestGreen : Brushes.IndianRed,
+                    FontSize = 11.5,
+                    TextWrapping = TextWrapping.Wrap,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                var jumpBtn = new Button
+                {
+                    Content = "Open Step",
+                    Command = vm.GoToStepCommand,
+                    CommandParameter = s.Step,
+                    Padding = new Thickness(8, 2),
+                    FontSize = 11
+                };
+                Grid.SetColumn(jumpBtn, 1);
+                row.Children.Add(jumpBtn);
+                return row;
+            })
+        };
+
+        var finalValidationCard = CreateCard("Five-Step Summary & Final Validation", new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                configStatusText,
+                sampleStatusText,
+                stepSummaryList
+            }
+        });
+        finalValidationCard.Name = "FinalValidationSummaryCard";
+
         return new StackPanel
         {
             Spacing = 12,
             Children =
             {
                 CreateErrorBanner("BinMissingErrorsBanner", "BinMissingErrorsText", nameof(ImportProfileBuilderViewModel.BinMissingErrors), vm),
+                observedBinsCard,
                 CreateCard("Good Bins (Exact String; Leading Zeros Preserved)", new StackPanel
                 {
                     Spacing = 8,
@@ -1253,9 +1361,11 @@ internal sealed class ImportProfileBuilderWindow : Window
                             }
                         },
                         new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { markerInput, new Button { Name = "AddMissingMarkerButton", Content = "Add Marker", Command = vm.AddMissingMarkerCommand } } },
-                        markerList
+                        markerList,
+                        new TextBlock { Text = vm.MissingPolicyNote, Opacity = 0.72, FontSize = 11.5, TextWrapping = TextWrapping.Wrap }
                     }
-                })
+                }),
+                finalValidationCard
             }
         };
     }
