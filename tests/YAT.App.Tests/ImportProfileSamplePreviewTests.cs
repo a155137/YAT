@@ -553,6 +553,87 @@ public sealed class ImportProfileSamplePreviewTests : IDisposable
         Assert.Equal(512, vm.Preview.PreviewColumns.Count);
     }
 
+    [Fact]
+    public async Task PreviewTable_AlignsResolvedHeaderRowWithExpandedCompositeColumns_AndPreservesRawView()
+    {
+        var regPath = Path.Combine(_tempDir, "553790_AAAA.01-0051_F1_1.Reg");
+        File.WriteAllText(
+            regPath,
+            "Preamble line 1\nNO.    BIN SITE ,PARM000,PARM001\n1 1 0 1 ,0.1,0.2\n2 1 1 1 ,0.3,0.4\n",
+            new UTF8Encoding(false));
+
+        using var vm = CreateNewBuilder(debounce: TimeSpan.FromMilliseconds(5));
+        vm.ProfileName = "CompositeHeaderAlign";
+        vm.DelimiterPreset = DelimiterPreset.Comma;
+        vm.HeaderRow.Kind = RowMatchKind.FixedRowIndex;
+        vm.HeaderRow.RowNumber = 2;
+        vm.DataStartRow.Kind = RowMatchKind.FixedRowIndex;
+        vm.DataStartRow.RowNumber = 3;
+
+        vm.AddCompositeFieldCommand.Execute(null);
+        var comp = vm.CompositeFields[0];
+        comp.SourceColumn.Kind = ColumnSelectorKind.Index;
+        comp.SourceColumn.ColumnPosition = 1;
+        comp.SplitMode = CompositeSplitMode.Whitespace;
+        foreach (var name in new[] { "NO.", "BIN", "SITE", "UNUSED" })
+        {
+            comp.NewOutputName = name;
+            comp.AddOutputNameCommand.Execute(null);
+        }
+
+        vm.BinColumn.Kind = ColumnSelectorKind.HeaderName;
+        vm.BinColumn.HeaderName = "BIN";
+        vm.SiteColumn.IsEnabled = true;
+        vm.SiteColumn.Kind = ColumnSelectorKind.HeaderName;
+        vm.SiteColumn.HeaderName = "SITE";
+
+        vm.Preview.SetSampleFile(regPath);
+        await vm.Preview.CurrentRefreshTask;
+
+        Assert.True(vm.Preview.IsStructureResolved);
+        Assert.Equal(
+            ["NO.", "BIN", "SITE", "UNUSED", "PARM000", "PARM001"],
+            vm.Preview.PreviewColumns.Select(c => c.DisplayHeader).ToArray());
+
+        var headerRow = vm.Preview.PreviewTableRows.Single(r => r.SourceRowNumber == 2);
+        Assert.Equal(["NO.", "BIN", "SITE", "UNUSED", "PARM000", "PARM001"], headerRow.Cells);
+
+        var firstDataRow = vm.Preview.PreviewTableRows.Single(r => r.SourceRowNumber == 3);
+        Assert.Equal(["1", "1", "0", "1", "0.1", "0.2"], firstDataRow.Cells);
+
+        Assert.Contains("NO.    BIN SITE ,PARM000,PARM001", vm.Preview.RawPreviewText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PreviewTable_UnresolvedStructure_PreservesRawHeaderCells()
+    {
+        var path = Path.Combine(_tempDir, "unresolved.csv");
+        File.WriteAllText(path, "NO.    BIN SITE ,PARM000,PARM001\n1 1 0 1 ,0.1,0.2\n", new UTF8Encoding(false));
+
+        using var vm = CreateNewBuilder(debounce: TimeSpan.FromMilliseconds(5));
+        vm.HeaderRow.Kind = RowMatchKind.FixedRowIndex;
+        vm.HeaderRow.RowNumber = 1;
+        vm.DataStartRow.Kind = RowMatchKind.FixedRowIndex;
+        vm.DataStartRow.RowNumber = 2;
+        vm.BinColumn.Kind = ColumnSelectorKind.HeaderName;
+        vm.BinColumn.HeaderName = "MISSING_BIN";
+
+        vm.AddCompositeFieldCommand.Execute(null);
+        var comp = vm.CompositeFields[0];
+        comp.SourceColumn.Kind = ColumnSelectorKind.Index;
+        comp.SourceColumn.ColumnPosition = 1;
+        comp.SplitMode = CompositeSplitMode.Whitespace;
+        comp.NewOutputName = "NO.";
+        comp.AddOutputNameCommand.Execute(null);
+
+        vm.Preview.SetSampleFile(path);
+        await vm.Preview.CurrentRefreshTask;
+
+        Assert.False(vm.Preview.IsStructureResolved);
+        var headerRow = vm.Preview.PreviewTableRows.Single(r => r.SourceRowNumber == 1);
+        Assert.Equal(["NO.    BIN SITE ", "PARM000", "PARM001"], headerRow.Cells);
+    }
+
     private static void WaitRefreshSync(ImportProfileBuilderViewModel vm)
     {
         vm.Preview.CurrentRefreshTask.GetAwaiter().GetResult();

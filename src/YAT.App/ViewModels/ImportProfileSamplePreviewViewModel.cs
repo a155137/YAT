@@ -621,9 +621,14 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
         foreach (var row in preview.TableRows)
         {
             IReadOnlyList<string> cells = row.Cells;
-            if (compositePlans.Count > 0 && headerRowNum is { } hdr && row.SourceRowNumber >= hdr)
+            if (compositePlans.Count > 0 && headerRowNum is { } hdr)
             {
-                if (DatalogRecordTokenizer.TryExpandCompositeRow(row.Cells.ToArray(), compositePlans, row.SourceRowNumber, out var expanded, out _))
+                if (row.SourceRowNumber == hdr)
+                {
+                    cells = ExpandHeaderRowCells(row.Cells, compositePlans);
+                }
+                else if (row.SourceRowNumber > hdr
+                    && DatalogRecordTokenizer.TryExpandCompositeRow(row.Cells.ToArray(), compositePlans, row.SourceRowNumber, out var expanded, out _))
                 {
                     cells = expanded.Length > DatalogPreviewReader.DefaultMaxColumnsPerRow
                         ? expanded[..DatalogPreviewReader.DefaultMaxColumnsPerRow]
@@ -634,6 +639,29 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
             var (rowRole, rowBadge) = ResolveRowRole(row.SourceRowNumber, structure);
             PreviewTableRows.Add(new PreviewTableRowModel(row.SourceRowNumber, rowRole, rowBadge, cells, row.IsColumnTruncated));
         }
+    }
+
+    private static IReadOnlyList<string> ExpandHeaderRowCells(
+        IReadOnlyList<string> rawCells,
+        IReadOnlyList<ResolvedCompositePlan> plans)
+    {
+        var planByIndex = plans.ToDictionary(p => p.RawColumnIndex);
+        var expanded = new List<string>(rawCells.Count);
+        for (var i = 0; i < rawCells.Count; i++)
+        {
+            if (planByIndex.TryGetValue(i, out var plan))
+            {
+                expanded.AddRange(plan.OutputNames);
+            }
+            else
+            {
+                expanded.Add(rawCells[i]);
+            }
+        }
+
+        return expanded.Count > DatalogPreviewReader.DefaultMaxColumnsPerRow
+            ? expanded.Take(DatalogPreviewReader.DefaultMaxColumnsPerRow).ToArray()
+            : expanded.ToArray();
     }
 
     private static HashSet<int> ComputeCompositeExpandedIndices(DatalogStructureScanResult? structure)
