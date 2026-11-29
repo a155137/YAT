@@ -851,7 +851,8 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         }
         else
         {
-            ValidationSummary = $"Configuration has {errors.Count} validation issue(s): {errors[0].Message}";
+            var primaryError = errors.FirstOrDefault(e => GetStepForError(e) == maxStep) ?? errors[0];
+            ValidationSummary = $"Configuration has {errors.Count} validation issue(s): {FormatUserFriendlyMessage(primaryError.Message)}";
             GeneralErrors = JoinErrors(errors, e => GetStepForError(e) == ProfileBuilderStep.SampleFile);
             FilenameErrors = includeAllSteps || maxStep >= ProfileBuilderStep.FilenameIdentification
                 ? JoinErrors(errors, e => GetStepForError(e) == ProfileBuilderStep.FilenameIdentification)
@@ -940,7 +941,17 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         NotifyWizardNavigationChanged();
     }
 
-    partial void OnCurrentStepChanged(ProfileBuilderStep value) => NotifyWizardNavigationChanged();
+    partial void OnCurrentStepChanged(ProfileBuilderStep value)
+    {
+        NotifyWizardNavigationChanged();
+        if (ValidationErrors.Any(e => GetStepForError(e) > value)
+            || (value < ProfileBuilderStep.BinRulesAndValidation && ValidationErrors.Count > 0))
+        {
+            InvalidateValidationResults();
+        }
+        Preview?.RefreshStepDiagnostics();
+        OnPropertyChanged(nameof(SampleValidationStatusText));
+    }
 
     private void NotifyWizardNavigationChanged()
     {
@@ -1284,8 +1295,38 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         IReadOnlyList<ImportProfileValidationError> errors,
         Func<ImportProfileValidationError, bool> predicate)
     {
-        var matched = errors.Where(predicate).Select(e => e.Message).ToArray();
+        var matched = errors.Where(predicate).Select(e => FormatUserFriendlyMessage(e.Message)).ToArray();
         return matched.Length == 0 ? null : string.Join(Environment.NewLine, matched);
+    }
+
+    internal static string FormatUserFriendlyMessage(string message)
+    {
+        if (string.IsNullOrEmpty(message))
+        {
+            return message;
+        }
+
+        return message
+            .Replace("Retest.RetestRoundField", "Retest Round", StringComparison.Ordinal)
+            .Replace("Retest.RoleField", "Retest Role", StringComparison.Ordinal)
+            .Replace("HeaderRow", "Header Row", StringComparison.Ordinal)
+            .Replace("DataStartRow", "Data Start Row", StringComparison.Ordinal)
+            .Replace("UnitRow", "Unit Row", StringComparison.Ordinal)
+            .Replace("TargetRow", "Target Row", StringComparison.Ordinal)
+            .Replace("LslRow", "LSL Row", StringComparison.Ordinal)
+            .Replace("UslRow", "USL Row", StringComparison.Ordinal)
+            .Replace("BinColumn", "BIN Column", StringComparison.Ordinal)
+            .Replace("SiteColumn", "SITE Column", StringComparison.Ordinal)
+            .Replace("IgnoredColumns", "Ignored Columns", StringComparison.Ordinal)
+            .Replace("CompositeFields", "Composite Split Rules", StringComparison.Ordinal)
+            .Replace("SegmentIndex", "Segment Position", StringComparison.Ordinal)
+            .Replace("StartIndex", "Start Position", StringComparison.Ordinal)
+            .Replace("MarkerOccurrence", "Marker Occurrence", StringComparison.Ordinal)
+            .Replace("LotId", "Lot ID", StringComparison.Ordinal)
+            .Replace("TestStage", "Test Stage", StringComparison.Ordinal)
+            .Replace("FilePart", "File Part", StringComparison.Ordinal)
+            .Replace("AcceptedExtensions", "Accepted Extensions", StringComparison.Ordinal)
+            .Replace("AdvancedRegexPattern", "Advanced Regex Pattern", StringComparison.Ordinal);
     }
 
     private void AddExtension()

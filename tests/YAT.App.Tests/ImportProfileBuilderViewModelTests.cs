@@ -1179,6 +1179,80 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
         Assert.False(editVm.StepSummaries.Single(s => s.Step == ProfileBuilderStep.BinRulesAndValidation).IsValid);
     }
 
+    [Fact]
+    public async Task UX_B01_Steps1To3_DoNotShowDownstreamBinSiteCompositeErrors_AndMessagesAreUserFriendly()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"yat_uxb01_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "LOT001_F1_1.csv");
+            File.WriteAllText(path, "PREAMBLE\nTEST,SOFT_BIN,SITE_NUM,PARM1\nDATA,1,0,1.25\n");
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "UXB01_Profile";
+            vm.SegmentDelimitersText = "_";
+            vm.LotIdField.Kind = FilenameFieldKind.WholeSegment;
+            vm.LotIdField.SegmentPosition = 1;
+            vm.TestStageField.Kind = FilenameFieldKind.WholeSegment;
+            vm.TestStageField.SegmentPosition = 2;
+            vm.RetestRoleField.IsEnabled = true;
+            vm.RetestRoleField.Kind = FilenameFieldKind.WholeSegment;
+            vm.RetestRoleField.SegmentPosition = 2;
+            vm.OriginalToken = "F1";
+            vm.RetestRoundField.IsEnabled = false;
+            vm.FilePartField.IsEnabled = true;
+            vm.FilePartField.SegmentPosition = 3;
+            vm.HeaderRow.Kind = RowMatchKind.FixedRowIndex;
+            vm.HeaderRow.RowNumber = 2;
+            vm.DataStartRow.Kind = RowMatchKind.FixedRowIndex;
+            vm.DataStartRow.RowNumber = 3;
+            vm.BinColumn.Kind = ColumnSelectorKind.HeaderName;
+            vm.BinColumn.HeaderName = "MISSING_BIN_COL";
+
+            vm.SetOriginalSampleFile(path);
+            await vm.Preview.CurrentRefreshTask;
+
+            // Step 1 & Step 2: neutral pending status, no unresolved BIN/SITE/Composite errors
+            Assert.Null(vm.Preview.StructureDiagnosticsText);
+            Assert.Contains("pending", vm.Preview.StructureStatusText, StringComparison.OrdinalIgnoreCase);
+
+            vm.NextCommand.Execute(null);
+            Assert.Equal(ProfileBuilderStep.FilenameIdentification, vm.CurrentStep);
+            Assert.Null(vm.Preview.StructureDiagnosticsText);
+
+            vm.NextCommand.Execute(null);
+            Assert.Equal(ProfileBuilderStep.DataStructure, vm.CurrentStep);
+            Assert.Null(vm.Preview.StructureDiagnosticsText);
+            Assert.Contains("Step 4", vm.Preview.StructureStatusText, StringComparison.OrdinalIgnoreCase);
+            Assert.True(vm.NextCommand.CanExecute(null));
+
+            // Step 3 -> Step 4: now BIN error is shown with user-friendly name
+            vm.NextCommand.Execute(null);
+            Assert.Equal(ProfileBuilderStep.ColumnMapping, vm.CurrentStep);
+            Assert.NotNull(vm.Preview.StructureDiagnosticsText);
+            Assert.Contains("BIN Column", vm.Preview.StructureDiagnosticsText, StringComparison.Ordinal);
+            Assert.DoesNotContain("BinColumn", vm.Preview.StructureDiagnosticsText, StringComparison.Ordinal);
+
+            // Navigating back to Step 3 clears downstream diagnostics again
+            vm.BackCommand.Execute(null);
+            Assert.Equal(ProfileBuilderStep.DataStructure, vm.CurrentStep);
+            Assert.Null(vm.Preview.StructureDiagnosticsText);
+
+            // Friendly names in validator errors
+            vm.DataStartRow.RowNumber = 1;
+            Assert.False(vm.ValidateUpToStep(ProfileBuilderStep.DataStructure).IsValid);
+            Assert.Contains("Data Start Row", vm.ValidationSummary, StringComparison.Ordinal);
+            Assert.DoesNotContain("DataStartRow", vm.ValidationSummary, StringComparison.Ordinal);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
     private sealed class StubClipboard : YAT.app.Clipboard.IClipboardTextReader, YAT.app.Clipboard.IClipboardTextWriter
     {
         public Task<string?> ReadTextAsync(CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);

@@ -589,7 +589,30 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
         }
         TruncationText = truncParts.Count == 0 ? null : "Bounded preview: " + string.Join("; ", truncParts) + ".";
 
-        // Structure status
+        // Structure status & bounded measurement validation status (step-aware)
+        UpdateStepScopedStatus(preview, structure, result.MeasurementValidation);
+
+        // Build Table Columns + Rows
+        BuildTableModels(preview, structure);
+        TableRevision++;
+    }
+
+    public void RefreshStepDiagnostics()
+    {
+        if (LastInspection?.Preview is not { } preview)
+        {
+            return;
+        }
+
+        UpdateStepScopedStatus(preview, preview.Structure, LastInspection.MeasurementValidation);
+    }
+
+    private void UpdateStepScopedStatus(
+        DatalogPreviewResult preview,
+        DatalogStructureScanResult? structure,
+        DatalogSampleMeasurementValidation? measurementValidation)
+    {
+        var step = _builder.CurrentStep;
         if (structure is { IsSuccess: true })
         {
             IsStructureResolved = true;
@@ -597,17 +620,44 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
             var siteText = structure.SiteColumn is { } s ? s.Name : "None";
             StructureStatusText = $"Structure resolved | Bin: {structure.BinColumn!.Name} | Site: {siteText} | Measurements: {structure.AvailableTestHeaders.Count}";
         }
+        else if (step is ProfileBuilderStep.SampleFile or ProfileBuilderStep.FilenameIdentification)
+        {
+            IsStructureResolved = false;
+            StructureStatusText = "Preview loaded (data structure and column mapping pending in Steps 3–4).";
+            StructureDiagnosticsText = null;
+        }
+        else if (step == ProfileBuilderStep.DataStructure)
+        {
+            var step3Diagnostics = preview.Diagnostics
+                .Where(IsStep3StructureDiagnostic)
+                .ToArray();
+
+            IsStructureResolved = false;
+            if (step3Diagnostics.Length == 0)
+            {
+                StructureStatusText = "Data structure ready — assign BIN, SITE, and split columns in Step 4.";
+                StructureDiagnosticsText = null;
+            }
+            else
+            {
+                StructureStatusText = "Data structure needs attention";
+                StructureDiagnosticsText = string.Join(
+                    Environment.NewLine,
+                    step3Diagnostics.Take(3).Select(d => ImportProfileBuilderViewModel.FormatUserFriendlyMessage(d.Message)));
+            }
+        }
         else
         {
             IsStructureResolved = false;
             StructureStatusText = "Structure unresolved (preview still available)";
             StructureDiagnosticsText = preview.Diagnostics.Count > 0
-                ? string.Join(Environment.NewLine, preview.Diagnostics.Take(3).Select(d => d.Message))
-                : "Configure delimiter, Header Row, Data Start Row, and Bin column.";
+                ? string.Join(
+                    Environment.NewLine,
+                    preview.Diagnostics.Take(3).Select(d => ImportProfileBuilderViewModel.FormatUserFriendlyMessage(d.Message)))
+                : "Configure delimiter, Header Row, Data Start Row, and BIN column.";
         }
 
-        // Bounded measurement validation status
-        if (result.MeasurementValidation is { } mv)
+        if (measurementValidation is { } mv && (structure is { IsSuccess: true } || step >= ProfileBuilderStep.ColumnMapping))
         {
             IsMeasurementValidationSuccess = mv.IsSuccess;
             MeasurementValidationText = mv.Summary;
@@ -617,10 +667,50 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
             IsMeasurementValidationSuccess = false;
             MeasurementValidationText = string.Empty;
         }
+    }
 
-        // Build Table Columns + Rows
-        BuildTableModels(preview, structure);
-        TableRevision++;
+    private static bool IsStep3StructureDiagnostic(DatalogDiagnostic diag)
+    {
+        if (diag.Code is DatalogScanErrorCode.MissingRequiredRow
+            or DatalogScanErrorCode.InvalidRowOrdering
+            or DatalogScanErrorCode.AmbiguousRowMatch
+            or DatalogScanErrorCode.DuplicateHeader
+            or DatalogScanErrorCode.InvalidEncoding
+            or DatalogScanErrorCode.RecordTooLarge
+            or DatalogScanErrorCode.ScanLimitExceeded)
+        {
+            return true;
+        }
+
+        if (diag.Code == DatalogScanErrorCode.InvalidProfile)
+        {
+            var msg = diag.Message ?? string.Empty;
+            if (msg.Contains("BinColumn", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("SiteColumn", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("IgnoredColumns", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("CompositeFields", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("GoodBins", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("NonRetestFailBins", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("Filename", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("LotId", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("TestStage", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("Retest", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("AcceptedExtensions", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return msg.Contains("Delimiter", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("HeaderRow", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("DataStartRow", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("UnitRow", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("TargetRow", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("LslRow", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("UslRow", StringComparison.OrdinalIgnoreCase)
+                || msg.Contains("row", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
     }
 
     private void BuildTableModels(DatalogPreviewResult preview, DatalogStructureScanResult? structure)
