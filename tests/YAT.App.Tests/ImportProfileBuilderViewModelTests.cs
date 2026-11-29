@@ -739,4 +739,376 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
         Assert.Equal(FilenameRuleMode.Regex, editVm.SavedProfile!.FilenameRules.Mode);
         Assert.Equal(@"^(?<lot>[A-Z0-9]+)_(?<stage>F\d+)$", editVm.SavedProfile.FilenameRules.AdvancedRegexPattern);
     }
+
+    [Fact]
+    public async Task Step3AndStep4_E320RegTemplate_DataDrivenSplitMultiIgnoreUndoAndPersistedValues()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-ux04-e320-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var regPath = Path.Combine(dir, "553790_AAAA.01-0051_F1_1.Reg");
+            var lines = new List<string>
+            {
+                "========== E320 Register Log File ==========",
+                "Time: 00:00:00",
+                "Date: 2000/01/01",
+                "PC Name: XXXXX",
+                "IP Address: 0.0.0.0",
+                "Project Path: XXXXX",
+                "Project Name: XXXXX",
+                "Kyec Lot ID: XXXXX",
+                "Customer Lot ID: XXXXX",
+                "Target        ,",
+                "Unit          ,",
+                "Upper Limit   ,",
+                "Lower Limit   ,",
+                "NO.    BIN SITE ,PARM000,PARM001",
+                "1 1 0 1 ,1.25,2.5",
+                "2 1 1 1 ,3.75,4.0"
+            };
+            File.WriteAllLines(regPath, lines);
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "UX04_E320";
+            vm.SegmentDelimitersText = "_";
+            vm.LotIdField.SegmentPosition = 2;
+            vm.TestStageField.SegmentPosition = 3;
+            vm.RetestRoleField.IsEnabled = true;
+            vm.RetestRoleField.SegmentPosition = 3;
+            vm.RetestMarker = "R";
+            vm.SetOriginalSampleFile(regPath);
+            await vm.Preview.CurrentRefreshTask;
+
+            // Unconfigured BIN on Step 4 must NOT block Step 3 Next
+            vm.BinColumn.HeaderName = string.Empty;
+            vm.NextCommand.Execute(null); // Step 1 -> 2
+            vm.NextCommand.Execute(null); // Step 2 -> 3
+            Assert.Equal(ProfileBuilderStep.DataStructure, vm.CurrentStep);
+
+            // Assign Header=14, DataStart=15, Target=10, Unit=11, Usl=12, Lsl=13 via Preview
+            vm.Preview.AssignRowRole(14, PreviewRowRole.Header);
+            vm.Preview.AssignRowRole(15, PreviewRowRole.DataStart);
+            vm.Preview.AssignRowRole(10, PreviewRowRole.Target);
+            vm.Preview.AssignRowRole(11, PreviewRowRole.Unit);
+            vm.Preview.AssignRowRole(12, PreviewRowRole.Usl);
+            vm.Preview.AssignRowRole(13, PreviewRowRole.Lsl);
+            await vm.Preview.CurrentRefreshTask;
+
+            Assert.Contains("Header: Row 14", vm.RowRoleSummaryText);
+            Assert.Contains("Data Start: Row 15", vm.RowRoleSummaryText);
+            Assert.Contains("Target: Row 10", vm.RowRoleSummaryText);
+
+            // Clear optional metadata rows (in E320 REG rows 10-13 precede HeaderRow 14)
+            vm.ClearOptionalRowRoleCommand.Execute(PreviewRowRole.Target);
+            vm.ClearOptionalRowRoleCommand.Execute(PreviewRowRole.Unit);
+            vm.ClearOptionalRowRoleCommand.Execute(PreviewRowRole.Usl);
+            vm.ClearOptionalRowRoleCommand.Execute(PreviewRowRole.Lsl);
+            Assert.False(vm.TargetRow.IsEnabled);
+            Assert.False(vm.UnitRow.IsEnabled);
+            Assert.False(vm.UslRow.IsEnabled);
+            Assert.False(vm.LslRow.IsEnabled);
+            await vm.Preview.CurrentRefreshTask;
+
+            // Advance Step 3 -> Step 4 despite empty BinColumn
+            vm.NextCommand.Execute(null);
+            Assert.Equal(ProfileBuilderStep.ColumnMapping, vm.CurrentStep);
+
+            // Physical column 0 has header "NO.    BIN SITE " (3 tokens) and data "1 1 0 1 " (4 tokens!)
+            Assert.NotEmpty(vm.Preview.PhysicalColumns);
+            vm.SelectedPhysicalColumn = vm.Preview.PhysicalColumns[0];
+            vm.QuickSplitMode = CompositeSplitMode.Whitespace;
+            vm.SplitSelectedPhysicalColumnCommand.Execute(null);
+            await vm.Preview.CurrentRefreshTask;
+
+            // Suggested output count is 4 from actual sample data (not 3 from header!)
+            Assert.Single(vm.CompositeFields);
+            Assert.Equal(["NO.", "BIN", "SITE", "UNUSED"], vm.CompositeFields[0].OutputNames.Select(o => o.Name).ToArray());
+            Assert.True(vm.CanUndoSplit);
+
+            // Splitting same physical column again does NOT silently overwrite
+            vm.SplitSelectedPhysicalColumnCommand.Execute(null);
+            Assert.Single(vm.CompositeFields);
+            Assert.Contains("already has a composite rule", vm.QuickSplitStatusText, StringComparison.OrdinalIgnoreCase);
+
+            // Test Undo Split and re-split
+            vm.UndoLastSplitCommand.Execute(null);
+            await vm.Preview.CurrentRefreshTask;
+            Assert.Empty(vm.CompositeFields);
+            vm.SelectedPhysicalColumn = vm.Preview.PhysicalColumns[0];
+            vm.SplitSelectedPhysicalColumnCommand.Execute(null);
+            await vm.Preview.CurrentRefreshTask;
+
+            // Direct BIN, SITE, and multi-column Ignore assignment
+            vm.BinColumn.HeaderName = "BIN";
+            await vm.Preview.CurrentRefreshTask;
+            Assert.True(vm.Preview.IsStructureResolved);
+
+            var noCol = vm.Preview.PreviewColumns.Single(c => c.ResolvedHeaderName == "NO.");
+            var binCol = vm.Preview.PreviewColumns.Single(c => c.ResolvedHeaderName == "BIN");
+            var siteCol = vm.Preview.PreviewColumns.Single(c => c.ResolvedHeaderName == "SITE");
+            var unusedCol = vm.Preview.PreviewColumns.Single(c => c.ResolvedHeaderName == "UNUSED");
+            var parm0Col = vm.Preview.PreviewColumns.Single(c => c.ResolvedHeaderName == "PARM000");
+
+            Assert.Equal(0, binCol.PhysicalColumnIndex);
+            Assert.Equal(1, parm0Col.PhysicalColumnIndex);
+            Assert.Equal(PreviewColumnRole.None, parm0Col.AssignedRole); // Measurement by default
+
+            vm.AssignBinPreviewColumnCommand.Execute(binCol);
+            await vm.Preview.CurrentRefreshTask;
+            vm.AssignSitePreviewColumnCommand.Execute(siteCol);
+            await vm.Preview.CurrentRefreshTask;
+            vm.ToggleIgnorePreviewColumnCommand.Execute(noCol);
+            await vm.Preview.CurrentRefreshTask;
+            vm.ToggleIgnorePreviewColumnCommand.Execute(unusedCol);
+            await vm.Preview.CurrentRefreshTask;
+
+            Assert.True(vm.Preview.IsMeasurementValidationSuccess);
+            Assert.Equal(2, vm.IgnoredColumns.Count);
+            Assert.Equal(["NO.", "BIN", "SITE", "UNUSED", "PARM000", "PARM001"],
+                vm.Preview.PreviewTableRows.Single(r => r.SourceRowNumber == 14).Cells);
+            Assert.Equal(["1", "1", "0", "1", "1.25", "2.5"],
+                vm.Preview.PreviewTableRows.Single(r => r.SourceRowNumber == 15).Cells);
+
+            // Incorrect output count (remove UNUSED -> 3 outputs vs 4 data parts) fails sample measurement validation cleanly
+            vm.CompositeFields[0].RemoveOutputNameCommand.Execute(vm.CompositeFields[0].OutputNames[3]);
+            await vm.Preview.CurrentRefreshTask;
+            Assert.False(vm.Preview.IsMeasurementValidationSuccess);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void Step4_MultipleCompositesAndLiteralSeparator_SuggestsExactPartsWithoutDiscardingEmpty()
+    {
+        var lit = ImportProfileBuilderViewModel.SuggestSplitOutputNames("A/B/C", "1//3", CompositeSplitMode.Literal, "/");
+        Assert.Equal(3, lit.Count);
+        Assert.Equal(["A", "B", "C"], lit);
+
+        var ws = ImportProfileBuilderViewModel.SuggestSplitOutputNames("NO.   BIN SITE", "  1  1\t0  1  ", CompositeSplitMode.Whitespace, null);
+        Assert.Equal(4, ws.Count);
+        Assert.Equal(["NO.", "BIN", "SITE", "UNUSED"], ws);
+    }
+
+    [Fact]
+    public async Task Step4_StalePreviewCannotBeUsedForSplitOrAssignment_AndUndoDoesNotRedirectBinSite()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-ux04-stale-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "LOT1_F1_1.Reg");
+            File.WriteAllLines(path, [
+                "NO.    BIN SITE ,PARM000",
+                "1 1 0 1 ,1.5",
+                "2 1 1 1 ,2.5"
+            ]);
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(150));
+            vm.ProfileName = "UX04_StaleGuard";
+            vm.SetOriginalSampleFile(path);
+            await vm.Preview.CurrentRefreshTask;
+
+            var staleCol = vm.Preview.PreviewColumns[1];
+            // Trigger upstream change -> Preview becomes loading/stale
+            vm.HeaderRow.RowNumber = 2;
+            Assert.True(vm.Preview.IsLoading);
+
+            // Stale split & assignment must be rejected
+            vm.SelectedPhysicalColumn = vm.Preview.PhysicalColumns[0];
+            vm.SplitSelectedPhysicalColumnCommand.Execute(null);
+            Assert.Empty(vm.CompositeFields);
+            Assert.Contains("Preview is updating", vm.QuickSplitStatusText, StringComparison.OrdinalIgnoreCase);
+
+            vm.AssignBinPreviewColumnCommand.Execute(staleCol);
+            Assert.Equal("BIN", vm.BinColumn.HeaderName); // untouched
+
+            // Restore HeaderRow=1, DataStart=2, wait for fresh preview, split & assign BIN/SITE
+            vm.HeaderRow.RowNumber = 1;
+            vm.DataStartRow.RowNumber = 2;
+            await vm.Preview.CurrentRefreshTask;
+            vm.SelectedPhysicalColumn = vm.Preview.PhysicalColumns[0];
+            vm.SplitSelectedPhysicalColumnCommand.Execute(null);
+            await vm.Preview.CurrentRefreshTask;
+
+            var siteCol = vm.Preview.PreviewColumns.Single(c => c.ResolvedHeaderName == "SITE");
+            vm.AssignSitePreviewColumnCommand.Execute(siteCol);
+            await vm.Preview.CurrentRefreshTask;
+            Assert.Equal("SITE", vm.SiteColumn.HeaderName);
+
+            // Undo Split must NOT redirect BIN/SITE to another column
+            vm.UndoLastSplitCommand.Execute(null);
+            await vm.Preview.CurrentRefreshTask;
+            Assert.Equal("BIN", vm.BinColumn.HeaderName);
+            Assert.Equal("SITE", vm.SiteColumn.HeaderName);
+            Assert.False(vm.Preview.IsStructureResolved);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task Step4_MultipleCompositeRules_PreservePhysicalAndExpandedColumnIdentities()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-ux04-multi-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "LOT1_F1_1.csv");
+            File.WriteAllLines(path, [
+                "BIN_SITE,PARM000,TAG_REV",
+                "1/0,10.5,A;2",
+                "1/1,20.5,B;3"
+            ]);
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "UX04_MultiComp";
+            vm.SetOriginalSampleFile(path);
+            await vm.Preview.CurrentRefreshTask;
+
+            Assert.Equal(3, vm.Preview.PhysicalColumns.Count);
+
+            // Composite 1: physical col 0 ("1/0") with '/'
+            vm.SelectedPhysicalColumn = vm.Preview.PhysicalColumns[0];
+            vm.QuickSplitMode = CompositeSplitMode.Literal;
+            vm.QuickSplitLiteralSeparator = "/";
+            vm.SplitSelectedPhysicalColumnCommand.Execute(null);
+            await vm.Preview.CurrentRefreshTask;
+
+            // Composite 2: physical col 2 ("A;2") with ';'
+            vm.SelectedPhysicalColumn = vm.Preview.PhysicalColumns[2];
+            vm.QuickSplitLiteralSeparator = ";";
+            vm.SplitSelectedPhysicalColumnCommand.Execute(null);
+            await vm.Preview.CurrentRefreshTask;
+
+            vm.CompositeFields[0].OutputNames[0].Name = "BIN";
+            vm.CompositeFields[0].OutputNames[1].Name = "SITE";
+            vm.CompositeFields[1].OutputNames[0].Name = "TAG";
+            vm.CompositeFields[1].OutputNames[1].Name = "REV";
+
+            await vm.Preview.CurrentRefreshTask;
+            Assert.True(vm.Preview.IsStructureResolved);
+            Assert.Equal(5, vm.Preview.PreviewColumns.Count);
+            Assert.Equal([0, 0, 1, 2, 2], vm.Preview.PreviewColumns.Select(c => c.PhysicalColumnIndex).ToArray());
+            Assert.Equal(["BIN", "SITE", "PARM000", "TAG", "REV"], vm.Preview.PreviewColumns.Select(c => c.ResolvedHeaderName).ToArray());
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task E320RegProfile_ConfiguredThroughUx04Wizard_PersistsExactValuesInDuckDb()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-ux04-e2e-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var regPath = Path.Combine(dir, "553790_AAAA.01-0051_F1_1.Reg");
+            File.WriteAllLines(regPath, [
+                "========== E320 Register Log File ==========",
+                "Time: 00:00:00", "Date: 2000/01/01", "PC Name: XXXXX", "IP Address: 0.0.0.0",
+                "Project Path: XXXXX", "Project Name: XXXXX", "Kyec Lot ID: XXXXX", "Customer Lot ID: XXXXX",
+                "Target        ,", "Unit          ,", "Upper Limit   ,", "Lower Limit   ,",
+                "NO.    BIN SITE ,PARM000,PARM001",
+                "1 1 0 1 ,1.25,2.50",
+                "2 1 1 1 ,3.75,4.00"
+            ]);
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "E320_UX04_E2E";
+            vm.SegmentDelimitersText = "_";
+            vm.LotIdField.SegmentPosition = 2;
+            vm.TestStageField.SegmentPosition = 3;
+            vm.RetestRoleField.IsEnabled = true;
+            vm.RetestRoleField.SegmentPosition = 3;
+            vm.RetestMarker = "R";
+            vm.SetOriginalSampleFile(regPath);
+            await vm.Preview.CurrentRefreshTask;
+
+            vm.NextCommand.Execute(null); // Step 2
+            vm.NextCommand.Execute(null); // Step 3
+            vm.Preview.AssignRowRole(14, PreviewRowRole.Header);
+            vm.Preview.AssignRowRole(15, PreviewRowRole.DataStart);
+            await vm.Preview.CurrentRefreshTask;
+
+            vm.NextCommand.Execute(null); // Step 4
+            vm.SelectedPhysicalColumn = vm.Preview.PhysicalColumns[0];
+            vm.QuickSplitMode = CompositeSplitMode.Whitespace;
+            vm.SplitSelectedPhysicalColumnCommand.Execute(null);
+            await vm.Preview.CurrentRefreshTask;
+
+            vm.AssignBinPreviewColumnCommand.Execute(vm.Preview.PreviewColumns.Single(c => c.ResolvedHeaderName == "BIN"));
+            await vm.Preview.CurrentRefreshTask;
+            vm.AssignSitePreviewColumnCommand.Execute(vm.Preview.PreviewColumns.Single(c => c.ResolvedHeaderName == "SITE"));
+            await vm.Preview.CurrentRefreshTask;
+            vm.ToggleIgnorePreviewColumnCommand.Execute(vm.Preview.PreviewColumns.Single(c => c.ResolvedHeaderName == "NO."));
+            await vm.Preview.CurrentRefreshTask;
+            vm.ToggleIgnorePreviewColumnCommand.Execute(vm.Preview.PreviewColumns.Single(c => c.ResolvedHeaderName == "UNUSED"));
+            await vm.Preview.CurrentRefreshTask;
+
+            vm.NextCommand.Execute(null); // Step 5
+            Assert.True(vm.TrySave());
+            var profile = vm.SavedProfile!;
+
+            var ct = TestContext.Current.CancellationToken;
+            var discovery = new FtFileDiscoveryService().Discover(profile, [regPath], null, ct);
+            Assert.True(discovery.Files[0].IsIdentified, string.Join(" | ", discovery.Diagnostics.Select(d => d.Message)));
+            var selModel = new FtImportSelectionModel(discovery);
+            selModel.SetFileSelected(discovery.Files[0].Id, true);
+            var planRes = selModel.BuildImportPlan();
+            Assert.True(planRes.IsValid, string.Join(" | ", planRes.Errors.Select(e => e.Message)));
+            var plan = planRes.Plan!;
+            var schemaSvc = new FtSchemaPreparationService();
+            var union = schemaSvc.ScanUnionSchema(plan, ct).UnionSchema!;
+            var prepared = schemaSvc.PrepareImportPlan(union, ["PARM000", "PARM001"], ct).Plan!;
+
+            var comp = new YAT.app.Composition.CompositionRoot(TimeProvider.System, Path.Combine(dir, "projects"));
+            using var ws = comp.CreateProjectWorkspace();
+            var clip = new StubClipboard();
+            var lifecycle = comp.CreateProjectLifecycle(ws, clip, clip, new StubLifecycleDialogs());
+            await lifecycle.StartAsync();
+
+            var importRes = await lifecycle.CurrentSession!.ImportFtDatalogAsync("E320_UX04", prepared, null, ct);
+            Assert.True(importRes.IsSuccess);
+            var page = await lifecycle.CurrentSession.LoadWorksheetPageAsync(importRes.Worksheet!.Id, 0, ct);
+            Assert.Equal(2, page.TotalRowCount);
+            Assert.Equal(["Lot_ID", "Bin", "Site", "Test_Role", "PARM000", "PARM001"], page.Columns.Select(c => c.Name).ToArray());
+            Assert.Equal(["AAAA.01-0051", "1", "0", "Original", "1.25", "2.5"], page.Rows[0].Cells);
+            Assert.Equal(["AAAA.01-0051", "1", "1", "Original", "3.75", "4"], page.Rows[1].Cells);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class StubClipboard : YAT.app.Clipboard.IClipboardTextReader, YAT.app.Clipboard.IClipboardTextWriter
+    {
+        public Task<string?> ReadTextAsync(CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
+        public Task WriteTextAsync(string text, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    }
+
+    private sealed class StubLifecycleDialogs : YAT.app.Lifecycle.IProjectLifecycleDialogs
+    {
+        public Task<YAT.app.Lifecycle.SaveChangesChoice> AskSaveChangesAsync(string name, bool closing) => Task.FromResult(YAT.app.Lifecycle.SaveChangesChoice.Discard);
+        public Task<string?> PickProjectToOpenAsync() => Task.FromResult<string?>(null);
+        public Task<string?> PickSaveLocationAsync(string suggested) => Task.FromResult<string?>(null);
+        public Task<bool> ConfirmOverwriteAsync(string dest) => Task.FromResult(true);
+        public Task ShowErrorAsync(string msg) => Task.CompletedTask;
+    }
 }

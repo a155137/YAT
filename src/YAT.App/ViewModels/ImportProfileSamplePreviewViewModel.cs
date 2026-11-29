@@ -48,7 +48,20 @@ public sealed record PreviewColumnHeaderModel(
     string? ResolvedHeaderName,
     bool IsCompositeExpanded,
     PreviewColumnRole AssignedRole,
-    string RoleBadgeText);
+    string RoleBadgeText,
+    int PhysicalColumnIndex = -1);
+
+public sealed record PhysicalPreviewColumn(
+    int PhysicalIndex,
+    int Position,
+    string RawHeader,
+    string? SampleDataCell,
+    bool HasCompositeRule)
+{
+    public string DisplayLabel =>
+        $"Col {Position}: {(string.IsNullOrWhiteSpace(RawHeader) ? $"C{Position}" : RawHeader.Trim())}"
+        + (HasCompositeRule ? " [Split]" : string.Empty);
+}
 
 public sealed record PreviewTableRowModel(
     int SourceRowNumber,
@@ -112,6 +125,8 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
     public partial string? SampleFilePath { get; private set; }
 
     public bool HasSampleFile => !string.IsNullOrEmpty(SampleFilePath);
+
+    internal bool HasCurrentInspection => !IsLoading && _appliedInspectionVersion == GetCurrentVersion();
 
     public string SampleFileName => string.IsNullOrEmpty(SampleFilePath) ? "No sample selected" : Path.GetFileName(SampleFilePath);
 
@@ -177,6 +192,8 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
 
     public ObservableCollection<PreviewColumnHeaderModel> PreviewColumns { get; } = [];
 
+    public ObservableCollection<PhysicalPreviewColumn> PhysicalColumns { get; } = [];
+
     public ObservableCollection<PreviewTableRowModel> PreviewTableRows { get; } = [];
 
     [ObservableProperty]
@@ -212,6 +229,7 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
         MeasurementValidationText = string.Empty;
         TruncationText = null;
         PreviewColumns.Clear();
+        PhysicalColumns.Clear();
         PreviewTableRows.Clear();
         RawPreviewText = string.Empty;
         TableRevision++;
@@ -297,7 +315,7 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
             draft.RowNumber = sourceRowNumber;
         });
 
-        _builder.Validate();
+        _builder.ValidateUpToStep((ProfileBuilderStep)Math.Max((int)_builder.CurrentStep, (int)ProfileBuilderStep.DataStructure));
         RequestRefresh(immediate: true);
     }
 
@@ -335,7 +353,7 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
 
         if (changed)
         {
-            _builder.Validate();
+            _builder.ValidateUpToStep((ProfileBuilderStep)Math.Max((int)_builder.CurrentStep, (int)ProfileBuilderStep.DataStructure));
             RequestRefresh(immediate: true);
         }
     }
@@ -387,7 +405,7 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
             }
         });
 
-        _builder.Validate();
+        _builder.ValidateUpToStep((ProfileBuilderStep)Math.Max((int)_builder.CurrentStep, (int)ProfileBuilderStep.ColumnMapping));
         RequestRefresh(immediate: true);
     }
 
@@ -509,6 +527,7 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
 
         // 2. Preview Data (Table + Raw)
         PreviewColumns.Clear();
+        PhysicalColumns.Clear();
         PreviewTableRows.Clear();
 
         if (result.Preview is null)
@@ -595,7 +614,9 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
     private void BuildTableModels(DatalogPreviewResult preview, DatalogStructureScanResult? structure)
     {
         var hasResolvedHeader = structure is { IsSuccess: true } && structure.AllHeaders.Count > 0;
+        var compositePlans = structure is { IsSuccess: true } ? structure.CompositePlans : [];
         var expandedIndices = ComputeCompositeExpandedIndices(structure);
+        var physicalIndexMap = ComputePhysicalColumnIndexMap(structure);
 
         var colCount = hasResolvedHeader
             ? Math.Min(structure!.AllHeaders.Count, DatalogPreviewReader.DefaultMaxColumnsPerRow)
@@ -612,11 +633,16 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
                 badge = string.IsNullOrEmpty(badge) ? "[EXP]" : $"{badge} [EXP]";
             }
 
-            PreviewColumns.Add(new PreviewColumnHeaderModel(i, i + 1, display, resolvedName, isExpanded, role, badge));
+            var physIdx = physicalIndexMap.TryGetValue(i, out var mappedPhys) ? mappedPhys : i;
+            PreviewColumns.Add(new PreviewColumnHeaderModel(i, i + 1, display, resolvedName, isExpanded, role, badge, physIdx));
         }
 
-        var compositePlans = structure is { IsSuccess: true } ? structure.CompositePlans : [];
-        var headerRowNum = structure?.RowPositions?.HeaderRowNumber;
+        var headerRowNum = structure?.RowPositions?.HeaderRowNumber
+            ?? (_builder.HeaderRow.Kind == RowMatchKind.FixedRowIndex ? _builder.HeaderRow.RowNumber : (int?)null);
+        var dataStartRowNum = structure?.RowPositions?.DataStartRowNumber
+            ?? (_builder.DataStartRow.Kind == RowMatchKind.FixedRowIndex ? _builder.DataStartRow.RowNumber : (int?)null);
+
+        PopulatePhysicalColumns(preview, headerRowNum, dataStartRowNum);
 
         foreach (var row in preview.TableRows)
         {
@@ -662,6 +688,63 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
         return expanded.Count > DatalogPreviewReader.DefaultMaxColumnsPerRow
             ? expanded.Take(DatalogPreviewReader.DefaultMaxColumnsPerRow).ToArray()
             : expanded.ToArray();
+    }
+
+    private static Dictionary<int, int> ComputePhysicalColumnIndexMap(DatalogStructureScanResult? structure)
+    {
+        var map = new Dictionary<int, int>();
+        if (structure is not { IsSuccess: true } || structure.AllHeaders.Count == 0)
+        {
+            return map;
+        }
+
+        var planByRaw = structure.CompositePlans.ToDictionary(p => p.RawColumnIndex);
+        var expIdx = 0;
+        var rawIdx = 0;
+        while (expIdx < structure.AllHeaders.Count)
+        {
+            if (planByRaw.TryGetValue(rawIdx, out var plan))
+            {
+                for (var k = 0; k < plan.OutputNames.Count && expIdx < structure.AllHeaders.Count; k++)
+                {
+                    map[expIdx++] = rawIdx;
+                }
+            }
+            else
+            {
+                map[expIdx++] = rawIdx;
+            }
+
+            rawIdx++;
+        }
+
+        return map;
+    }
+
+    private void PopulatePhysicalColumns(DatalogPreviewResult preview, int? headerRowNum, int? dataStartRowNum)
+    {
+        var hdrRow = headerRowNum is { } h
+            ? preview.TableRows.FirstOrDefault(r => r.SourceRowNumber == h)
+            : preview.TableRows.FirstOrDefault();
+        var dataRow = dataStartRowNum is { } d
+            ? preview.TableRows.FirstOrDefault(r => r.SourceRowNumber == d)
+            : null;
+
+        var rawColCount = Math.Max(hdrRow?.Cells.Count ?? 0, dataRow?.Cells.Count ?? 0);
+        rawColCount = Math.Min(rawColCount, DatalogPreviewReader.DefaultMaxColumnsPerRow);
+
+        for (var i = 0; i < rawColCount; i++)
+        {
+            var rawHeader = hdrRow is not null && i < hdrRow.Cells.Count ? hdrRow.Cells[i] : string.Empty;
+            var sampleData = dataRow is not null && i < dataRow.Cells.Count ? dataRow.Cells[i] : null;
+            var hasComposite = _builder.CompositeFields.Any(c =>
+                (c.SourceColumn.Kind == ColumnSelectorKind.Index && c.SourceColumn.ColumnPosition == i + 1)
+                || (c.SourceColumn.Kind == ColumnSelectorKind.HeaderName
+                    && !string.IsNullOrWhiteSpace(rawHeader)
+                    && string.Equals(c.SourceColumn.HeaderName.Trim(), rawHeader.Trim(), StringComparison.Ordinal)));
+
+            PhysicalColumns.Add(new PhysicalPreviewColumn(i, i + 1, rawHeader, sampleData, hasComposite));
+        }
     }
 
     private static HashSet<int> ComputeCompositeExpandedIndices(DatalogStructureScanResult? structure)

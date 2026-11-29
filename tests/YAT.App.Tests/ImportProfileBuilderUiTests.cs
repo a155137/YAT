@@ -151,12 +151,72 @@ public sealed class ImportProfileBuilderUiTests
                         builderVm.FilenameMode = FilenameRuleMode.Structured;
                         PumpDispatcher();
 
-                        // Step 3: Datalog Structure
+                        // Step 3: Datalog Structure (+ UX-04 Light/Dark screenshots)
                         builderVm.GoToStepCommand.Execute(ProfileBuilderStep.DataStructure);
                         PumpDispatcher();
                         CaptureWindow(win, Path.Combine(screenshotDir, "ft02_2_builder_3_structure.png"));
+                        CaptureWindow(win, Path.Combine(screenshotDir, "ux04_step3_structure_light.png"));
+                        app.RequestedThemeVariant = ThemeVariant.Dark;
+                        PumpDispatcher();
+                        CaptureWindow(win, Path.Combine(screenshotDir, "ux04_step3_structure_dark.png"));
+                        app.RequestedThemeVariant = ThemeVariant.Light;
+                        PumpDispatcher();
 
-                        // Step 4: Column & Composite Rules
+                        // Step 4: Column & Composite Rules (+ UX-04 before/after split screenshots with E320 REG sample)
+                        var ux04Dir = Path.Combine(Path.GetTempPath(), "yat-ux04-ui-" + Guid.NewGuid().ToString("N"));
+                        Directory.CreateDirectory(ux04Dir);
+                        try
+                        {
+                            var regFile = Path.Combine(ux04Dir, "553790_AAAA.01-0051_F1_1.Reg");
+                            File.WriteAllLines(regFile, [
+                                "========== E320 Register Log File ==========",
+                                "Time: 00:00:00", "Date: 2000/01/01", "PC Name: XXXXX", "IP Address: 0.0.0.0",
+                                "Project Path: XXXXX", "Project Name: XXXXX", "Kyec Lot ID: XXXXX", "Customer Lot ID: XXXXX",
+                                "Target        ,", "Unit          ,", "Upper Limit   ,", "Lower Limit   ,",
+                                "NO.    BIN SITE ,PARM000,PARM001,PARM002",
+                                "1 1 0 1 ,1.25,2.50,3.75",
+                                "2 1 1 1 ,1.50,2.75,4.00"
+                            ]);
+
+                            var e320Vm = new ImportProfileBuilderViewModel(
+                                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                                previewDebounce: TimeSpan.FromMilliseconds(5));
+                            e320Vm.ProfileName = "E320_UX04";
+                            e320Vm.SetOriginalSampleFile(regFile);
+                            e320Vm.HeaderRow.RowNumber = 14;
+                            e320Vm.DataStartRow.RowNumber = 15;
+                            e320Vm.Preview.CurrentRefreshTask.GetAwaiter().GetResult();
+                            e320Vm.CurrentStep = ProfileBuilderStep.ColumnMapping;
+                            var e320Win = CreateOffscreenWindow(e320Vm);
+                            try
+                            {
+                                e320Win.Show();
+                                PumpDispatcher();
+                                CaptureWindow(e320Win, Path.Combine(screenshotDir, "ux04_step4_before_split_light.png"));
+
+                                e320Vm.SelectedPhysicalColumn = e320Vm.Preview.PhysicalColumns[0];
+                                e320Vm.QuickSplitMode = CompositeSplitMode.Whitespace;
+                                e320Vm.SplitSelectedPhysicalColumnCommand.Execute(null);
+                                e320Vm.Preview.CurrentRefreshTask.GetAwaiter().GetResult();
+                                PumpDispatcher();
+                                CaptureWindow(e320Win, Path.Combine(screenshotDir, "ux04_step4_after_split_light.png"));
+
+                                app.RequestedThemeVariant = ThemeVariant.Dark;
+                                PumpDispatcher();
+                                CaptureWindow(e320Win, Path.Combine(screenshotDir, "ux04_step4_after_split_dark.png"));
+                                app.RequestedThemeVariant = ThemeVariant.Light;
+                            }
+                            finally
+                            {
+                                e320Win.Close();
+                                PumpDispatcher();
+                            }
+                        }
+                        finally
+                        {
+                            try { Directory.Delete(ux04Dir, recursive: true); } catch { }
+                        }
+
                         builderVm.GoToStepCommand.Execute(ProfileBuilderStep.ColumnMapping);
                         PumpDispatcher();
                         CaptureWindow(win, Path.Combine(screenshotDir, "ft02_2_builder_4_columns_composite.png"));
@@ -302,6 +362,8 @@ public sealed class ImportProfileBuilderUiTests
             vm.NextCommand.Execute(null);
             PumpDispatcher();
             Assert.Equal(ProfileBuilderStep.DataStructure, vm.CurrentStep);
+            FindNamed<Expander>(win, "StructureAdvancedExpander").IsExpanded = true;
+            PumpDispatcher();
             FindNamed<CheckBox>(win, "UnitRowEnableCheck").IsChecked = true;
             PumpDispatcher();
             Assert.True(vm.UnitRow.IsEnabled);

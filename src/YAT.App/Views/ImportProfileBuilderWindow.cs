@@ -810,16 +810,61 @@ internal sealed class ImportProfileBuilderWindow : Window
         customDelimBox.Bind(TextBox.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.CustomDelimiter)) { Source = vm, Mode = BindingMode.TwoWay });
         customDelimBox.Bind(IsVisibleProperty, new Binding(nameof(ImportProfileBuilderViewModel.ShowCustomDelimiter)) { Source = vm });
 
+        var rowSummaryText = new TextBlock
+        {
+            Name = "RowRoleSummaryText",
+            FontSize = 12,
+            FontWeight = FontWeight.Medium,
+            TextWrapping = TextWrapping.Wrap
+        };
+        rowSummaryText.Bind(TextBlock.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.RowRoleSummaryText)) { Source = vm });
+
+        var clearOptionalRowPanel = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            ItemSpacing = 6,
+            LineSpacing = 4,
+            Children =
+            {
+                new Button { Content = "Clear Target", Command = vm.ClearOptionalRowRoleCommand, CommandParameter = PreviewRowRole.Target, Padding = new Thickness(8, 3), FontSize = 11.5 },
+                new Button { Content = "Clear Unit", Command = vm.ClearOptionalRowRoleCommand, CommandParameter = PreviewRowRole.Unit, Padding = new Thickness(8, 3), FontSize = 11.5 },
+                new Button { Content = "Clear LSL", Command = vm.ClearOptionalRowRoleCommand, CommandParameter = PreviewRowRole.Lsl, Padding = new Thickness(8, 3), FontSize = 11.5 },
+                new Button { Content = "Clear USL", Command = vm.ClearOptionalRowRoleCommand, CommandParameter = PreviewRowRole.Usl, Padding = new Thickness(8, 3), FontSize = 11.5 }
+            }
+        };
+
+        var advancedStructureExpander = new Expander
+        {
+            Name = "StructureAdvancedExpander",
+            Header = "Advanced Settings (Manual Fixed Row & Keyword Matching)",
+            IsExpanded = !vm.HasOriginalSampleFile,
+            Content = new StackPanel
+            {
+                Spacing = 10,
+                Margin = new Thickness(0, 6, 0, 0),
+                Children =
+                {
+                    CreateRowIdentifierCard("HeaderRow", vm.HeaderRow),
+                    CreateRowIdentifierCard("DataStartRow", vm.DataStartRow),
+                    CreateRowIdentifierCard("UnitRow", vm.UnitRow),
+                    CreateRowIdentifierCard("TargetRow", vm.TargetRow),
+                    CreateRowIdentifierCard("LslRow", vm.LslRow),
+                    CreateRowIdentifierCard("UslRow", vm.UslRow)
+                }
+            }
+        };
+
         return new StackPanel
         {
             Spacing = 10,
             Children =
             {
                 CreateErrorBanner("StructureErrorsBanner", "StructureErrorsText", nameof(ImportProfileBuilderViewModel.StructureErrors), vm),
-                CreateCard("Field Delimiter", new StackPanel
+                CreateCard("Field Delimiter", new WrapPanel
                 {
                     Orientation = Orientation.Horizontal,
-                    Spacing = 10,
+                    ItemSpacing = 10,
+                    LineSpacing = 6,
                     Children =
                     {
                         new TextBlock { Text = "Delimiter:", VerticalAlignment = VerticalAlignment.Center },
@@ -827,18 +872,127 @@ internal sealed class ImportProfileBuilderWindow : Window
                         customDelimBox
                     }
                 }),
-                CreateRowIdentifierCard("HeaderRow", vm.HeaderRow),
-                CreateRowIdentifierCard("DataStartRow", vm.DataStartRow),
-                CreateRowIdentifierCard("UnitRow", vm.UnitRow),
-                CreateRowIdentifierCard("TargetRow", vm.TargetRow),
-                CreateRowIdentifierCard("LslRow", vm.LslRow),
-                CreateRowIdentifierCard("UslRow", vm.UslRow)
+                CreateCard("Row Role Mapping (Primary: Right-Click Rows in Sample Preview)", new StackPanel
+                {
+                    Spacing = 8,
+                    Children =
+                    {
+                        new TextBlock
+                        {
+                            Text = "Right-click any row in Sample Preview to assign Header (required), Data Start (required), Target, Unit, LSL, or USL.",
+                            Opacity = 0.72,
+                            FontSize = 11.5,
+                            TextWrapping = TextWrapping.Wrap
+                        },
+                        rowSummaryText,
+                        clearOptionalRowPanel
+                    }
+                }),
+                advancedStructureExpander
             }
         };
     }
 
     private Control BuildColumnsTab(ImportProfileBuilderViewModel vm)
     {
+        var colSummaryText = new TextBlock
+        {
+            Name = "ColumnMappingSummaryText",
+            FontSize = 12,
+            FontWeight = FontWeight.Medium,
+            TextWrapping = TextWrapping.Wrap
+        };
+        colSummaryText.Bind(TextBlock.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.ColumnMappingSummaryText)) { Source = vm });
+
+        var physColCombo = new ComboBox
+        {
+            Name = "PhysicalColumnComboBox",
+            ItemsSource = vm.Preview.PhysicalColumns,
+            MinWidth = 200,
+            MaxWidth = 300,
+            ItemTemplate = new FuncDataTemplate<PhysicalPreviewColumn>((c, _) => new TextBlock
+            {
+                Text = c?.DisplayLabel ?? string.Empty,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            })
+        };
+        physColCombo.Bind(ComboBox.SelectedItemProperty, new Binding(nameof(ImportProfileBuilderViewModel.SelectedPhysicalColumn)) { Source = vm, Mode = BindingMode.TwoWay });
+
+        var quickModeCombo = new ComboBox
+        {
+            Name = "QuickSplitModeComboBox",
+            ItemsSource = CompositeSplitModes,
+            Width = 125
+        };
+        quickModeCombo.Bind(ComboBox.SelectedItemProperty, new Binding(nameof(ImportProfileBuilderViewModel.QuickSplitMode)) { Source = vm, Mode = BindingMode.TwoWay });
+
+        var quickSepBox = new TextBox
+        {
+            Name = "QuickSplitSeparatorTextBox",
+            Width = 70,
+            PlaceholderText = "/"
+        };
+        quickSepBox.Bind(TextBox.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.QuickSplitLiteralSeparator)) { Source = vm, Mode = BindingMode.TwoWay });
+        quickSepBox.Bind(IsVisibleProperty, new Binding(nameof(ImportProfileBuilderViewModel.ShowQuickSplitLiteralSeparator)) { Source = vm });
+
+        var splitBtn = new Button
+        {
+            Name = "SplitColumnButton",
+            Content = "Split Column",
+            Command = vm.SplitSelectedPhysicalColumnCommand
+        };
+        var undoSplitBtn = new Button
+        {
+            Name = "UndoSplitButton",
+            Content = "Undo Split",
+            Command = vm.UndoLastSplitCommand
+        };
+
+        var quickSplitStatus = new TextBlock
+        {
+            Name = "QuickSplitStatusText",
+            FontSize = 11.5,
+            Opacity = 0.8,
+            TextWrapping = TextWrapping.Wrap
+        };
+        quickSplitStatus.Bind(TextBlock.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.QuickSplitStatusText)) { Source = vm });
+        quickSplitStatus.Bind(IsVisibleProperty, new Binding(nameof(ImportProfileBuilderViewModel.HasQuickSplitStatus)) { Source = vm });
+
+        var previewColumnsRoleList = new ItemsControl
+        {
+            Name = "PreviewColumnsRoleList",
+            ItemsSource = vm.Preview.PreviewColumns,
+            ItemTemplate = new FuncDataTemplate<PreviewColumnHeaderModel>((col, _) =>
+            {
+                var roleLabel = col.AssignedRole == PreviewColumnRole.None ? "Measurement" : col.RoleBadgeText;
+                var row = new WrapPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    ItemSpacing = 6,
+                    LineSpacing = 4,
+                    Margin = new Thickness(0, 2)
+                };
+                row.Children.Add(new TextBlock
+                {
+                    Text = $"{col.DisplayHeader} ({roleLabel})",
+                    VerticalAlignment = VerticalAlignment.Center,
+                    MinWidth = 160,
+                    FontSize = 12
+                });
+                row.Children.Add(new Button { Content = "BIN", Command = vm.AssignBinPreviewColumnCommand, CommandParameter = col, Padding = new Thickness(6, 2), FontSize = 11 });
+                row.Children.Add(new Button { Content = "SITE", Command = vm.AssignSitePreviewColumnCommand, CommandParameter = col, Padding = new Thickness(6, 2), FontSize = 11 });
+                row.Children.Add(new Button
+                {
+                    Content = col.AssignedRole == PreviewColumnRole.Ignored ? "Unignore" : "Ignore",
+                    Command = vm.ToggleIgnorePreviewColumnCommand,
+                    CommandParameter = col,
+                    Padding = new Thickness(6, 2),
+                    FontSize = 11
+                });
+                return row;
+            })
+        };
+
         var ignoredItems = new ItemsControl
         {
             Name = "IgnoredColumnsList",
@@ -946,33 +1100,71 @@ internal sealed class ImportProfileBuilderWindow : Window
             })
         };
 
+        var advancedColumnsExpander = new Expander
+        {
+            Name = "ColumnsAdvancedExpander",
+            Header = "Advanced Settings (Manual HeaderName / Index Selectors)",
+            IsExpanded = !vm.HasOriginalSampleFile,
+            Content = new StackPanel
+            {
+                Spacing = 10,
+                Margin = new Thickness(0, 6, 0, 0),
+                Children =
+                {
+                    CreateCard("Bin Column (Required)", CreateColumnSelectorInline(vm.BinColumn)),
+                    CreateCard("Site Column (Optional)", CreateOptionalColumnSelector(vm.SiteColumn)),
+                    CreateCard("Ignored Columns", new StackPanel
+                    {
+                        Spacing = 8,
+                        Children =
+                        {
+                            new Button { Name = "AddIgnoredColumnButton", Content = "Add Ignored Column", Command = vm.AddIgnoredColumnCommand, HorizontalAlignment = HorizontalAlignment.Left },
+                            ignoredItems
+                        }
+                    })
+                }
+            }
+        };
+
         return new StackPanel
         {
             Spacing = 12,
             Children =
             {
                 CreateErrorBanner("ColumnsErrorsBanner", "ColumnsErrorsText", nameof(ImportProfileBuilderViewModel.ColumnsErrors), vm),
-                CreateCard("Bin Column (Required)", CreateColumnSelectorInline(vm.BinColumn)),
-                CreateCard("Site Column (Optional)", CreateOptionalColumnSelector(vm.SiteColumn)),
-                CreateCard("Ignored Columns", new StackPanel
+                CreateCard("Column Mapping Summary", new StackPanel
                 {
-                    Spacing = 8,
+                    Spacing = 6,
                     Children =
                     {
-                        new Button { Name = "AddIgnoredColumnButton", Content = "Add Ignored Column", Command = vm.AddIgnoredColumnCommand, HorizontalAlignment = HorizontalAlignment.Left },
-                        ignoredItems
+                        colSummaryText,
+                        new Button { Content = "Clear SITE", Command = vm.ClearSiteColumnCommand, HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(8, 3), FontSize = 11.5 }
                     }
                 }),
-                CreateCard("Composite Field Rules", new StackPanel
+                CreateCard("Split Physical Column (Composite Field Rules)", new StackPanel
                 {
                     Spacing = 8,
                     Children =
                     {
-                        new TextBlock { Text = "Splits a single source column into ordered named output columns (non-recursive).", Opacity = 0.72, FontSize = 12 },
+                        new TextBlock { Text = "Select a physical column and click Split Column. Output count is suggested from actual sample data.", Opacity = 0.72, FontSize = 11.5, TextWrapping = TextWrapping.Wrap },
+                        new WrapPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            ItemSpacing = 8,
+                            LineSpacing = 6,
+                            Children = { physColCombo, quickModeCombo, quickSepBox, splitBtn, undoSplitBtn }
+                        },
+                        quickSplitStatus,
                         new Button { Name = "AddCompositeFieldButton", Content = "Add Composite Rule", Command = vm.AddCompositeFieldCommand, HorizontalAlignment = HorizontalAlignment.Left },
                         compositeItems
                     }
-                })
+                }),
+                CreateCard("Direct Column Roles (Unassigned = Measurement)", new ScrollViewer
+                {
+                    MaxHeight = 200,
+                    Content = previewColumnsRoleList
+                }),
+                advancedColumnsExpander
             }
         };
     }

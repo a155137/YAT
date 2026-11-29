@@ -67,6 +67,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
 
     private readonly ImportProfileValidator _validator = new();
     private readonly FilenameRuleMatcher _filenameMatcher = new();
+    private readonly Stack<CompositeFieldDraft> _splitUndoStack = new();
     private ProfileBuilderStep _maxReachedStep;
     private bool _suppressAutoRefresh;
 
@@ -110,6 +111,25 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         ClearRetestSampleCommand = new RelayCommand(ClearRetestSampleFile);
         AssignSegmentToSelectedRoleCommand = new RelayCommand<FilenameSegmentChip>(AssignSegmentToSelectedRole);
         ApplySuggestedFilenameRulesCommand = new RelayCommand(ApplySuggestedFilenameRules, () => HasSuggestedFilenameRules);
+        ClearOptionalRowRoleCommand = new RelayCommand<PreviewRowRole>(ClearOptionalRowRole);
+        SplitSelectedPhysicalColumnCommand = new RelayCommand(SplitSelectedPhysicalColumn);
+        UndoLastSplitCommand = new RelayCommand(UndoLastSplit, () => CanUndoSplit);
+        AssignBinPreviewColumnCommand = new RelayCommand<PreviewColumnHeaderModel>(col =>
+        {
+            if (col is not null) Preview!.AssignColumnRole(col, PreviewColumnAction.SetAsBin);
+        });
+        AssignSitePreviewColumnCommand = new RelayCommand<PreviewColumnHeaderModel>(col =>
+        {
+            if (col is not null) Preview!.AssignColumnRole(col, PreviewColumnAction.SetAsSite);
+        });
+        ToggleIgnorePreviewColumnCommand = new RelayCommand<PreviewColumnHeaderModel>(col =>
+        {
+            if (col is null) return;
+            Preview!.AssignColumnRole(col, col.AssignedRole == PreviewColumnRole.Ignored
+                ? PreviewColumnAction.RemoveFromIgnored
+                : PreviewColumnAction.AddToIgnored);
+        });
+        ClearSiteColumnCommand = new RelayCommand(() => SiteColumn.IsEnabled = false);
 
         _maxReachedStep = Mode == ImportProfileEditorMode.Edit
             ? ProfileBuilderStep.BinRulesAndValidation
@@ -356,6 +376,43 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
     public IRelayCommand ClearRetestSampleCommand { get; }
     public IRelayCommand<FilenameSegmentChip> AssignSegmentToSelectedRoleCommand { get; }
     public IRelayCommand ApplySuggestedFilenameRulesCommand { get; }
+    public IRelayCommand<PreviewRowRole> ClearOptionalRowRoleCommand { get; }
+    public IRelayCommand SplitSelectedPhysicalColumnCommand { get; }
+    public IRelayCommand UndoLastSplitCommand { get; }
+    public IRelayCommand<PreviewColumnHeaderModel> AssignBinPreviewColumnCommand { get; }
+    public IRelayCommand<PreviewColumnHeaderModel> AssignSitePreviewColumnCommand { get; }
+    public IRelayCommand<PreviewColumnHeaderModel> ToggleIgnorePreviewColumnCommand { get; }
+    public IRelayCommand ClearSiteColumnCommand { get; }
+
+    [ObservableProperty]
+    public partial PhysicalPreviewColumn? SelectedPhysicalColumn { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowQuickSplitLiteralSeparator))]
+    public partial CompositeSplitMode QuickSplitMode { get; set; } = CompositeSplitMode.Whitespace;
+
+    public bool ShowQuickSplitLiteralSeparator => QuickSplitMode == CompositeSplitMode.Literal;
+
+    [ObservableProperty]
+    public partial string QuickSplitLiteralSeparator { get; set; } = "/";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasQuickSplitStatus))]
+    public partial string? QuickSplitStatusText { get; private set; }
+
+    public bool HasQuickSplitStatus => !string.IsNullOrWhiteSpace(QuickSplitStatusText);
+
+    public bool CanUndoSplit => _splitUndoStack.Count > 0;
+
+    public string RowRoleSummaryText =>
+        $"Header: {FormatRowRole(HeaderRow)} | Data Start: {FormatRowRole(DataStartRow)}"
+        + (TargetRow.IsEnabled ? $" | Target: {FormatRowRole(TargetRow)}" : string.Empty)
+        + (UnitRow.IsEnabled ? $" | Unit: {FormatRowRole(UnitRow)}" : string.Empty)
+        + (LslRow.IsEnabled ? $" | LSL: {FormatRowRole(LslRow)}" : string.Empty)
+        + (UslRow.IsEnabled ? $" | USL: {FormatRowRole(UslRow)}" : string.Empty);
+
+    public string ColumnMappingSummaryText =>
+        $"BIN: {FormatColumnSelector(BinColumn)} | SITE: {(SiteColumn.IsEnabled ? FormatColumnSelector(SiteColumn) : "None")} | Ignored: {IgnoredColumns.Count} | Composite Rules: {CompositeFields.Count}";
 
     public ObservableCollection<FilenameSegmentChip> VisualSegments { get; } = [];
 
@@ -848,7 +905,34 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
     {
         comp.PropertyChanged += OnDraftPropertyChanged;
         comp.SourceColumn.PropertyChanged += OnDraftPropertyChanged;
-        comp.OutputNames.CollectionChanged += OnDraftCollectionChanged;
+        comp.OutputNames.CollectionChanged += OnCompositeOutputNamesChanged;
+        foreach (var item in comp.OutputNames)
+        {
+            item.PropertyChanged += OnDraftPropertyChanged;
+        }
+    }
+
+    private void OnCompositeOutputNamesChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (e.NewItems is not null)
+        {
+            foreach (CompositeOutputNameItem item in e.NewItems)
+            {
+                item.PropertyChanged += OnDraftPropertyChanged;
+            }
+        }
+
+        if (e.OldItems is not null)
+        {
+            foreach (CompositeOutputNameItem item in e.OldItems)
+            {
+                item.PropertyChanged -= OnDraftPropertyChanged;
+            }
+        }
+
+        InvalidateValidationResults();
+        OnPropertyChanged(nameof(ColumnMappingSummaryText));
+        TriggerPreviewRefresh();
     }
 
     private void OnIgnoredColumnsChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -900,6 +984,9 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
             or nameof(ExtensionInputError) or nameof(HasExtensionInputError)
             or nameof(SelectedAssignmentRole) or nameof(OriginalIdentification) or nameof(RetestIdentification)
             or nameof(SuggestedFilenameSummary) or nameof(HasSuggestedFilenameRules)
+            or nameof(SelectedPhysicalColumn) or nameof(QuickSplitMode) or nameof(ShowQuickSplitLiteralSeparator)
+            or nameof(QuickSplitLiteralSeparator) or nameof(QuickSplitStatusText) or nameof(HasQuickSplitStatus)
+            or nameof(CanUndoSplit) or nameof(RowRoleSummaryText) or nameof(ColumnMappingSummaryText)
             or nameof(NewExtensionText) or nameof(NewGoodBinText) or nameof(NewNonRetestFailBinText)
             or nameof(NewMissingMarkerText) or nameof(CompositeFieldDraft.NewOutputName))
         {
@@ -907,6 +994,8 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         }
 
         InvalidateValidationResults();
+        OnPropertyChanged(nameof(RowRoleSummaryText));
+        OnPropertyChanged(nameof(ColumnMappingSummaryText));
         RefreshFilenameIdentificationPreview();
         TriggerPreviewRefresh();
     }
@@ -914,6 +1003,8 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
     private void OnDraftCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
         InvalidateValidationResults();
+        OnPropertyChanged(nameof(RowRoleSummaryText));
+        OnPropertyChanged(nameof(ColumnMappingSummaryText));
         RefreshFilenameIdentificationPreview();
         TriggerPreviewRefresh();
     }
@@ -1448,6 +1539,171 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         }
 
         ApplySuggestedFilenameRulesCommand.NotifyCanExecuteChanged();
+    }
+
+    private void ClearOptionalRowRole(PreviewRowRole role)
+    {
+        var draft = role switch
+        {
+            PreviewRowRole.Target => TargetRow,
+            PreviewRowRole.Unit => UnitRow,
+            PreviewRowRole.Lsl => LslRow,
+            PreviewRowRole.Usl => UslRow,
+            _ => null
+        };
+        if (draft is not null && draft.IsEnabled)
+        {
+            draft.IsEnabled = false;
+            OnPropertyChanged(nameof(RowRoleSummaryText));
+        }
+    }
+
+    public static IReadOnlyList<string> SuggestSplitOutputNames(
+        string? rawHeader,
+        string? sampleDataCell,
+        CompositeSplitMode splitMode,
+        string? literalSeparator)
+    {
+        string[] dataParts = [];
+        if (!string.IsNullOrEmpty(sampleDataCell))
+        {
+            dataParts = splitMode == CompositeSplitMode.Whitespace
+                ? sampleDataCell.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                : (!string.IsNullOrEmpty(literalSeparator)
+                    ? sampleDataCell.Split(literalSeparator, StringSplitOptions.None)
+                    : [sampleDataCell]);
+        }
+
+        var targetCount = Math.Max(2, dataParts.Length);
+        var headerTokens = string.IsNullOrWhiteSpace(rawHeader)
+            ? []
+            : (splitMode == CompositeSplitMode.Whitespace
+                ? rawHeader.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                : (!string.IsNullOrEmpty(literalSeparator)
+                    ? rawHeader.Split(literalSeparator, StringSplitOptions.RemoveEmptyEntries).Select(t => t.Trim()).ToArray()
+                    : [rawHeader.Trim()]));
+
+        var outputs = new List<string>(targetCount);
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < targetCount; i++)
+        {
+            string candidate;
+            if (i < headerTokens.Length && !string.IsNullOrWhiteSpace(headerTokens[i]))
+            {
+                candidate = headerTokens[i];
+            }
+            else if (i == targetCount - 1 && headerTokens.Length == targetCount - 1)
+            {
+                candidate = "UNUSED";
+            }
+            else
+            {
+                candidate = $"COL_{i + 1}";
+            }
+
+            if (!used.Add(candidate))
+            {
+                candidate = $"{candidate}_{i + 1}";
+                used.Add(candidate);
+            }
+
+            outputs.Add(candidate);
+        }
+
+        return outputs;
+    }
+
+    private void SplitSelectedPhysicalColumn()
+    {
+        if (!Preview.HasCurrentInspection)
+        {
+            QuickSplitStatusText = "Preview is updating. Wait for preview refresh before splitting.";
+            return;
+        }
+
+        var target = SelectedPhysicalColumn ?? Preview.PhysicalColumns.FirstOrDefault();
+        if (target is null)
+        {
+            QuickSplitStatusText = "Load a sample file to select a physical column, or use Add Composite Rule below.";
+            return;
+        }
+
+        if (QuickSplitMode == CompositeSplitMode.Literal && string.IsNullOrEmpty(QuickSplitLiteralSeparator))
+        {
+            QuickSplitStatusText = "Enter a literal separator before splitting.";
+            return;
+        }
+
+        // Never silently overwrite an existing composite rule for the same physical column.
+        var alreadySplit = CompositeFields.Any(c =>
+            (c.SourceColumn.Kind == ColumnSelectorKind.Index && c.SourceColumn.ColumnPosition == target.Position)
+            || (c.SourceColumn.Kind == ColumnSelectorKind.HeaderName
+                && !string.IsNullOrWhiteSpace(target.RawHeader)
+                && string.Equals(c.SourceColumn.HeaderName.Trim(), target.RawHeader.Trim(), StringComparison.Ordinal)));
+
+        if (alreadySplit)
+        {
+            QuickSplitStatusText = $"Physical column {target.Position} already has a composite rule. Edit or remove it below.";
+            return;
+        }
+
+        var suggestedNames = SuggestSplitOutputNames(
+            target.RawHeader,
+            target.SampleDataCell,
+            QuickSplitMode,
+            QuickSplitLiteralSeparator);
+
+        var draft = new CompositeFieldDraft();
+        draft.SourceColumn.Kind = ColumnSelectorKind.Index;
+        draft.SourceColumn.ColumnPosition = target.Position;
+        draft.SplitMode = QuickSplitMode;
+        draft.Separator = QuickSplitMode == CompositeSplitMode.Literal ? QuickSplitLiteralSeparator : string.Empty;
+        foreach (var name in suggestedNames)
+        {
+            draft.OutputNames.Add(new CompositeOutputNameItem(name));
+        }
+
+        CompositeFields.Add(draft);
+        _splitUndoStack.Push(draft);
+        OnPropertyChanged(nameof(CanUndoSplit));
+        UndoLastSplitCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(ColumnMappingSummaryText));
+        QuickSplitStatusText = $"Split physical column {target.Position} into {suggestedNames.Count} outputs ({string.Join(", ", suggestedNames)}).";
+        Preview.RequestRefresh(immediate: true);
+    }
+
+    private void UndoLastSplit()
+    {
+        while (_splitUndoStack.Count > 0)
+        {
+            var last = _splitUndoStack.Pop();
+            if (CompositeFields.Remove(last))
+            {
+                QuickSplitStatusText = $"Undid split on physical column {last.SourceColumn.ColumnPosition}.";
+                break;
+            }
+        }
+
+        OnPropertyChanged(nameof(CanUndoSplit));
+        UndoLastSplitCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(ColumnMappingSummaryText));
+        Preview.RequestRefresh(immediate: true);
+    }
+
+    private static string FormatRowRole(RowIdentifierDraft draft)
+    {
+        if (!draft.IsEnabled) return "Not set";
+        return draft.Kind == RowMatchKind.FixedRowIndex
+            ? $"Row {draft.RowNumber}"
+            : $"Keyword '{draft.Keyword}'";
+    }
+
+    private static string FormatColumnSelector(ColumnSelectorDraft draft)
+    {
+        if (!draft.IsEnabled) return "None";
+        return draft.Kind == ColumnSelectorKind.HeaderName
+            ? (string.IsNullOrWhiteSpace(draft.HeaderName) ? "<unset>" : draft.HeaderName)
+            : $"Col {draft.ColumnPosition}";
     }
 
     private void RemoveMissingMarker(string? marker)
