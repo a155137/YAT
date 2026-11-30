@@ -2,24 +2,50 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using YAT.Application.Graphs;
+using YAT.app.Graphs.Export;
 
 namespace YAT.app.ViewModels;
 
-// One open graph window in the Graphs list (Task #061): its title, as its window shows it now, and whether it is the
-// graph window last activated. What bringing it back takes - restoring, moving into view, activating - belongs to the
-// window, which supplies it; nothing here knows about windows.
+// One open graph window in the Graphs list (Task #061 / GM-02): its session identity, title, graph type, source
+// worksheet snapshot, and whether it is the graph window last activated. Window operations and snapshot capture are
+// supplied by the presenter; nothing here holds or knows about Avalonia windows directly.
 public sealed partial class OpenGraphItem : ObservableObject
 {
-    private readonly Action _bringToFront;
-    private readonly Action? _close;
+    private Action? _bringToFront;
+    private Action? _close;
+    private Action<string>? _applyTitle;
+    private Func<GraphExportSnapshot>? _captureSnapshot;
 
-    internal OpenGraphItem(string title, Action bringToFront, Action? close = null)
+    internal OpenGraphItem(
+        string title,
+        Action bringToFront,
+        Action? close = null,
+        Action<string>? applyTitle = null,
+        Func<GraphExportSnapshot>? captureSnapshot = null,
+        GraphType? graphType = null,
+        Guid? sourceWorksheetId = null,
+        string? sourceWorksheetName = null)
     {
         ArgumentNullException.ThrowIfNull(bringToFront);
+        Id = Guid.NewGuid();
         Title = title;
+        GraphType = graphType;
+        SourceWorksheetId = sourceWorksheetId;
+        SourceWorksheetName = sourceWorksheetName ?? string.Empty;
         _bringToFront = bringToFront;
         _close = close;
+        _applyTitle = applyTitle;
+        _captureSnapshot = captureSnapshot;
     }
+
+    public Guid Id { get; }
+
+    public GraphType? GraphType { get; }
+
+    public Guid? SourceWorksheetId { get; }
+
+    public string SourceWorksheetName { get; }
 
     [ObservableProperty]
     public partial string Title { get; internal set; }
@@ -27,14 +53,26 @@ public sealed partial class OpenGraphItem : ObservableObject
     [ObservableProperty]
     public partial bool IsActive { get; internal set; }
 
-    internal void BringToFront() => _bringToFront();
+    // Captures an immutable export snapshot on the UI thread from the associated graph window, or null if unavailable.
+    public GraphExportSnapshot? CaptureSnapshot() => _captureSnapshot?.Invoke();
+
+    internal void BringToFront() => _bringToFront?.Invoke();
 
     internal void Close() => _close?.Invoke();
+
+    internal void ApplyTitle(string title) => _applyTitle?.Invoke(title);
+
+    internal void Release()
+    {
+        _bringToFront = null;
+        _close = null;
+        _applyTitle = null;
+        _captureSnapshot = null;
+    }
 }
 
-// The graph windows open now (Task #061), in the order they were opened: a navigator, not a store. A window is listed
-// when it is shown, follows its title, is marked while it is the graph last activated, and leaves the list when it
-// closes. Nothing is kept once YAT closes; the windows themselves are the graphs.
+// The graph windows open now (Task #061 / GM-02), appended in creation order and reorderable per session: a navigator
+// and session registry, not a store. Nothing is kept once YAT closes; the windows themselves own their graphs.
 public sealed partial class OpenGraphsViewModel : ObservableObject
 {
     public OpenGraphsViewModel()
@@ -64,22 +102,78 @@ public sealed partial class OpenGraphsViewModel : ObservableObject
     [ObservableProperty]
     public partial bool IsPanelVisible { get; set; } = true;
 
-    // Lists a window that was just shown, under its title; bringToFront is what choosing it does, close closes it.
-    public OpenGraphItem Add(string title, Action bringToFront, Action? close = null)
+    // Appends a newly shown graph window to the end of the session list.
+    public OpenGraphItem Add(
+        string title,
+        Action bringToFront,
+        Action? close = null,
+        Action<string>? applyTitle = null,
+        Func<GraphExportSnapshot>? captureSnapshot = null,
+        GraphType? graphType = null,
+        Guid? sourceWorksheetId = null,
+        string? sourceWorksheetName = null)
     {
-        var item = new OpenGraphItem(title, bringToFront, close);
+        var item = new OpenGraphItem(
+            title,
+            bringToFront,
+            close,
+            applyTitle,
+            captureSnapshot,
+            graphType,
+            sourceWorksheetId,
+            sourceWorksheetName);
         Items.Add(item);
         return item;
     }
 
-    // The window's title changed (a label edit).
+    // Bidirectional title synchronization: updates the list item and, when an applyTitle callback is registered, syncs
+    // the host window title without touching the graph's internal plot title. Preserves list order.
     public void Rename(OpenGraphItem item, string title)
     {
         ArgumentNullException.ThrowIfNull(item);
+        ArgumentNullException.ThrowIfNull(title);
+        if (string.Equals(item.Title, title, StringComparison.Ordinal))
+        {
+            return;
+        }
+
         item.Title = title;
+        item.ApplyTitle(title);
     }
 
-    // The window was activated: it alone is marked.
+    // Validates and applies a manager-initiated rename (rejecting empty/whitespace titles) without altering plot titles.
+    public bool TryRename(OpenGraphItem item, string? newTitle)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        if (string.IsNullOrWhiteSpace(newTitle) || !Items.Contains(item))
+        {
+            return false;
+        }
+
+        Rename(item, newTitle.Trim());
+        return true;
+    }
+
+    // Reorders an item in the session list, preserving activation state and identity.
+    public bool Move(int oldIndex, int newIndex)
+    {
+        if (oldIndex < 0 || oldIndex >= Items.Count || newIndex < 0 || newIndex >= Items.Count || oldIndex == newIndex)
+        {
+            return false;
+        }
+
+        Items.Move(oldIndex, newIndex);
+        return true;
+    }
+
+    public bool Move(OpenGraphItem item, int newIndex)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        var oldIndex = Items.IndexOf(item);
+        return oldIndex >= 0 && Move(oldIndex, newIndex);
+    }
+
+    // The window was activated: it alone is marked. List order is preserved.
     public void MarkActive(OpenGraphItem item)
     {
         ArgumentNullException.ThrowIfNull(item);
@@ -91,15 +185,18 @@ public sealed partial class OpenGraphsViewModel : ObservableObject
         ActiveItem = item;
     }
 
-    // The window closed.
+    // The window closed: removes the entry and releases all window delegate references.
     public void Remove(OpenGraphItem item)
     {
         ArgumentNullException.ThrowIfNull(item);
         Items.Remove(item);
+        item.IsActive = false;
         if (ReferenceEquals(ActiveItem, item))
         {
             ActiveItem = null;
         }
+
+        item.Release();
     }
 
     // Brings the chosen graph's window back: restored, in view and active.

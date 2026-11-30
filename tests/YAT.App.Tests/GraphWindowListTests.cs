@@ -1,4 +1,7 @@
 using Avalonia;
+using YAT.Application.Graphs;
+using YAT.app.Graphs.Export;
+using YAT.app.Graphs.Rendering;
 using YAT.app.ViewModels;
 using YAT.app.Views;
 
@@ -182,5 +185,98 @@ public class GraphWindowListTests
     {
         Assert.Equal(new PixelPoint(0, 0), GraphWindowPlacement.IntoView(new PixelRect(300, 300, 2000, 1200), Screen));
         Assert.Equal(new PixelPoint(1920, 0), GraphWindowPlacement.IntoView(new PixelRect(1700, -30, 1000, 1200), new PixelRect(1920, 0, 1280, 1000)));
+    }
+
+    // ---- GM-02: Session Registry Identity, Rename, Move, Snapshot & Cleanup ----
+
+    [Fact]
+    public void AddAssignsUniqueSessionIdsAndWorksheetMetadataSnapshot()
+    {
+        var graphs = new OpenGraphsViewModel();
+        var ws1 = Guid.NewGuid();
+        var ws2 = Guid.NewGuid();
+
+        var first = graphs.Add("Hist 1", () => { }, graphType: GraphType.Histogram, sourceWorksheetId: ws1, sourceWorksheetName: "Lot_A");
+        var second = graphs.Add("Hist 1", () => { }, graphType: GraphType.ScatterPlot, sourceWorksheetId: ws2, sourceWorksheetName: "Lot_B");
+
+        Assert.NotEqual(Guid.Empty, first.Id);
+        Assert.NotEqual(Guid.Empty, second.Id);
+        Assert.NotEqual(first.Id, second.Id);
+        Assert.Equal(GraphType.Histogram, first.GraphType);
+        Assert.Equal(ws1, first.SourceWorksheetId);
+        Assert.Equal("Lot_A", first.SourceWorksheetName);
+        Assert.Equal(GraphType.ScatterPlot, second.GraphType);
+        Assert.Equal(ws2, second.SourceWorksheetId);
+        Assert.Equal("Lot_B", second.SourceWorksheetName);
+    }
+
+    [Fact]
+    public void TryRenameSyncsWindowTitleRejectsBlankAndPreservesOrderDuringActivation()
+    {
+        var graphs = new OpenGraphsViewModel();
+        var appliedTitles = new List<string>();
+        var a = graphs.Add("A", () => { }, applyTitle: t => appliedTitles.Add($"A:{t}"));
+        var b = graphs.Add("B", () => { }, applyTitle: t => appliedTitles.Add($"B:{t}"));
+        var c = graphs.Add("C", () => { }, applyTitle: t => appliedTitles.Add($"C:{t}"));
+
+        Assert.False(graphs.TryRename(b, "   "));
+        Assert.Equal("B", b.Title);
+        Assert.Empty(appliedTitles);
+
+        Assert.True(graphs.Move(2, 0)); // C, A, B
+        Assert.Equal([c, a, b], graphs.Items);
+
+        graphs.MarkActive(b);
+        Assert.True(graphs.TryRename(b, "  B Custom  "));
+        Assert.Equal("B Custom", b.Title);
+        Assert.Equal(["B:B Custom"], appliedTitles);
+        Assert.Equal([c, a, b], graphs.Items);
+        Assert.Same(b, graphs.ActiveItem);
+
+        // Newly created graphs append to the end without disturbing existing order.
+        var d = graphs.Add("D", () => { });
+        Assert.Equal([c, a, b, d], graphs.Items);
+
+        // Out-of-range or no-op moves return false.
+        Assert.False(graphs.Move(-1, 0));
+        Assert.False(graphs.Move(0, 99));
+        Assert.False(graphs.Move(1, 1));
+    }
+
+    [Fact]
+    public void RemoveReleasesWindowCallbacksAndSnapshotCapture()
+    {
+        var graphs = new OpenGraphsViewModel();
+        var model = new GraphRenderModel(
+            "Plot Title",
+            new GraphAxisModel(new GraphAxisRange(0, 1), [], "X"),
+            new GraphAxisModel(new GraphAxisRange(0, 1), [], "Y"));
+        var snapshot = new GraphExportSnapshot(model, null, GraphThemes.Light);
+
+        WeakReference CreateAndRemove()
+        {
+            var payload = new byte[1024 * 256];
+            var holder = new object();
+            var item = graphs.Add(
+                "Plot Title",
+                () => { _ = payload.Length; },
+                () => { _ = holder; },
+                title => { _ = title; _ = payload.Length; },
+                () => snapshot);
+            Assert.Same(snapshot, item.CaptureSnapshot());
+
+            var weak = new WeakReference(payload);
+            graphs.Remove(item);
+            Assert.Empty(graphs.Items);
+            Assert.False(item.IsActive);
+            Assert.Null(item.CaptureSnapshot());
+            return weak;
+        }
+
+        var weakRef = CreateAndRemove();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.False(weakRef.IsAlive);
     }
 }

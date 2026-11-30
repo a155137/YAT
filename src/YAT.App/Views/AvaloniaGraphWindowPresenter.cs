@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using YAT.Application.Graphs;
 using YAT.app.Graphs;
 using YAT.app.Graphs.Rendering;
 using YAT.app.ViewModels;
@@ -43,7 +44,12 @@ public sealed class AvaloniaGraphWindowPresenter : IGraphWindowPresenter
     // How far each further window of a request opens from the one before it, in layout units.
     internal const int CascadeStep = 24;
 
-    public void ShowGraph(GraphPresentationState graph, IGraphPlotRenderer? plot, int cascade = 0, IReadOnlyList<GraphPanel>? panels = null)
+    public void ShowGraph(
+        GraphPresentationState graph,
+        IGraphPlotRenderer? plot,
+        int cascade = 0,
+        IReadOnlyList<GraphPanel>? panels = null,
+        GraphWindowSource? source = null)
     {
         ArgumentNullException.ThrowIfNull(graph);
         ArgumentOutOfRangeException.ThrowIfNegative(cascade);
@@ -61,25 +67,53 @@ public sealed class AvaloniaGraphWindowPresenter : IGraphWindowPresenter
 
         if (_openGraphs is { } openGraphs)
         {
-            List(openGraphs, window);
+            List(openGraphs, window, graph.Definition.GraphType, source);
         }
 
         window.Show(_owner);
     }
 
     // Listed from now until it closes, under its title as it changes and marked whenever it is activated.
-    private static void List(OpenGraphsViewModel openGraphs, Window window)
+    // All window event subscriptions are explicitly detached when the window closes.
+    private static void List(
+        OpenGraphsViewModel openGraphs,
+        GraphWindow window,
+        GraphType graphType,
+        GraphWindowSource? source)
     {
-        var item = openGraphs.Add(Title(window), () => BringToFront(window), window.Close);
-        window.PropertyChanged += (_, e) =>
+        var item = openGraphs.Add(
+            Title(window),
+            () => BringToFront(window),
+            window.Close,
+            title => window.Title = title,
+            window.CaptureExportSnapshot,
+            graphType,
+            source?.WorksheetId,
+            source?.WorksheetName);
+
+        EventHandler<AvaloniaPropertyChangedEventArgs>? onPropertyChanged = null;
+        EventHandler? onActivated = null;
+        EventHandler? onClosed = null;
+
+        onPropertyChanged = (_, e) =>
         {
             if (e.Property == Window.TitleProperty)
             {
                 openGraphs.Rename(item, Title(window));
             }
         };
-        window.Activated += (_, _) => openGraphs.MarkActive(item);
-        window.Closed += (_, _) => openGraphs.Remove(item);
+        onActivated = (_, _) => openGraphs.MarkActive(item);
+        onClosed = (_, _) =>
+        {
+            window.PropertyChanged -= onPropertyChanged;
+            window.Activated -= onActivated;
+            window.Closed -= onClosed;
+            openGraphs.Remove(item);
+        };
+
+        window.PropertyChanged += onPropertyChanged;
+        window.Activated += onActivated;
+        window.Closed += onClosed;
     }
 
     private static string Title(Window window) => window.Title ?? string.Empty;

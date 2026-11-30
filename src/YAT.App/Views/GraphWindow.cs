@@ -442,5 +442,7 @@ internal sealed class GraphWindow : Window
     // What an export draws, fixed here on the UI thread: the graph as it is shown now - under the labels and over the
     // axis ranges last confirmed - and the theme it is being shown in. The export work that follows never looks at this
     // window again.
+    internal GraphExportSnapshot CaptureExportSnapshot() => Snapshot();
+
     private GraphExportSnapshot Snapshot() => new(_labels.Graph.Frame, _plot, _canvas.CurrentTheme) { Panels = _panels };
 }

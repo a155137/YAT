@@ -17,15 +17,23 @@ internal sealed class FakeGraphWindowPresenter : IGraphWindowPresenter
     // The panels each shown window would draw (Task #058); null for a graph of one plot.
     public List<IReadOnlyList<GraphPanel>?> Panels { get; } = [];
 
+    public List<GraphWindowSource?> Sources { get; } = [];
+
     public (GraphRenderModel Frame, IGraphPlotRenderer? Plot) Last =>
         Shown.Count > 0 ? Shown[^1] : throw new InvalidOperationException("No graph was shown.");
 
-    public void ShowGraph(GraphPresentationState graph, IGraphPlotRenderer? plot, int cascade = 0, IReadOnlyList<GraphPanel>? panels = null)
+    public void ShowGraph(
+        GraphPresentationState graph,
+        IGraphPlotRenderer? plot,
+        int cascade = 0,
+        IReadOnlyList<GraphPanel>? panels = null,
+        GraphWindowSource? source = null)
     {
         ArgumentNullException.ThrowIfNull(graph);
         Graphs.Add(graph);
         Cascades.Add(cascade);
         Panels.Add(panels);
+        Sources.Add(source);
         Shown.Add((graph.Frame, plot));
     }
 }

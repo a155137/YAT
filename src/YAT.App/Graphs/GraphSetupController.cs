@@ -119,7 +119,7 @@ public sealed class GraphSetupController
         if (request is not null)
         {
             LastConfiguration = request.Configuration;
-            await ShowGraphsAsync(request, session, cancellationToken);
+            await ShowGraphsAsync(request, worksheet, session, cancellationToken);
         }
 
         return request?.Configuration;
@@ -132,6 +132,7 @@ public sealed class GraphSetupController
     // are reported together in one message.
     private async Task ShowGraphsAsync(
         GraphSetupRequest request,
+        Worksheet worksheet,
         MainWindowSession session,
         CancellationToken cancellationToken)
     {
@@ -187,10 +188,11 @@ public sealed class GraphSetupController
             return;
         }
 
+        var source = new GraphWindowSource(worksheet.Id, worksheet.Name);
         var cascade = 0;
         foreach (var graph in graphs.Where(graph => graph.Presentation is not null))
         {
-            _windows.ShowGraph(graph.Presentation!, graph.Plot, cascade++, graph.Panels);
+            _windows.ShowGraph(graph.Presentation!, graph.Plot, cascade++, graph.Panels, source);
         }
 
         var failures = graphs.Where(graph => graph.Failure is not null).ToList();
