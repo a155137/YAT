@@ -74,20 +74,41 @@
             <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
 
-        <!-- Graphs list (Task #061): compact rows; the graph last activated in semibold, with an accent bar. -->
+        <!-- Graphs list (Task #061 / GM-03): compact rows with drag handle, metadata, active bar, inline rename and drop indicator. -->
         <Style Selector="ListBox#GraphsList ListBoxItem">
-            <Setter Property="Padding" Value="8,3" />
+            <Setter Property="Padding" Value="6,4" />
             <Setter Property="MinHeight" Value="0" />
             <Setter Property="FontSize" Value="13" />
+            <Setter Property="BorderThickness" Value="0,2,0,2" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+        </Style>
+        <Style Selector="ListBox#GraphsList ListBoxItem.drop-before">
+            <Setter Property="BorderBrush" Value="{DynamicResource ProjectExplorerActiveIconBrush}" />
+            <Setter Property="BorderThickness" Value="0,2,0,0" />
+        </Style>
+        <Style Selector="ListBox#GraphsList ListBoxItem.drop-after">
+            <Setter Property="BorderBrush" Value="{DynamicResource ProjectExplorerActiveIconBrush}" />
+            <Setter Property="BorderThickness" Value="0,0,0,2" />
         </Style>
         <Style Selector="ListBox#GraphsList TextBlock.active">
             <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
         <Style Selector="ListBox#GraphsList Border.yat-graph-marker">
             <Setter Property="Width" Value="3" />
-            <Setter Property="Margin" Value="0,1,6,1" />
+            <Setter Property="Margin" Value="0,1,5,1" />
             <Setter Property="CornerRadius" Value="1" />
             <Setter Property="Background" Value="{DynamicResource ProjectExplorerActiveIconBrush}" />
+        </Style>
+        <Style Selector="ListBox#GraphsList TextBox.yat-graph-editor">
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="4,1" />
+            <Setter Property="FontSize" Value="12" />
+        </Style>
+        <Style Selector="Button.yat-graph-toolbar-btn">
+            <Setter Property="Padding" Value="5,2" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Background" Value="Transparent" />
         </Style>
 
         <Style Selector="Button.yat-pager">
@@ -286,8 +307,7 @@
                           ResizeDirection="Rows"
                           Background="Transparent" />
 
-            <!-- The graph windows open now (Task #061): click or Enter brings one back - restored, in view, active. The
-                 graph last activated is marked. Only navigation: nothing here is kept or renamed. -->
+            <!-- Graphs Manager (Task #061 / GM-03): lists open graph windows with metadata, rename, close, and drag-and-drop ordering. -->
             <Border x:Name="GraphsPanel"
                     Grid.Column="0"
                     Grid.Row="2"
@@ -297,17 +317,30 @@
                     x:DataType="vm:OpenGraphsViewModel"
                     IsVisible="{Binding IsPanelVisible}">
                 <DockPanel>
-                    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="10,4,4,2">
+                    <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto,Auto" Margin="10,4,4,2" ColumnSpacing="2">
                         <TextBlock Text="{Binding Header}"
                                    FontSize="12"
                                    FontWeight="SemiBold"
                                    Opacity="0.8"
+                                   TextTrimming="CharacterEllipsis"
                                    VerticalAlignment="Center" />
-                        <Button Grid.Column="1"
+                        <Button x:Name="ExportPptxPlaceholderButton"
+                                Grid.Column="1"
+                                Classes="yat-graph-toolbar-btn"
+                                Content="PPTX"
+                                IsEnabled="False"
+                                ToolTip.Tip="Export PPTX (reserved for batch PowerPoint export)" />
+                        <Button x:Name="CloseAllGraphsButton"
+                                Grid.Column="2"
+                                Classes="yat-graph-toolbar-btn"
+                                Content="Close All"
+                                ToolTip.Tip="Close All Graphs"
+                                Command="{Binding CloseAllCommand}" />
+                        <Button Grid.Column="3"
+                                Classes="yat-graph-toolbar-btn"
                                 Content="×"
-                                Padding="6,0"
+                                Padding="6,2"
                                 ToolTip.Tip="Hide Graphs"
-                                Background="Transparent"
                                 Command="{Binding TogglePanelCommand}" />
                     </Grid>
 
@@ -321,18 +354,65 @@
                              ItemsSource="{Binding Items}"
                              SelectionMode="Single"
                              Background="Transparent"
-                             Tapped="OnGraphsListTapped">
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             DoubleTapped="OnGraphsListDoubleTapped"
+                             PointerMoved="OnGraphsListPointerMoved"
+                             PointerReleased="OnGraphsListPointerReleased"
+                             PointerCaptureLost="OnGraphsListPointerCaptureLost">
                         <ListBox.ItemTemplate>
                             <DataTemplate x:DataType="vm:OpenGraphItem">
-                                <DockPanel Background="Transparent" ToolTip.Tip="{Binding Title}">
-                                    <Border DockPanel.Dock="Left"
+                                <Grid ColumnDefinitions="Auto,Auto,*,Auto"
+                                      ColumnSpacing="4"
+                                      Background="Transparent"
+                                      ToolTip.Tip="{Binding Title}">
+                                    <Grid.ContextMenu>
+                                        <ContextMenu>
+                                            <MenuItem Header="Activate" Click="OnGraphMenuActivateClick" />
+                                            <MenuItem Header="Rename" Click="OnGraphMenuRenameClick" />
+                                            <Separator />
+                                            <MenuItem Header="Close" Click="OnGraphMenuCloseClick" />
+                                        </ContextMenu>
+                                    </Grid.ContextMenu>
+                                    <Border Grid.Column="0"
                                             Classes="yat-graph-marker"
                                             IsVisible="{Binding IsActive}" />
-                                    <TextBlock Text="{Binding Title}"
-                                               Classes.active="{Binding IsActive}"
-                                               TextTrimming="CharacterEllipsis"
-                                               VerticalAlignment="Center" />
-                                </DockPanel>
+                                    <TextBlock Grid.Column="1"
+                                               Classes="yat-graph-drag-handle"
+                                               Text="⋮⋮"
+                                               FontSize="11"
+                                               Opacity="0.45"
+                                               Padding="2,0"
+                                               VerticalAlignment="Center"
+                                               Cursor="SizeNorthSouth"
+                                               ToolTip.Tip="Drag to reorder"
+                                               PointerPressed="OnGraphDragHandlePointerPressed" />
+                                    <StackPanel Grid.Column="2" Spacing="1" VerticalAlignment="Center">
+                                        <Panel>
+                                            <TextBlock Text="{Binding Title}"
+                                                       Classes.active="{Binding IsActive}"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       IsVisible="{Binding !IsEditing}" />
+                                            <TextBox Classes="yat-graph-editor"
+                                                     Text="{Binding EditingTitle, Mode=TwoWay}"
+                                                     IsVisible="{Binding IsEditing}"
+                                                     KeyDown="OnGraphRenameEditorKeyDown"
+                                                     LostFocus="OnGraphRenameEditorLostFocus" />
+                                        </Panel>
+                                        <TextBlock Text="{Binding MetadataSummary}"
+                                                   FontSize="11"
+                                                   Opacity="0.65"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   IsVisible="{Binding MetadataSummary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                    </StackPanel>
+                                    <Button Grid.Column="3"
+                                            Classes="yat-graph-toolbar-btn"
+                                            Content="×"
+                                            Padding="5,0"
+                                            VerticalAlignment="Center"
+                                            ToolTip.Tip="Close Graph"
+                                            Command="{Binding $parent[ListBox].((vm:OpenGraphsViewModel)DataContext).CloseItemCommand}"
+                                            CommandParameter="{Binding}" />
+                                </Grid>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>

@@ -47,11 +47,29 @@ public sealed partial class OpenGraphItem : ObservableObject
 
     public string SourceWorksheetName { get; }
 
+    public string GraphTypeLabel => GraphType is { } type
+        ? GraphTypeDefinitions.For(type).DisplayName
+        : string.Empty;
+
+    public string MetadataSummary => (GraphTypeLabel, string.IsNullOrWhiteSpace(SourceWorksheetName)) switch
+    {
+        ("", true) => string.Empty,
+        ("", false) => SourceWorksheetName,
+        (_, true) => GraphTypeLabel,
+        (_, false) => $"{GraphTypeLabel} · {SourceWorksheetName}"
+    };
+
     [ObservableProperty]
     public partial string Title { get; internal set; }
 
     [ObservableProperty]
     public partial bool IsActive { get; internal set; }
+
+    [ObservableProperty]
+    public partial bool IsEditing { get; internal set; }
+
+    [ObservableProperty]
+    public partial string EditingTitle { get; set; } = string.Empty;
 
     // Captures an immutable export snapshot on the UI thread from the associated graph window, or null if unavailable.
     public GraphExportSnapshot? CaptureSnapshot() => _captureSnapshot?.Invoke();
@@ -173,6 +191,84 @@ public sealed partial class OpenGraphsViewModel : ObservableObject
         return oldIndex >= 0 && Move(oldIndex, newIndex);
     }
 
+    // Reorders an item by its stable session Graph ID. Safely returns false if the item was closed mid-drag.
+    public bool MoveById(Guid graphId, int newIndex)
+    {
+        for (var i = 0; i < Items.Count; i++)
+        {
+            if (Items[i].Id == graphId)
+            {
+                return Move(i, newIndex);
+            }
+        }
+
+        return false;
+    }
+
+    // Computes the final ObservableCollection target index when dropping a dragged item before or after a hovered row.
+    public static int ComputeDropTargetIndex(int draggedIndex, int hoveredIndex, bool insertAfter, int itemCount)
+    {
+        if (itemCount <= 1 || draggedIndex < 0 || draggedIndex >= itemCount || hoveredIndex < 0 || hoveredIndex >= itemCount)
+        {
+            return draggedIndex;
+        }
+
+        var insertionSlot = insertAfter ? hoveredIndex + 1 : hoveredIndex;
+        if (insertionSlot > draggedIndex)
+        {
+            insertionSlot--;
+        }
+
+        return Math.Clamp(insertionSlot, 0, itemCount - 1);
+    }
+
+    public void BeginRename(OpenGraphItem? item)
+    {
+        if (item is null || !Items.Contains(item))
+        {
+            return;
+        }
+
+        foreach (var other in Items)
+        {
+            if (!ReferenceEquals(other, item) && other.IsEditing)
+            {
+                other.IsEditing = false;
+                other.EditingTitle = other.Title;
+            }
+        }
+
+        item.EditingTitle = item.Title;
+        item.IsEditing = true;
+    }
+
+    public bool CommitRename(OpenGraphItem? item)
+    {
+        if (item is null || !item.IsEditing)
+        {
+            return false;
+        }
+
+        if (!TryRename(item, item.EditingTitle))
+        {
+            return false;
+        }
+
+        item.IsEditing = false;
+        return true;
+    }
+
+    public void CancelRename(OpenGraphItem? item)
+    {
+        if (item is null)
+        {
+            return;
+        }
+
+        item.IsEditing = false;
+        item.EditingTitle = item.Title;
+    }
+
     // The window was activated: it alone is marked. List order is preserved.
     public void MarkActive(OpenGraphItem item)
     {
@@ -202,6 +298,9 @@ public sealed partial class OpenGraphsViewModel : ObservableObject
     // Brings the chosen graph's window back: restored, in view and active.
     [RelayCommand]
     private void BringToFront(OpenGraphItem? item) => item?.BringToFront();
+
+    [RelayCommand]
+    private void CloseItem(OpenGraphItem? item) => item?.Close();
 
     [RelayCommand]
     private void TogglePanel() => IsPanelVisible = !IsPanelVisible;

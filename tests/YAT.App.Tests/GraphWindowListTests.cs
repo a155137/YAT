@@ -279,4 +279,78 @@ public class GraphWindowListTests
         GC.Collect();
         Assert.False(weakRef.IsAlive);
     }
+
+    // ---- GM-03: Metadata Labels, Inline Rename, MoveById & Drop Index Calculation ----
+
+    [Fact]
+    public void GraphTypeLabelAndMetadataSummaryFormatCleanly()
+    {
+        var graphs = new OpenGraphsViewModel();
+        var item = graphs.Add("Vout", () => { }, graphType: GraphType.ProbabilityPlot, sourceWorksheetId: Guid.NewGuid(), sourceWorksheetName: "Lot_42");
+
+        Assert.Equal("Probability Plot", item.GraphTypeLabel);
+        Assert.Equal("Probability Plot · Lot_42", item.MetadataSummary);
+
+        var noWs = graphs.Add("Vout", () => { }, graphType: GraphType.BoxPlot);
+        Assert.Equal("Box Plot", noWs.MetadataSummary);
+    }
+
+    [Fact]
+    public void InlineRenameBeginCommitAndCancelManageEditingState()
+    {
+        var graphs = new OpenGraphsViewModel();
+        var applied = new List<string>();
+        var a = graphs.Add("Alpha", () => { }, applyTitle: t => applied.Add(t));
+        var b = graphs.Add("Beta", () => { });
+
+        graphs.BeginRename(a);
+        Assert.True(a.IsEditing);
+        Assert.Equal("Alpha", a.EditingTitle);
+
+        // Starting rename on another item cancels the previous editor cleanly.
+        graphs.BeginRename(b);
+        Assert.False(a.IsEditing);
+        Assert.True(b.IsEditing);
+
+        b.EditingTitle = "   ";
+        Assert.False(graphs.CommitRename(b));
+        Assert.True(b.IsEditing);
+
+        b.EditingTitle = "  Beta Renamed  ";
+        Assert.True(graphs.CommitRename(b));
+        Assert.False(b.IsEditing);
+        Assert.Equal("Beta Renamed", b.Title);
+
+        graphs.BeginRename(a);
+        a.EditingTitle = "Discarded";
+        graphs.CancelRename(a);
+        Assert.False(a.IsEditing);
+        Assert.Equal("Alpha", a.Title);
+    }
+
+    [Fact]
+    public void MoveByIdAndDropTargetIndexHandleUpwardDownwardAndClosedMidDrag()
+    {
+        var graphs = new OpenGraphsViewModel();
+        var a = graphs.Add("A", () => { });
+        var b = graphs.Add("B", () => { });
+        var c = graphs.Add("C", () => { });
+
+        // Drag last (2) before first (0) -> target index 0
+        var upTarget = OpenGraphsViewModel.ComputeDropTargetIndex(2, 0, insertAfter: false, graphs.Items.Count);
+        Assert.Equal(0, upTarget);
+        Assert.True(graphs.MoveById(c.Id, upTarget));
+        Assert.Equal([c, a, b], graphs.Items);
+
+        // Drag first (0) after last (2) -> target index 2
+        var downTarget = OpenGraphsViewModel.ComputeDropTargetIndex(0, 2, insertAfter: true, graphs.Items.Count);
+        Assert.Equal(2, downTarget);
+        Assert.True(graphs.MoveById(c.Id, downTarget));
+        Assert.Equal([a, b, c], graphs.Items);
+
+        // Closed mid-drag -> safely returns false without exception
+        graphs.Remove(b);
+        Assert.False(graphs.MoveById(b.Id, 0));
+        Assert.Equal([a, c], graphs.Items);
+    }
 }

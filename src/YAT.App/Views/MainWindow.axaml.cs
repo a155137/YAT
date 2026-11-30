@@ -25,6 +25,10 @@ public partial class MainWindow : Window
     private GridLength? _hiddenExplorerRow;
     private GridLength? _hiddenGraphsRow;
     private OpenGraphsViewModel? _openGraphs;
+    private (Guid GraphId, Point StartPoint)? _pendingGraphDrag;
+    private Guid? _draggingGraphId;
+    private (int HoveredIndex, bool InsertAfter)? _dropTarget;
+    private ListBoxItem? _dropIndicatorContainer;
     private WorksheetViewportDataCoordinator? _viewportCoordinator;
     private WorksheetViewportSessionBridge? _viewportBridge;
 
@@ -319,10 +323,14 @@ public partial class MainWindow : Window
         }
     }
 
-    // A click on a graph in the Graphs list brings its window back (Task #061); so does Enter on the selected one.
-    private void OnGraphsListTapped(object? sender, TappedEventArgs e)
+    // Double-click or Enter on a graph in the Graphs list brings its window back (Task #061 / GM-03).
+    private void OnGraphsListDoubleTapped(object? sender, TappedEventArgs e)
     {
-        if (e.Source is Visual source
+        if (_draggingGraphId is null
+            && e.Source is Visual source
+            && source.FindAncestorOfType<Button>(includeSelf: true) is null
+            && source.FindAncestorOfType<TextBox>(includeSelf: true) is null
+            && !(source is StyledElement styled && styled.Classes.Contains("yat-graph-drag-handle"))
             && source.FindAncestorOfType<ListBoxItem>(includeSelf: true) is { DataContext: OpenGraphItem item })
         {
             _openGraphs?.BringToFrontCommand.Execute(item);
@@ -331,10 +339,263 @@ public partial class MainWindow : Window
 
     private void OnGraphsListKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter && GraphsList.SelectedItem is OpenGraphItem item)
+        if (e.Key == Key.Escape && (_draggingGraphId is not null || _pendingGraphDrag is not null))
+        {
+            e.Handled = true;
+            CancelGraphDrag(e.Source as IPointer);
+            return;
+        }
+
+        if (GraphsList.SelectedItem is not OpenGraphItem item || item.IsEditing)
+        {
+            return;
+        }
+
+        if (e.Key == Key.Enter)
         {
             e.Handled = true;
             _openGraphs?.BringToFrontCommand.Execute(item);
+        }
+        else if (e.Key == Key.F2)
+        {
+            e.Handled = true;
+            BeginGraphRename(item);
+        }
+    }
+
+    private void OnGraphMenuActivateClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: OpenGraphItem item })
+        {
+            _openGraphs?.BringToFrontCommand.Execute(item);
+        }
+    }
+
+    private void OnGraphMenuRenameClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: OpenGraphItem item })
+        {
+            BeginGraphRename(item);
+        }
+    }
+
+    private void OnGraphMenuCloseClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Control { DataContext: OpenGraphItem item })
+        {
+            _openGraphs?.CloseItemCommand.Execute(item);
+        }
+    }
+
+    internal void BeginGraphRename(OpenGraphItem item)
+    {
+        if (_openGraphs is null)
+        {
+            return;
+        }
+
+        _openGraphs.BeginRename(item);
+        if (GraphsList.ContainerFromItem(item) is ListBoxItem container
+            && container.GetVisualDescendants().OfType<TextBox>().FirstOrDefault() is { } editor)
+        {
+            Dispatcher.UIThread.Post(
+                () =>
+                {
+                    editor.Focus();
+                    editor.SelectAll();
+                },
+                DispatcherPriority.Loaded);
+        }
+    }
+
+    private void OnGraphRenameEditorKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_openGraphs is null || sender is not TextBox { DataContext: OpenGraphItem item } editor)
+        {
+            return;
+        }
+
+        switch (e.Key)
+        {
+            case Key.Enter:
+                e.Handled = true;
+                if (_openGraphs.CommitRename(item) || !item.IsEditing)
+                {
+                    editor.FindAncestorOfType<ListBoxItem>()?.Focus();
+                }
+
+                break;
+            case Key.Escape:
+                e.Handled = true;
+                _openGraphs.CancelRename(item);
+                editor.FindAncestorOfType<ListBoxItem>()?.Focus();
+                break;
+            case Key.Up:
+            case Key.Down:
+                e.Handled = true;
+                break;
+        }
+    }
+
+    private void OnGraphRenameEditorLostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (_openGraphs is null || sender is not TextBox { DataContext: OpenGraphItem item } || !item.IsEditing)
+        {
+            return;
+        }
+
+        if (!_openGraphs.CommitRename(item))
+        {
+            _openGraphs.CancelRename(item);
+        }
+    }
+
+    private void OnGraphDragHandlePointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (_openGraphs is null
+            || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed
+            || sender is not Control { DataContext: OpenGraphItem item }
+            || item.IsEditing)
+        {
+            return;
+        }
+
+        _pendingGraphDrag = (item.Id, e.GetPosition(GraphsList));
+        _draggingGraphId = null;
+        e.Pointer.Capture(GraphsList);
+        e.Handled = true;
+    }
+
+    private void OnGraphsListPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (_openGraphs is null)
+        {
+            return;
+        }
+
+        var pos = e.GetPosition(GraphsList);
+        if (_draggingGraphId is null)
+        {
+            if (_pendingGraphDrag is not { } pending)
+            {
+                return;
+            }
+
+            var delta = pos - pending.StartPoint;
+            if (Math.Abs(delta.X) < 4 && Math.Abs(delta.Y) < 4)
+            {
+                return;
+            }
+
+            _draggingGraphId = pending.GraphId;
+        }
+
+        UpdateDropIndicator(pos);
+    }
+
+    private void OnGraphsListPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (_openGraphs is not null && _draggingGraphId is { } draggedId && _dropTarget is { } target)
+        {
+            var draggedIndex = -1;
+            for (var i = 0; i < _openGraphs.Items.Count; i++)
+            {
+                if (_openGraphs.Items[i].Id == draggedId)
+                {
+                    draggedIndex = i;
+                    break;
+                }
+            }
+
+            if (draggedIndex >= 0)
+            {
+                var targetIndex = OpenGraphsViewModel.ComputeDropTargetIndex(
+                    draggedIndex,
+                    target.HoveredIndex,
+                    target.InsertAfter,
+                    _openGraphs.Items.Count);
+                _openGraphs.MoveById(draggedId, targetIndex);
+            }
+        }
+
+        CancelGraphDrag(e.Pointer);
+    }
+
+    private void OnGraphsListPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e) =>
+        CancelGraphDrag(null);
+
+    private void CancelGraphDrag(IPointer? pointer)
+    {
+        _pendingGraphDrag = null;
+        _draggingGraphId = null;
+        _dropTarget = null;
+        ClearDropIndicator();
+        if (pointer?.Captured == GraphsList)
+        {
+            pointer.Capture(null);
+        }
+    }
+
+    private void UpdateDropIndicator(Point listPosition)
+    {
+        ClearDropIndicator();
+        if (_openGraphs is null || _openGraphs.Items.Count == 0)
+        {
+            _dropTarget = null;
+            return;
+        }
+
+        var hoveredIndex = -1;
+        var insertAfter = false;
+        ListBoxItem? targetContainer = null;
+
+        for (var i = 0; i < _openGraphs.Items.Count; i++)
+        {
+            if (GraphsList.ContainerFromIndex(i) is not ListBoxItem container)
+            {
+                continue;
+            }
+
+            var topLeft = container.TranslatePoint(new Point(0, 0), GraphsList);
+            if (topLeft is not { } origin)
+            {
+                continue;
+            }
+
+            var top = origin.Y;
+            var bottom = top + container.Bounds.Height;
+            if (listPosition.Y >= top && listPosition.Y <= bottom)
+            {
+                hoveredIndex = i;
+                insertAfter = listPosition.Y > top + (container.Bounds.Height / 2.0);
+                targetContainer = container;
+                break;
+            }
+        }
+
+        if (hoveredIndex < 0)
+        {
+            // Above first or below last visible item.
+            hoveredIndex = listPosition.Y < 0 ? 0 : _openGraphs.Items.Count - 1;
+            insertAfter = listPosition.Y >= 0;
+            targetContainer = GraphsList.ContainerFromIndex(hoveredIndex) as ListBoxItem;
+        }
+
+        _dropTarget = (hoveredIndex, insertAfter);
+        if (targetContainer is not null)
+        {
+            targetContainer.Classes.Add(insertAfter ? "drop-after" : "drop-before");
+            _dropIndicatorContainer = targetContainer;
+        }
+    }
+
+    private void ClearDropIndicator()
+    {
+        if (_dropIndicatorContainer is not null)
+        {
+            _dropIndicatorContainer.Classes.Remove("drop-before");
+            _dropIndicatorContainer.Classes.Remove("drop-after");
+            _dropIndicatorContainer = null;
         }
     }
 
