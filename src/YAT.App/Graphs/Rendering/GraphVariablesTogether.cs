@@ -104,12 +104,22 @@ public static class GraphVariablesTogether
             rankOf[index] = rows;
         }
 
-        // Numeric groups from the smallest up, "(Missing)" last; text groups as first seen (GraphGroupOrder, Task #059).
+        // Numeric groups from the smallest up, "(Missing)" last; text groups as first seen, or numeric-aware for SITE (GraphGroupOrder).
         var byNumber = ranks.Where(entry => entry.Key.IsNumber).ToDictionary(entry => entry.Key.Number, entry => entry.Value);
-        if (byNumber.Count > 0)
+        if (byNumber.Count > 0 || GraphGroupOrder.IsSiteColumn(groupColumn))
         {
             var missing = ranks.Where(entry => entry.Key.IsMissing).Select(entry => entry.Value).DefaultIfEmpty(-1).First();
-            var order = GraphGroupOrder.Order(ranks.Count, byNumber, missing);
+            string[]? textLabels = null;
+            if (byNumber.Count == 0 && GraphGroupOrder.IsSiteColumn(groupColumn))
+            {
+                textLabels = new string[ranks.Count];
+                foreach (var (key, rank) in ranks)
+                {
+                    textLabels[rank] = key.Label ?? string.Empty;
+                }
+            }
+
+            var order = GraphGroupOrder.Order(ranks.Count, byNumber.Count > 0 ? byNumber : null, missing, groupColumn, textLabels);
             var placeOf = new int[order.Length];
             for (var place = 0; place < order.Length; place++)
             {
@@ -197,7 +207,7 @@ public static class GraphVariablesTogether
                 WorksheetDataType.Numeric),
             combined,
             new StringGroupData(
-                new GraphColumnInfo(Guid.Empty, Header(groupColumn?.Name), WorksheetDataType.String),
+                new GraphColumnInfo(Guid.Empty, Header(groupColumn?.Name), WorksheetDataType.String, groupColumn?.SemanticType),
                 series));
     }
 

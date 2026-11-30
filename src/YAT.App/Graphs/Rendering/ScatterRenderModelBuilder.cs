@@ -156,8 +156,8 @@ public sealed class ScatterRenderModelBuilder
             partition.Extend(xValue, yValue);
         }
 
-        // Numeric groups from the smallest up, "(Missing)" last; text groups as first seen (GraphGroupOrder, Task #059).
-        partition.Arrange(byNumber, missing);
+        // Numeric groups from the smallest up, "(Missing)" last; text groups as first seen, or numeric-aware for SITE (GraphGroupOrder).
+        partition.Arrange(byNumber, missing, data.Group?.Column);
         return partition;
     }
 
@@ -210,9 +210,9 @@ public sealed class ScatterRenderModelBuilder
         public double MaximumY { get; private set; } = double.NegativeInfinity;
 
         // The series put in the order they are drawn (GraphGroupOrder).
-        public void Arrange(Dictionary<double, SeriesBuffer>? byNumber, SeriesBuffer? missing)
+        public void Arrange(Dictionary<double, SeriesBuffer>? byNumber, SeriesBuffer? missing, GraphColumnInfo? groupColumn)
         {
-            var ordered = GraphGroupOrder.Arrange(_series, byNumber, missing);
+            var ordered = GraphGroupOrder.Arrange(_series, byNumber, missing, groupColumn, static item => item.Label);
             if (!ReferenceEquals(ordered, _series))
             {
                 _series.Clear();

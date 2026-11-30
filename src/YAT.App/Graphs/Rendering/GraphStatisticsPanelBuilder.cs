@@ -259,10 +259,10 @@ public static class GraphStatisticsPanelBuilder
             counts[index]++;
         }
 
-        // Numeric groups from the smallest up, "(Missing)" last; text groups as first seen (GraphGroupOrder, Task #059).
-        if (byNumber is not null)
+        // Numeric groups from the smallest up, "(Missing)" last; text groups as first seen, or numeric-aware for SITE (GraphGroupOrder).
+        if (byNumber is not null || GraphGroupOrder.IsSiteColumn(group?.Column))
         {
-            var order = GraphGroupOrder.Order(labels.Count, byNumber, missing);
+            var order = GraphGroupOrder.Order(labels.Count, byNumber, missing, group?.Column, labels);
             var placeOf = new int[order.Length];
             for (var place = 0; place < order.Length; place++)
             {

@@ -224,4 +224,94 @@ public class GraphGroupOrderTests
         Assert.Equal([2, 3, 0, 1], GraphGroupOrder.Order(4, new Dictionary<double, int> { [7] = 0, [-2] = 2, [0.5] = 3 }, 1));
         Assert.Equal([0, 1, 2], GraphGroupOrder.Order(3, null, 1));
     }
+
+    private static StringGroupData SiteText(params string?[] values) =>
+        new(new GraphColumnInfo(Guid.Empty, "Site", WorksheetDataType.String, ColumnSemanticType.Site), values);
+
+    public static TheoryData<GraphType> SiteGroupedGraphs =>
+        [GraphType.ScatterPlot, GraphType.Histogram, GraphType.ProbabilityPlot, GraphType.EmpiricalCdf, GraphType.BoxPlot];
+
+    [Theory]
+    [MemberData(nameof(SiteGroupedGraphs))]
+    public void SiteTextGroupsAreOrderedNumericallyAcrossAllGraphTypes(GraphType type)
+    {
+        // Case 1: 0, 2, 3, 1 -> 0, 1, 2, 3
+        string?[] sites1 = ["0", "2", "3", "1", "2", "0"];
+        var (series1, legend1) = Drawn(type, Values(sites1.Length), SiteText(sites1));
+        Assert.Equal(InOrder("0", "1", "2", "3"), series1);
+        Assert.Equal(InOrder("0", "1", "2", "3"), legend1);
+
+        // Case 2: 1, 10, 2, 11 -> 1, 2, 10, 11
+        string?[] sites2 = ["1", "10", "2", "11", "10", "1"];
+        var (series2, legend2) = Drawn(type, Values(sites2.Length), SiteText(sites2));
+        Assert.Equal(InOrder("1", "2", "10", "11"), series2);
+        Assert.Equal(InOrder("1", "2", "10", "11"), legend2);
+    }
+
+    [Theory]
+    [MemberData(nameof(SiteGroupedGraphs))]
+    public void SiteTextGroupsPreserveLeadingZerosTieOrderNonNumericAfterNumericAndMissingLast(GraphType type)
+    {
+        // "10", "01", "A", null, "1", "B", "2" -> "01", "1", "2", "10", "A", "B", "(Missing)"
+        string?[] sites = ["10", "01", "A", null, "1", "B", "2", "01", "1", "10"];
+        var (series, legend) = Drawn(type, Values(sites.Length), SiteText(sites));
+        Assert.Equal(InOrder("01", "1", "2", "10", "A", "B", "(Missing)"), series);
+        Assert.Equal(InOrder("01", "1", "2", "10", "A", "B", "(Missing)"), legend);
+    }
+
+    [Theory]
+    [MemberData(nameof(SiteGroupedGraphs))]
+    public void OrdinaryStringGroupsKeepFirstSeenOrderEvenWithNumericStrings(GraphType type)
+    {
+        // Ordinary String column (SemanticType == null) must NOT be numerically sorted
+        string?[] ordinary = ["10", "2", null, "1", "10", "2"];
+        var (series, legend) = Drawn(type, Values(ordinary.Length), Text(ordinary));
+        Assert.Equal(InOrder("10", "2", "(Missing)", "1"), series);
+        Assert.Equal(InOrder("10", "2", "(Missing)", "1"), legend);
+    }
+
+    [Fact]
+    public void SiteMultiPanelAndMultiVariableGraphsUseNumericSiteOrder()
+    {
+        string?[] sites = ["10", "2", "1", "2", "10", "1"];
+        var siteGroup = SiteText(sites);
+        var values = Values(sites.Length);
+
+        // Multi-panel split by Site
+        var panelData = new UnivariateGraphData(GraphType.Histogram, Guid.Empty, Column("Reg1"), values, group: null) { Panel = siteGroup };
+        var prepared = GraphPanelPreparation.Prepare(panelData, new GraphConfiguration(GraphType.Histogram, Guid.Empty, []), null, Token)!;
+        Assert.Equal(["Site = 1", "Site = 2", "Site = 10"], prepared.Panels.Select(p => p.Title));
+
+        // Multi-variable BoxPlot grouped by Site
+        var var1 = new UnivariateGraphData(GraphType.BoxPlot, Guid.Empty, Column("Reg1"), values, siteGroup);
+        var var2 = new UnivariateGraphData(GraphType.BoxPlot, Guid.Empty, Column("Reg2"), values, siteGroup);
+        var box = new BoxPlotRenderModelBuilder().Build(
+            new MultiVariableGraphData(GraphType.BoxPlot, Guid.Empty, [var1, var2]),
+            new BoxPlotLabels(["Reg1", "Reg2"], "Site"),
+            Token)!;
+        Assert.Equal(InOrder("1", "2", "10"), box.Frame.Legend!.Entries.Select(e => (e.Label, e.SeriesIndex)));
+
+        // Variables Together grouped by Site
+        var together = GraphVariablesTogether.Combine(new MultiVariableGraphData(GraphType.Histogram, Guid.Empty, [var1, var2]), Token);
+        var hist = new HistogramRenderModelBuilder().Build(together, new HistogramPlotLabels("Reg1, Reg2", "Site"), Token)!;
+        Assert.Equal(InOrder("Reg1 / 1", "Reg1 / 2", "Reg1 / 10", "Reg2 / 1", "Reg2 / 2", "Reg2 / 10"), hist.Frame.Legend!.Entries.Select(e => (e.Label, e.SeriesIndex)));
+    }
+
+    [Fact]
+    public void SiteOrdering_PreservesLiteralMissingVsActualMissing_AndHandlesLargeOrCultureStringsSafely()
+    {
+        // Literal "(Missing)" vs actual null missing must remain distinct series, with actual missing last
+        string?[] withLiteralMissing = ["2", "(Missing)", null, "1"];
+        var (series, legend) = Drawn(GraphType.Histogram, Values(withLiteralMissing.Length), SiteText(withLiteralMissing));
+        Assert.Equal(InOrder("1", "2", "(Missing)", "(Missing)"), series);
+        Assert.Equal(InOrder("1", "2", "(Missing)", "(Missing)"), legend);
+
+        // Large/overflow numeric strings and comma-decimal strings must not throw and fall back to non-numeric in first-seen order
+        string?[] largeAndMixed = ["1e400", "10", "1,5", "2", "999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999"];
+        var (series2, _) = Drawn(GraphType.ScatterPlot, Values(largeAndMixed.Length), SiteText(largeAndMixed));
+        Assert.Equal("2", series2[0].Label);
+        Assert.Equal("10", series2[1].Label);
+        Assert.Equal("1e400", series2[2].Label);
+        Assert.Equal("1,5", series2[3].Label);
+    }
 }

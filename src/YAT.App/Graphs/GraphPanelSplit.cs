@@ -87,7 +87,8 @@ public static class GraphPanelSplit
             rowsOf[set] = [.. byRank];
         }
 
-        var order = Order(keys, numeric: sets.Any(set => set.Panel is NumericGroupData));
+        var panelColumn = sets.Select(set => set.Panel?.Column).FirstOrDefault(col => col is not null);
+        var order = Order(keys, numeric: sets.Any(set => set.Panel is NumericGroupData), panelColumn);
         var panels = new GraphPanelData[order.Length];
         for (var place = 0; place < order.Length; place++)
         {
@@ -110,14 +111,19 @@ public static class GraphPanelSplit
     // The panels in the order they are drawn, as ranks: a numeric column's values from the smallest up and "(Missing)"
     // last; a text column's where they are first seen, "(Missing)" included - as a group column's groups are drawn
     // (Rendering.GraphGroupOrder, Task #059).
-    private static int[] Order(List<PanelKey> keys, bool numeric)
+    private static int[] Order(List<PanelKey> keys, bool numeric, GraphColumnInfo? column)
     {
         var byNumber = numeric
             ? keys.Select((key, rank) => (key, rank))
                 .Where(item => !item.key.IsMissing)
                 .ToDictionary(item => item.key.Number, item => item.rank)
             : null;
-        return Rendering.GraphGroupOrder.Order(keys.Count, byNumber, keys.FindIndex(key => key.IsMissing));
+        return Rendering.GraphGroupOrder.Order(
+            keys.Count,
+            byNumber,
+            keys.FindIndex(key => key.IsMissing),
+            column,
+            [.. keys.Select(key => key.Label)]);
     }
 
     private static IReadOnlyList<int> RowsOf(List<int>[] byRank, int rank) => rank < byRank.Length ? byRank[rank] : [];

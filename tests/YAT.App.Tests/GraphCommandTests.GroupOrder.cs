@@ -14,12 +14,17 @@ public partial class GraphCommandTests
         "Reg1\tSITE\tLOT\n" +
         "15.02\t5\tB\n14.97\t1\tA\n15.10\t7\t\n15.00\t3\tC\n15.05\t\tB\n14.95\t7\tA\n15.08\t3\tC\n15.12\t5\tB\n";
 
-    private static async Task<GraphPresentationState> DrawGroupedAsync(Runtime runtime, GraphType type, string group, Action<GraphSetupViewModel>? options = null)
+    private static async Task<GraphPresentationState> DrawGroupedAsync(
+        Runtime runtime,
+        GraphType type,
+        string group,
+        Action<GraphSetupViewModel>? options = null,
+        string variable = "Reg1")
     {
         runtime.GraphDialogs.Answer = setup =>
         {
             options?.Invoke(setup);
-            return ConfirmWithVariables(setup, ["Reg1"], group);
+            return ConfirmWithVariables(setup, [variable], group);
         };
         await Command(runtime, type).ExecuteAsync(null);
         return runtime.GraphWindows.Graphs[^1];
@@ -74,5 +79,95 @@ public partial class GraphCommandTests
         var graph = await DrawGroupedAsync(runtime, GraphType.EmpiricalCdf, "LOT");
 
         Assert.Equal(["B", "A", "(Missing)", "C"], graph.Frame.Legend!.Entries.Select(entry => entry.Label));
+    }
+
+    [Fact]
+    public async Task FtImportedSiteColumnOrdersGroupsNumericallyBeforeAndAfterSaveReopen()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"yat_fts01_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var csvPath = Path.Combine(dir, "LOT001_FT1_1.csv");
+            File.WriteAllText(csvPath,
+                "ID,BIN,SITE,PARM1\n" +
+                "1,1,10,1.1\n" +
+                "2,1,2,1.2\n" +
+                "3,1,0,1.3\n" +
+                "4,1,11,1.4\n" +
+                "5,1,1,1.5\n" +
+                "6,1,,1.6\n");
+
+            var profile = new YAT.Application.ImportProfiles.ImportProfile
+            {
+                Id = Guid.NewGuid(),
+                Name = "FTS01_Site",
+                SchemaVersion = YAT.Application.ImportProfiles.ImportProfile.CurrentSchemaVersion,
+                FilenameRules = new YAT.Application.ImportProfiles.FilenameRuleSet
+                {
+                    AcceptedExtensions = [".csv"],
+                    Mode = YAT.Application.ImportProfiles.FilenameRuleMode.Structured,
+                    SegmentDelimiters = ['_'],
+                    LotId = new YAT.Application.ImportProfiles.FilenameFieldRule { Kind = YAT.Application.ImportProfiles.FilenameFieldKind.WholeSegment, SegmentIndex = 0 },
+                    TestStage = new YAT.Application.ImportProfiles.FilenameFieldRule { Kind = YAT.Application.ImportProfiles.FilenameFieldKind.WholeSegment, SegmentIndex = 1 },
+                    FilePart = new YAT.Application.ImportProfiles.FilenameFieldRule { Kind = YAT.Application.ImportProfiles.FilenameFieldKind.WholeSegment, SegmentIndex = 2 },
+                    Retest = new YAT.Application.ImportProfiles.FilenameRetestRule
+                    {
+                        OriginalToken = "FT1",
+                        RoleField = new YAT.Application.ImportProfiles.FilenameFieldRule { Kind = YAT.Application.ImportProfiles.FilenameFieldKind.WholeSegment, SegmentIndex = 1 }
+                    }
+                },
+                StructureRules = new YAT.Application.ImportProfiles.DatalogStructureRuleSet
+                {
+                    Delimiter = ",",
+                    HeaderRow = new YAT.Application.ImportProfiles.RowIdentifier { Kind = YAT.Application.ImportProfiles.RowMatchKind.FixedRowIndex, RowNumber = 1 },
+                    DataStartRow = new YAT.Application.ImportProfiles.RowIdentifier { Kind = YAT.Application.ImportProfiles.RowMatchKind.FixedRowIndex, RowNumber = 2 },
+                    BinColumn = new YAT.Application.ImportProfiles.ColumnSelector { Kind = YAT.Application.ImportProfiles.ColumnSelectorKind.HeaderName, HeaderName = "BIN" },
+                    SiteColumn = new YAT.Application.ImportProfiles.ColumnSelector { Kind = YAT.Application.ImportProfiles.ColumnSelectorKind.HeaderName, HeaderName = "SITE" },
+                    IgnoredColumns = [new YAT.Application.ImportProfiles.ColumnSelector { Kind = YAT.Application.ImportProfiles.ColumnSelectorKind.HeaderName, HeaderName = "ID" }]
+                },
+                BinRules = new YAT.Application.ImportProfiles.BinRuleSet { GoodBins = ["1"], NonRetestFailBins = [] },
+                MissingValueRules = new YAT.Application.ImportProfiles.MissingValueRuleSet { Policy = YAT.Application.ImportProfiles.MissingValuePolicy.UseMissing, Markers = [""] }
+            };
+
+            var projectPath = Path.Combine(dir, "fts01.yat");
+            using (var runtime = new Runtime())
+            {
+                await runtime.StartAsync();
+                var ct = TestContext.Current.CancellationToken;
+                var discovered = new YAT.Application.FtImport.FtFileDiscoveryService().DiscoverFiles(profile, [csvPath], cancellationToken: ct);
+                var plan = new YAT.Application.FtImport.FtImportSelectionModel(discovered).BuildImportPlan().Plan!;
+                var schemaSvc = new YAT.Application.FtImport.FtSchemaPreparationService();
+                var schema = schemaSvc.ScanUnionSchema(plan, ct).UnionSchema!;
+                var prep = schemaSvc.PrepareImportPlan(schema, ["PARM1"], cancellationToken: ct).Plan!;
+                var imported = await runtime.Lifecycle.CurrentSession!.ImportFtDatalogAsync("FT_Site", prep, cancellationToken: ct);
+                Assert.True(imported.IsSuccess);
+                await runtime.Project.PublishImportedWorksheetAsync(imported.Worksheet!, imported.Columns);
+                await runtime.Project.GridLoadTask;
+
+                var graph = await DrawGroupedAsync(runtime, GraphType.Histogram, "Site", variable: "PARM1");
+                Assert.Equal(["0", "1", "2", "10", "11", "(Missing)"], graph.Frame.Legend!.Entries.Select(e => e.Label));
+                Assert.Equal(["0", "1", "2", "10", "11", "(Missing)"], graph.Frame.StatisticsPanel!.Rows.Select(r => r.Label));
+
+                runtime.ProjectDialogs.SavePaths.Enqueue(projectPath);
+                Assert.True(await runtime.Lifecycle.SaveAsAsync());
+            }
+
+            using (var reopened = new Runtime())
+            {
+                await reopened.StartAsync();
+                reopened.ProjectDialogs.OpenPaths.Enqueue(projectPath);
+                Assert.True(await reopened.Lifecycle.OpenProjectAsync());
+                reopened.Project.SelectedWorksheet = reopened.Project.Worksheets.Single(w => w.Name == "FT_Site");
+                await reopened.Project.GridLoadTask;
+                var graphAfterReopen = await DrawGroupedAsync(reopened, GraphType.Histogram, "Site", variable: "PARM1");
+                Assert.Equal(["0", "1", "2", "10", "11", "(Missing)"], graphAfterReopen.Frame.Legend!.Entries.Select(e => e.Label));
+                Assert.Equal(["0", "1", "2", "10", "11", "(Missing)"], graphAfterReopen.Frame.StatisticsPanel!.Rows.Select(r => r.Label));
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
     }
 }

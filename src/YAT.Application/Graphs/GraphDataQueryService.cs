@@ -385,7 +385,7 @@ public sealed class GraphDataQueryService
             ? worksheetColumns.FirstOrDefault(column => column.Id == columnId)
             : null;
 
-    private static GraphColumnInfo Info(WorksheetColumn column) => new(column.Id, column.Name, column.DataType);
+    private static GraphColumnInfo Info(WorksheetColumn column) => new(column.Id, column.Name, column.DataType, column.SemanticType);
 
     // Reads one value of one requested column of a block; the group and panel columns may be absent from the block
     // (GroupIndex or PanelIndex < 0).

@@ -4,7 +4,7 @@ namespace YAT.Application.Graphs;
 
 // The source column of graph values or groups, so a graph can label axes and legends without reading metadata again.
 // The column id stays authoritative; the name is a display copy taken when the data was read.
-public sealed record GraphColumnInfo(Guid ColumnId, string Name, WorksheetDataType DataType);
+public sealed record GraphColumnInfo(Guid ColumnId, string Name, WorksheetDataType DataType, ColumnSemanticType? SemanticType = null);
 
 // The group each observation belongs to, in observation order. A null entry means the observation has no group value
 // (the group cell was empty, or the group column has no value in that row): the observation is kept, unassigned.

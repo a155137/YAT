@@ -268,18 +268,64 @@ public sealed class BoxPlotRenderModelBuilder
             buffer.Add(value);
         }
 
-        // Numeric groups from the smallest up, "(Missing)" last; text groups as first seen (GraphGroupOrder, Task #059).
-        return GraphGroupOrder.Arrange(series, byNumber, missing);
+        // Numeric groups from the smallest up, "(Missing)" last; text groups as first seen, or numeric-aware for SITE (GraphGroupOrder).
+        return GraphGroupOrder.Arrange(series, byNumber, missing, group?.Column, static item => item.Label);
     }
 
-    // The labels of a numeric group column's groups across every variable, in the order they are drawn: every value a
-    // kept observation has, from the smallest up, then "(Missing)" if any kept observation has none. Empty for a text
-    // group column, whose groups keep the order they are first observed in.
+    // The labels of a numeric (or SITE text) group column's groups across every variable, in the order they are drawn.
     private static IEnumerable<string> NumericGroupLabels(MultiVariableGraphData data, CancellationToken cancellationToken)
     {
-        if (!data.Variables.Any(variable => variable.Group is NumericGroupData))
+        var hasNumeric = data.Variables.Any(variable => variable.Group is NumericGroupData);
+        var hasSiteText = !hasNumeric && data.Variables.Any(variable => variable.Group is StringGroupData && GraphGroupOrder.IsSiteColumn(variable.Group.Column));
+        if (!hasNumeric && !hasSiteText)
         {
             return [];
+        }
+
+        if (hasSiteText)
+        {
+            var seen = new List<string>();
+            var seenSet = new HashSet<string>(StringComparer.Ordinal);
+            var anyMissingSite = false;
+            foreach (var variable in data.Variables)
+            {
+                if (variable.Group is not StringGroupData textGroup)
+                {
+                    continue;
+                }
+
+                var values = variable.Values.Span;
+                var groups = textGroup.Values.Span;
+                for (var row = 0; row < variable.Count; row++)
+                {
+                    if ((row & CancellationCheckMask) == 0)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
+
+                    if (!double.IsFinite(values[row]))
+                    {
+                        continue;
+                    }
+
+                    if (textGroup.IsMissing(row))
+                    {
+                        anyMissingSite = true;
+                    }
+                    else if (seenSet.Add(groups[row]!))
+                    {
+                        seen.Add(groups[row]!);
+                    }
+                }
+            }
+
+            if (anyMissingSite)
+            {
+                seen.Add(MissingGroupLabel);
+            }
+
+            var order = GraphGroupOrder.OrderSiteText(seen, anyMissingSite ? seen.Count - 1 : -1);
+            return [.. order.Select(i => seen[i])];
         }
 
         var numbers = new HashSet<double>();
