@@ -41,6 +41,11 @@ public sealed record PowerPointSlideImage
     public string BackgroundHex { get; }
 }
 
+// Options controlling multi-slide batch PowerPoint generation.
+public sealed record BatchPowerPointOptions(
+    int GraphsPerSlide = 4,
+    string? SlideTitle = null);
+
 // Writes a graph into a PowerPoint file.
 public interface IPowerPointGraphExporter
 {
@@ -48,67 +53,164 @@ public interface IPowerPointGraphExporter
     void Save(string path, PowerPointSlideImage image);
 }
 
+// Writes an ordered batch of graphs into a multi-slide PowerPoint file.
+public interface IBatchPowerPointGraphExporter
+{
+    // Writes a multi-slide 16:9 presentation sequentially via providers, atomically replacing path on completion.
+    void SaveBatch(
+        string path,
+        BatchPowerPointOptions options,
+        IReadOnlyList<Func<PowerPointSlideImage>> imageProviders,
+        Action<int, int>? onProgress = null,
+        CancellationToken cancellationToken = default);
+}
+
 // Builds a .pptx with the Open XML SDK: a package of XML parts, so neither PowerPoint nor any other Office component
 // has to be installed.
 //
 // The graph itself arrives as PNG bytes that were already rendered - the exporter never draws a graph - so the picture
 // in the presentation is exactly the picture a PNG export would have written.
-public sealed class PowerPointGraphExporter : IPowerPointGraphExporter
+public sealed class PowerPointGraphExporter : IPowerPointGraphExporter, IBatchPowerPointGraphExporter
 {
     public void Save(string path, PowerPointSlideImage image)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(image);
 
-        using var document = PresentationDocument.Create(path, PresentationDocumentType.Presentation);
+        SaveBatch(path, new BatchPowerPointOptions(GraphsPerSlide: 1), [() => image]);
+    }
+
+    public void SaveBatch(
+        string path,
+        BatchPowerPointOptions options,
+        IReadOnlyList<Func<PowerPointSlideImage>> imageProviders,
+        Action<int, int>? onProgress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(imageProviders);
+        if (imageProviders.Count == 0)
+        {
+            throw new ArgumentException("At least one graph must be provided.", nameof(imageProviders));
+        }
+
+        _ = SlideImageLayout.GridDimensions(options.GraphsPerSlide);
+        var fullPath = Path.GetFullPath(path);
+        var directory = Path.GetDirectoryName(fullPath)
+            ?? throw new ArgumentException("Destination directory could not be determined.", nameof(path));
+        Directory.CreateDirectory(directory);
+
+        var tempPath = Path.Combine(directory, $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            WritePackage(tempPath, options, imageProviders, onProgress, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(tempPath, fullPath, overwrite: true);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(tempPath))
+                {
+                    File.Delete(tempPath);
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    private static void WritePackage(
+        string targetPath,
+        BatchPowerPointOptions options,
+        IReadOnlyList<Func<PowerPointSlideImage>> imageProviders,
+        Action<int, int>? onProgress,
+        CancellationToken cancellationToken)
+    {
+        using var document = PresentationDocument.Create(targetPath, PresentationDocumentType.Presentation);
 
         var presentationPart = document.AddPresentationPart();
         presentationPart.Presentation = new P.Presentation();
 
-        // A presentation is a graph of parts: the slide needs a layout, the layout a master, the master a theme, and
-        // the presentation needs to know about the master and the slide.
-        var slidePart = presentationPart.AddNewPart<SlidePart>("rId2");
-        var layoutPart = slidePart.AddNewPart<SlideLayoutPart>("rId1");
-        var masterPart = layoutPart.AddNewPart<SlideMasterPart>("rId1");
+        var masterPart = presentationPart.AddNewPart<SlideMasterPart>("rId1");
+        var layoutPart = masterPart.AddNewPart<SlideLayoutPart>("rId1");
         var themePart = masterPart.AddNewPart<ThemePart>("rId2");
+        presentationPart.AddPart(themePart, "rId2");
 
-        masterPart.AddPart(layoutPart, "rId1");
-        presentationPart.AddPart(masterPart, "rId1");
-        presentationPart.AddPart(themePart, "rId3");
-
-        var imagePart = slidePart.AddNewPart<ImagePart>("image/png", "rId3");
-        using (var content = new MemoryStream(image.Png, writable: false))
-        {
-            imagePart.FeedData(content);
-        }
-
-        slidePart.Slide = Slide(slidePart.GetIdOfPart(imagePart), image);
         layoutPart.SlideLayout = Layout();
         masterPart.SlideMaster = Master(masterPart.GetIdOfPart(layoutPart));
         themePart.Theme = Theme();
 
+        var slideIdList = new P.SlideIdList();
+        var total = imageProviders.Count;
+        var perSlide = options.GraphsPerSlide;
+        var slideTitle = string.IsNullOrWhiteSpace(options.SlideTitle) ? null : options.SlideTitle.Trim();
+        var hasTitle = slideTitle is not null;
+
+        var slideIndex = 0;
+        for (var offset = 0; offset < total; offset += perSlide)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var countOnSlide = Math.Min(perSlide, total - offset);
+            var slideRelId = $"rId{slideIndex + 3}";
+            var slidePart = presentationPart.AddNewPart<SlidePart>(slideRelId);
+            slidePart.AddPart(layoutPart, "rId1");
+
+            var shapes = new List<OpenXmlElement>(countOnSlide + (hasTitle ? 1 : 0));
+            string? slideBackgroundHex = null;
+
+            for (var slot = 0; slot < countOnSlide; slot++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var image = imageProviders[offset + slot]();
+                slideBackgroundHex ??= image.BackgroundHex;
+
+                var imageRelId = $"rId{slot + 2}";
+                var imagePart = slidePart.AddNewPart<ImagePart>("image/png", imageRelId);
+                using (var content = new MemoryStream(image.Png, writable: false))
+                {
+                    imagePart.FeedData(content);
+                }
+
+                var placement = perSlide == 1 && !hasTitle
+                    ? SlideImageLayout.Fit(SlideImageLayout.SlideWidth, SlideImageLayout.SlideHeight, SlideImageLayout.Margin, image.Width, image.Height)
+                    : SlideImageLayout.FitInGrid(perSlide, slot, hasTitle, image.Width, image.Height);
+
+                shapes.Add(PictureShape((uint)(slot + 2), slidePart.GetIdOfPart(imagePart), placement));
+                onProgress?.Invoke(offset + slot + 1, total);
+            }
+
+            if (hasTitle)
+            {
+                shapes.Insert(0, TitleShape((uint)(countOnSlide + 2), slideTitle!, slideBackgroundHex!));
+            }
+
+            slidePart.Slide = Slide(slideBackgroundHex!, shapes);
+            slideIdList.Append(new P.SlideId { Id = 256U + (uint)slideIndex, RelationshipId = slideRelId });
+            slideIndex++;
+        }
+
         presentationPart.Presentation.Append(
             new P.SlideMasterIdList(new P.SlideMasterId { Id = 2147483648U, RelationshipId = "rId1" }),
-            new P.SlideIdList(new P.SlideId { Id = 256U, RelationshipId = "rId2" }),
+            slideIdList,
             new P.SlideSize { Cx = (int)SlideImageLayout.SlideWidth, Cy = (int)SlideImageLayout.SlideHeight },
             new P.NotesSize { Cx = 6858000, Cy = 9144000 });
 
         presentationPart.Presentation.Save();
     }
 
-    // The one slide: the graph image, in its own proportions, in the middle, on a background that matches it.
-    private static P.Slide Slide(string imageRelationshipId, PowerPointSlideImage image)
-    {
-        var placement = SlideImageLayout.Fit(
-            SlideImageLayout.SlideWidth,
-            SlideImageLayout.SlideHeight,
-            SlideImageLayout.Margin,
-            image.Width,
-            image.Height);
-
-        var picture = new P.Picture(
+    private static P.Picture PictureShape(uint shapeId, string imageRelationshipId, SlideImagePlacement placement) =>
+        new(
             new P.NonVisualPictureProperties(
-                new P.NonVisualDrawingProperties { Id = 2U, Name = "Graph" },
+                new P.NonVisualDrawingProperties { Id = shapeId, Name = $"Graph {shapeId - 1}" },
                 new P.NonVisualPictureDrawingProperties(new A.PictureLocks { NoChangeAspect = true }),
                 new P.ApplicationNonVisualDrawingProperties()),
             new P.BlipFill(
@@ -120,14 +222,50 @@ public sealed class PowerPointGraphExporter : IPowerPointGraphExporter
                     new A.Extents { Cx = placement.Width, Cy = placement.Height }),
                 new A.PresetGeometry(new A.AdjustValueList()) { Preset = A.ShapeTypeValues.Rectangle }));
 
-        return new P.Slide(
+    private static P.Shape TitleShape(uint shapeId, string title, string backgroundHex)
+    {
+        var textColor = IsDarkBackground(backgroundHex) ? "F2F2F2" : "1F1F1F";
+        return new P.Shape(
+            new P.NonVisualShapeProperties(
+                new P.NonVisualDrawingProperties { Id = shapeId, Name = "Slide Title" },
+                new P.NonVisualShapeDrawingProperties(new A.ShapeLocks { NoGrouping = true }),
+                new P.ApplicationNonVisualDrawingProperties(new P.PlaceholderShape { Type = P.PlaceholderValues.Title })),
+            new P.ShapeProperties(
+                new A.Transform2D(
+                    new A.Offset { X = SlideImageLayout.Margin, Y = SlideImageLayout.Margin },
+                    new A.Extents { Cx = SlideImageLayout.SlideWidth - (2 * SlideImageLayout.Margin), Cy = SlideImageLayout.TitleHeight }),
+                new A.PresetGeometry(new A.AdjustValueList()) { Preset = A.ShapeTypeValues.Rectangle },
+                new A.NoFill()),
+            new P.TextBody(
+                new A.BodyProperties { Wrap = A.TextWrappingValues.Square, Anchor = A.TextAnchoringTypeValues.Center },
+                new A.ListStyle(),
+                new A.Paragraph(
+                    new A.Run(
+                        new A.RunProperties(new A.SolidFill(new A.RgbColorModelHex { Val = textColor })) { FontSize = 2000, Bold = true },
+                        new A.Text(title)))));
+    }
+
+    private static bool IsDarkBackground(string hex)
+    {
+        if (hex.Length != 6
+            || !byte.TryParse(hex[..2], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var r)
+            || !byte.TryParse(hex[2..4], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var g)
+            || !byte.TryParse(hex[4..6], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var b))
+        {
+            return false;
+        }
+
+        return (0.299 * r + 0.587 * g + 0.114 * b) < 128.0;
+    }
+
+    private static P.Slide Slide(string backgroundHex, IReadOnlyList<OpenXmlElement> shapes) =>
+        new(
             new P.CommonSlideData(
                 new P.Background(new P.BackgroundProperties(
-                    new A.SolidFill(new A.RgbColorModelHex { Val = image.BackgroundHex }),
+                    new A.SolidFill(new A.RgbColorModelHex { Val = backgroundHex }),
                     new A.EffectList())),
-                ShapeTree(picture)),
+                ShapeTree([.. shapes])),
             new P.ColorMapOverride(new A.MasterColorMapping()));
-    }
 
     private static P.SlideLayout Layout() =>
         new(

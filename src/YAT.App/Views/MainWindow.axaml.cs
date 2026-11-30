@@ -6,6 +6,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using YAT.app.Composition;
+using YAT.app.Graphs.Export;
 using YAT.app.ViewModels;
 
 namespace YAT.app.Views;
@@ -361,6 +362,24 @@ public partial class MainWindow : Window
             e.Handled = true;
             BeginGraphRename(item);
         }
+    }
+
+    private async void OnExportPptxClick(object? sender, RoutedEventArgs e)
+    {
+        if (_openGraphs is null || !_openGraphs.HasGraphs)
+        {
+            return;
+        }
+
+        var dialog = new BatchPowerPointExportWindow();
+        var vm = new BatchPowerPointExportViewModel(
+            _openGraphs.Items,
+            new GraphExportService(),
+            new PowerPointGraphExporter(),
+            new BatchPowerPointExportWindow.DialogHost(dialog));
+        vm.RequestClose += (_, _) => dialog.Close();
+        dialog.DataContext = vm;
+        await dialog.ShowDialog(this);
     }
 
     private void OnGraphMenuActivateClick(object? sender, RoutedEventArgs e)

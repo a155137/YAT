@@ -328,8 +328,9 @@
                                 Grid.Column="1"
                                 Classes="yat-graph-toolbar-btn"
                                 Content="PPTX"
-                                IsEnabled="False"
-                                ToolTip.Tip="Export PPTX (reserved for batch PowerPoint export)" />
+                                IsEnabled="{Binding HasGraphs}"
+                                Click="OnExportPptxClick"
+                                ToolTip.Tip="Export Selected Graphs to PowerPoint..." />
                         <Button x:Name="CloseAllGraphsButton"
                                 Grid.Column="2"
                                 Classes="yat-graph-toolbar-btn"

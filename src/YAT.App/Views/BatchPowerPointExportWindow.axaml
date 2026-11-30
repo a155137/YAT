@@ -1,0 +1,147 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:exp="using:YAT.app.Graphs.Export"
+        x:Class="YAT.app.Views.BatchPowerPointExportWindow"
+        x:DataType="exp:BatchPowerPointExportViewModel"
+        Title="Batch PowerPoint Export"
+        Width="520" Height="560"
+        MinWidth="460" MinHeight="480"
+        WindowStartupLocation="CenterOwner"
+        CanResize="True">
+
+    <Grid RowDefinitions="Auto,*,Auto,Auto,Auto" Margin="16" RowSpacing="12">
+        <StackPanel Grid.Row="0" Spacing="2">
+            <TextBlock Text="Export Open Graphs to PowerPoint (.pptx)"
+                       FontSize="16"
+                       FontWeight="SemiBold" />
+            <TextBlock Text="{Binding SummaryText}"
+                       FontSize="12"
+                       Opacity="0.75" />
+        </StackPanel>
+
+        <Border Grid.Row="1"
+                BorderThickness="1"
+                CornerRadius="4"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
+                Padding="6">
+            <DockPanel>
+                <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6" Margin="4,2,4,6">
+                    <TextBlock Text="Graphs (in Graph Manager order)"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               VerticalAlignment="Center" />
+                    <Button x:Name="SelectAllButton"
+                            Grid.Column="1"
+                            Content="Select All"
+                            Padding="8,3"
+                            FontSize="12"
+                            Command="{Binding SelectAllCommand}" />
+                    <Button x:Name="ClearSelectionButton"
+                            Grid.Column="2"
+                            Content="Clear"
+                            Padding="8,3"
+                            FontSize="12"
+                            Command="{Binding ClearSelectionCommand}" />
+                </Grid>
+
+                <ListBox x:Name="ExportGraphsList"
+                         ItemsSource="{Binding Items}"
+                         Background="Transparent"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate x:DataType="exp:BatchGraphSelectionItem">
+                            <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}" Margin="2,2">
+                                <StackPanel Spacing="1">
+                                    <TextBlock Text="{Binding Title}"
+                                               FontSize="13"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding MetadataSummary}"
+                                               FontSize="11"
+                                               Opacity="0.65"
+                                               TextTrimming="CharacterEllipsis"
+                                               IsVisible="{Binding MetadataSummary, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                </StackPanel>
+                            </CheckBox>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </DockPanel>
+        </Border>
+
+        <Grid Grid.Row="2" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="12" RowSpacing="8">
+            <StackPanel Grid.Row="0" Grid.Column="0" Spacing="4">
+                <TextBlock Text="Layout (16:9)" FontSize="12" FontWeight="SemiBold" />
+                <ComboBox x:Name="LayoutComboBox"
+                          HorizontalAlignment="Stretch"
+                          ItemsSource="{Binding LayoutOptions}"
+                          SelectedItem="{Binding SelectedLayout, Mode=TwoWay}"
+                          IsEnabled="{Binding !IsExporting}">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate x:DataType="exp:BatchSlideLayoutOption">
+                            <TextBlock Text="{Binding Label}" />
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
+            </StackPanel>
+
+            <StackPanel Grid.Row="0" Grid.Column="1" Spacing="4">
+                <TextBlock Text="Graph Theme" FontSize="12" FontWeight="SemiBold" />
+                <ComboBox x:Name="ThemeComboBox"
+                          HorizontalAlignment="Stretch"
+                          ItemsSource="{Binding ThemeOptions}"
+                          SelectedItem="{Binding SelectedTheme, Mode=TwoWay}"
+                          IsEnabled="{Binding !IsExporting}">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate x:DataType="exp:BatchThemeOption">
+                            <TextBlock Text="{Binding Label}" />
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
+            </StackPanel>
+
+            <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Spacing="4">
+                <TextBlock Text="Slide Title (optional)" FontSize="12" FontWeight="SemiBold" />
+                <TextBox x:Name="SlideTitleTextBox"
+                         PlaceholderText="Leave blank for no slide title"
+                         Text="{Binding SlideTitle, Mode=TwoWay}"
+                         IsEnabled="{Binding !IsExporting}" />
+            </StackPanel>
+
+            <CheckBox x:Name="OpenAfterExportCheckBox"
+                      Grid.Row="2" Grid.ColumnSpan="2"
+                      Content="Open PowerPoint after export"
+                      IsChecked="{Binding OpenAfterExport, Mode=TwoWay}"
+                      IsEnabled="{Binding !IsExporting}" />
+        </Grid>
+
+        <StackPanel Grid.Row="3" Spacing="4" IsVisible="{Binding IsExporting}">
+            <ProgressBar Minimum="0"
+                         Maximum="{Binding TotalToExport}"
+                         Value="{Binding ExportedCount}"
+                         Height="6" />
+            <TextBlock Text="{Binding StatusText}" FontSize="12" Opacity="0.8" />
+        </StackPanel>
+
+        <Grid Grid.Row="4" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+            <TextBlock Grid.Column="0"
+                       Text="{Binding StatusText}"
+                       FontSize="12"
+                       Opacity="0.75"
+                       VerticalAlignment="Center"
+                       IsVisible="{Binding !IsExporting}" />
+            <Button x:Name="ExportButton"
+                    Grid.Column="1"
+                    Content="Export..."
+                    Padding="16,6"
+                    Classes="accent"
+                    IsDefault="True"
+                    Command="{Binding ExportCommand}" />
+            <Button x:Name="CancelButton"
+                    Grid.Column="2"
+                    Content="Cancel"
+                    Padding="16,6"
+                    IsCancel="True"
+                    Command="{Binding CancelCommand}" />
+        </Grid>
+    </Grid>
+</Window>
