@@ -21,7 +21,6 @@ public sealed class WorksheetGridRenderingTests
         var clipboard = new FakeClipboard();
         var session = root.CreateMainWindowSession(projectSession, clipboard, clipboard);
         var vm = root.CreateMainWindowViewModel(session);
-        vm.UseMetadataOnlyGridLoad = true;
         var coordinator = new WorksheetViewportDataCoordinator(session);
         var bridge = new WorksheetViewportSessionBridge(vm, session, coordinator);
 

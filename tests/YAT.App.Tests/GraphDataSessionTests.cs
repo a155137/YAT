@@ -103,9 +103,9 @@ public class GraphDataSessionTests
         Assert.Equal("Reg1", data.X.Name);
         Assert.Equal("Reg2", data.Y.Name);
 
-        // The values stay in the graph data: the view model still holds only one page of display text.
+        // The values stay in the graph data: the view model still holds only page metadata.
         Assert.Equal(3, runtime.Project.TotalRowCount);
-        Assert.Equal(3, runtime.Project.GridRows.Count);
+        Assert.Equal(3, runtime.Project.GridPageRowCount);
     }
 
     [Theory]

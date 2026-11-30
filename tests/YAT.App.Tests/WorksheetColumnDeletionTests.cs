@@ -37,7 +37,8 @@ public class WorksheetColumnDeletionTests
 
         public string[] Headers => ViewModel.GridColumns.Select(column => column.Name).ToArray();
 
-        public string[][] Cells => ViewModel.GridRows.Select(row => row.Cells.ToArray()).ToArray();
+        public Task<string[][]> ReadCellsAsync() =>
+            WorksheetTestReader.ReadFormattedRowsAsync(ViewModel, Token);
 
         public async Task StartAsync(string? pastedText = CanonicalText)
         {
@@ -83,7 +84,7 @@ public class WorksheetColumnDeletionTests
         Assert.Equal(
             [idsBefore["No"], idsBefore["Bin"], idsBefore["Reg1"], idsBefore["Reg2"]],
             runtime.ViewModel.GridColumns.Select(column => column.ColumnId));
-        Assert.Equal([["1", "1", "5", "0.132"], ["2", "2", "7", "0.157"], ["3", "1", "2", "0.122"]], runtime.Cells);
+        Assert.Equal([["1", "1", "5", "0.132"], ["2", "2", "7", "0.157"], ["3", "1", "2", "0.122"]], await runtime.ReadCellsAsync());
         Assert.Equal(["No", "Bin", "Reg1", "Reg2"], runtime.ViewModel.SelectedWorksheetColumns!.Select(column => column.Name));
         Assert.Equal("3 rows · 4 columns", runtime.ViewModel.SelectedWorksheetSummary);
         Assert.Null(runtime.ViewModel.ErrorMessage);
@@ -135,7 +136,7 @@ public class WorksheetColumnDeletionTests
         await runtime.DeleteSelectedAsync();
 
         Assert.Equal(2, runtime.ViewModel.TotalRowCount);
-        Assert.Equal(2, runtime.ViewModel.GridRows.Count);
+        Assert.Equal(2, runtime.ViewModel.GridPageRowCount);
     }
 
     [Fact]
@@ -148,7 +149,7 @@ public class WorksheetColumnDeletionTests
         await runtime.DeleteSelectedAsync();
 
         Assert.Empty(runtime.ViewModel.GridColumns);
-        Assert.Empty(runtime.ViewModel.GridRows);
+        Assert.Equal(0, runtime.ViewModel.GridPageRowCount);
         Assert.False(runtime.ViewModel.HasGridColumns);
         Assert.Equal(0, runtime.ViewModel.TotalRowCount);
         Assert.Equal("0 rows · 0 columns", runtime.ViewModel.SelectedWorksheetSummary);
@@ -167,7 +168,7 @@ public class WorksheetColumnDeletionTests
         await runtime.PasteAsync("Vth\n0.45\n");
 
         Assert.Equal(["No", "Bin", "Vth", "Reg2"], runtime.Headers);
-        Assert.Equal(["1", "1", "0.45", "0.132"], runtime.Cells[0]);
+        Assert.Equal(["1", "1", "0.45", "0.132"], (await runtime.ReadCellsAsync())[0]);
         Assert.Equal("Vth", runtime.ViewModel.ActiveColumn?.Name);
     }
 

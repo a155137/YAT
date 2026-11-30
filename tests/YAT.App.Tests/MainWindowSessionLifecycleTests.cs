@@ -113,7 +113,7 @@ public class MainWindowSessionLifecycleTests
 
         await runtime.PasteAsync("Lot\nA\n");
         runtime.Modifications = 0;
-        await runtime.Session.LoadWorksheetPageAsync(worksheetId, 0, Token);
+        await runtime.Session.LoadWorksheetPageMetadataAsync(worksheetId, 0, Token);
         await runtime.Session.LoadProjectAsync(Token);
         runtime.ViewModel.SelectColumn(runtime.ViewModel.SelectedWorksheetColumns![0].Id);
         await runtime.ViewModel.CopySelectedColumnsCommand.ExecuteAsync(null);
@@ -129,7 +129,7 @@ public class MainWindowSessionLifecycleTests
         var worksheetId = runtime.ViewModel.SelectedWorksheet!.Id;
 
         await runtime.Session.SuspendAsync(Token);
-        var page = runtime.Session.LoadWorksheetPageAsync(worksheetId, 0, Token);
+        var page = runtime.Session.LoadWorksheetPageMetadataAsync(worksheetId, 0, Token);
         await Task.Delay(100, Token);
 
         Assert.False(page.IsCompleted);
@@ -150,7 +150,7 @@ public class MainWindowSessionLifecycleTests
         runtime.Session.Retire();
 
         await Assert.ThrowsAsync<ProjectSessionClosedException>(() => waiting);
-        await Assert.ThrowsAsync<ProjectSessionClosedException>(() => runtime.Session.LoadWorksheetPageAsync(worksheetId, 0, Token));
+        await Assert.ThrowsAsync<ProjectSessionClosedException>(() => runtime.Session.LoadWorksheetPageMetadataAsync(worksheetId, 0, Token));
         await Assert.ThrowsAsync<ProjectSessionClosedException>(() => runtime.Session.SuspendAsync(Token));
         runtime.Clipboard.Text = "Lot\nA\n";
         await Assert.ThrowsAsync<ProjectSessionClosedException>(() => runtime.Session.PasteFromClipboardAsync(worksheetId, null, Token));

@@ -398,7 +398,8 @@ public class ProjectLifecycleTests
         Assert.Same(opened.Worksheets[0], opened.SelectedWorksheet);
         Assert.Equal(["Lot", "Vth"], opened.GridColumns.Select(column => column.Name));
         Assert.Equal(2, opened.TotalRowCount);
-        Assert.Equal(["A02", ""], opened.GridRows[1].Cells);
+        var openedRows = await WorksheetTestReader.ReadFormattedRowsAsync(runtime.Lifecycle.CurrentSession!, opened, Token);
+        Assert.Equal(["A02", ""], openedRows[1]);
         Assert.Null(opened.ErrorMessage);
         Assert.Empty(opened.SelectedColumns);
         Assert.Null(opened.ActiveColumn);
@@ -423,7 +424,8 @@ public class ProjectLifecycleTests
 
         Assert.Empty(runtime.Project.SelectedColumns);
         Assert.Null(runtime.Project.ActiveColumn);
-        Assert.Equal(["B", "1"], runtime.Project.GridRows[0].Cells);
+        var rows = await WorksheetTestReader.ReadFormattedRowsAsync(runtime.Lifecycle.CurrentSession!, runtime.Project, Token);
+        Assert.Equal(["B", "1"], rows[0]);
     }
 
     [Fact]

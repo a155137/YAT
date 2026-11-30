@@ -292,15 +292,6 @@ public sealed class MainWindowSession
                 cancellationToken),
             cancellationToken);
 
-    // Loads one grid page (at most GridPageSize rows) starting at the zero-based rowOffset, off the UI thread.
-    public Task<WorksheetGridPage> LoadWorksheetPageAsync(Guid worksheetId, long rowOffset, CancellationToken cancellationToken) =>
-        RunExclusiveAsync(
-            () => Task.Run(
-                async () => WorksheetGridPage.FromDataPage(
-                    await _dataQuery.GetPageAsync(worksheetId, rowOffset, GridPageSize, cancellationToken)),
-                cancellationToken),
-            cancellationToken);
-
     // Loads page metadata (columns in Index order and row counts) without reading raw cell values, off the UI thread.
     public Task<WorksheetPageMetadata> LoadWorksheetPageMetadataAsync(
         Guid worksheetId,

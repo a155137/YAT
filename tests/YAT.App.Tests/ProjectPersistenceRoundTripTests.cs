@@ -227,7 +227,8 @@ public class ProjectPersistenceRoundTripTests
             Assert.Equal(lotData.Id, reopenedRun.ViewModel.SelectedWorksheet!.Id);
             Assert.Equal(["Lot", "Wafer", "Vth", "Note"], reopenedRun.ViewModel.GridColumns.Select(column => column.Name));
             Assert.Equal(4, reopenedRun.ViewModel.TotalRowCount);
-            Assert.Equal(["", "3", "0.398", "retest"], reopenedRun.ViewModel.GridRows[2].Cells);
+            var rows = await WorksheetTestReader.ReadFormattedRowsAsync(reopenedRun.ViewModel, Token);
+            Assert.Equal(["", "3", "0.398", "retest"], rows[2]);
         }
     }
 

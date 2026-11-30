@@ -183,7 +183,8 @@ public class ColumnSelectionTests
         Assert.Equal(["A", "C", "F", "G"], runtime.Headers);
         Assert.Equal([0, 1, 2, 3], runtime.ViewModel.GridColumns.Select(column => column.Index));
         Assert.Equal(survivors, runtime.ViewModel.GridColumns.Select(column => column.ColumnId));
-        Assert.Equal(["1", "3", "6", "7"], runtime.ViewModel.GridRows[0].Cells);
+        var rows = await WorksheetTestReader.ReadFormattedRowsAsync(runtime.ViewModel, Token);
+        Assert.Equal(["1", "3", "6", "7"], rows[0]);
         Assert.Equal("2 rows · 4 columns", runtime.ViewModel.SelectedWorksheetSummary);
         Assert.Empty(runtime.Selected);
         Assert.Null(runtime.Active);

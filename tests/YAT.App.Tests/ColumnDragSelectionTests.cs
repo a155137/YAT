@@ -220,7 +220,8 @@ public class ColumnDragSelectionTests
 
         Assert.Equal(["A", "B", "G", "H"], runtime.Headers);
         Assert.Equal([0, 1, 2, 3], runtime.ViewModel.GridColumns.Select(column => column.Index));
-        Assert.Equal(["1", "2", "7", "8"], runtime.ViewModel.GridRows[0].Cells);
+        var rows = await WorksheetTestReader.ReadFormattedRowsAsync(runtime.ViewModel, TestContext.Current.CancellationToken);
+        Assert.Equal(["1", "2", "7", "8"], rows[0]);
         Assert.Empty(runtime.Selected);
     }
 

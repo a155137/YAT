@@ -21,14 +21,13 @@ public sealed class MainWindowVirtualizedGridTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task MetadataOnlyGridLoad_DoesNotMaterializeGridRows_AndPreservesSummaryPaginationPasteDeleteAndSwitch()
+    public async Task GridMetadataLoad_PreservesSummaryPaginationPasteDeleteAndSwitch()
     {
         var root = new CompositionRoot(new FixedTimeProvider(Now));
         using var projectSession = root.CreateProjectSession(":memory:");
         var clipboard = new FakeClipboard();
         var session = root.CreateMainWindowSession(projectSession, clipboard, clipboard);
         var viewModel = root.CreateMainWindowViewModel(session);
-        viewModel.UseMetadataOnlyGridLoad = true;
 
         using var coordinator = new WorksheetViewportDataCoordinator(session);
         using var bridge = new WorksheetViewportSessionBridge(viewModel, session, coordinator);
@@ -50,7 +49,6 @@ public sealed class MainWindowVirtualizedGridTests
         await viewModel.PasteCommand.ExecuteAsync(null);
         await WaitUntilIdleAsync(coordinator);
 
-        Assert.Empty(viewModel.GridRows);
         Assert.Equal(cols, viewModel.GridColumns.Count);
         Assert.True(viewModel.HasGridColumns);
         Assert.Equal(520, viewModel.TotalRowCount);
@@ -60,7 +58,6 @@ public sealed class MainWindowVirtualizedGridTests
 
         await viewModel.NextPageCommand.ExecuteAsync(null);
         await WaitUntilIdleAsync(coordinator);
-        Assert.Empty(viewModel.GridRows);
         Assert.Equal(500, viewModel.GridRowOffset);
         Assert.Equal(20, viewModel.GridPageRowCount);
         Assert.Equal("Rows 501–520 of 520", viewModel.GridPageSummary);
@@ -73,13 +70,11 @@ public sealed class MainWindowVirtualizedGridTests
         await viewModel.PasteCommand.ExecuteAsync(null);
         await WaitUntilIdleAsync(coordinator);
         Assert.Equal("Renamed_0", coordinator.Columns[0].Name);
-        Assert.Empty(viewModel.GridRows);
 
         viewModel.SelectColumn(viewModel.GridColumns[0].ColumnId);
         await viewModel.DeleteSelectedColumnsCommand.ExecuteAsync(null);
         await WaitUntilIdleAsync(coordinator);
         Assert.Equal(999, coordinator.Columns.Count);
-        Assert.Empty(viewModel.GridRows);
 
         // Viewport error reporting & clearing without clobbering unrelated errors.
         viewModel.ReportViewportError("Viewport load failed");
@@ -152,7 +147,6 @@ public sealed class MainWindowVirtualizedGridTests
                 startTask.GetAwaiter().GetResult();
 
                 var vm = shell.Project!;
-                Assert.True(vm.UseMetadataOnlyGridLoad);
 
                 const int cols = 1000;
                 const int rows = 520;
@@ -172,7 +166,6 @@ public sealed class MainWindowVirtualizedGridTests
 
                 var gridControl = window.FindControl<VirtualizedWorksheetControl>("VirtualizedWorksheetGrid")!;
                 Assert.True(gridControl.IsVisible);
-                Assert.Empty(vm.GridRows);
 
                 for (var i = 0; i < 100 && window.ViewportCoordinator!.IsBusy; i++)
                 {

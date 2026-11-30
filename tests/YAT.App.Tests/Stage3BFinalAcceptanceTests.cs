@@ -30,14 +30,13 @@ public sealed class Stage3BFinalAcceptanceTests
     }
 
     [Fact]
-    public async Task SkiaPathAndLegacyPathNeverLoadConcurrently_AndCleanupRunsOnSwitchAndClose()
+    public async Task GridMetadataLoad_UpdatesColumnsAndPageSummaryAfterPaste()
     {
         var root = new CompositionRoot(new FixedTimeProvider(Now));
         using var projectSession = root.CreateProjectSession(":memory:");
         var clipboard = new FakeClipboard();
         var session = root.CreateMainWindowSession(projectSession, clipboard, clipboard);
         var vm = root.CreateMainWindowViewModel(session);
-        vm.UseMetadataOnlyGridLoad = true;
 
         await vm.CreateDefaultWorkspaceAsync();
         await vm.GridLoadTask;
@@ -45,14 +44,12 @@ public sealed class Stage3BFinalAcceptanceTests
         clipboard.Text = "A\tB\n1\t2\n3\t4\n";
         await vm.PasteCommand.ExecuteAsync(null);
 
-        Assert.True(vm.UseMetadataOnlyGridLoad);
-        Assert.Empty(vm.GridRows);
         Assert.Equal(2, vm.GridColumns.Count);
         Assert.Equal("Rows 1–2 of 2", vm.GridPageSummary);
     }
 
     [Fact(Explicit = true)]
-    public void RealMainWindow20kE2EAcceptanceAndLegacyComparison()
+    public void RealMainWindow20kE2EAcceptance()
     {
         Exception? threadError = null;
         var lines = new List<string>();
@@ -89,7 +86,6 @@ public sealed class Stage3BFinalAcceptanceTests
                 startTask.GetAwaiter().GetResult();
 
                 var vm = shell.Project!;
-                Assert.True(vm.UseMetadataOnlyGridLoad);
                 var gridControl = window.FindControl<VirtualizedWorksheetControl>("VirtualizedWorksheetGrid")!;
 
                 // 1. 20k × 100 initial paste
@@ -99,7 +95,6 @@ public sealed class Stage3BFinalAcceptanceTests
                 RunAsync(vm.PasteCommand.ExecuteAsync(null));
                 paste100Sw.Stop();
                 WaitCoordinator(window.ViewportCoordinator!);
-                Assert.Empty(vm.GridRows);
                 Assert.Equal(20_000, vm.TotalRowCount);
                 Assert.Equal(100, vm.GridColumns.Count);
                 var metrics100 = MeasureScroll(window, gridControl, 100);
@@ -116,7 +111,6 @@ public sealed class Stage3BFinalAcceptanceTests
                 RunAsync(vm.PasteCommand.ExecuteAsync(null));
                 paste500Sw.Stop();
                 WaitCoordinator(window.ViewportCoordinator!);
-                Assert.Empty(vm.GridRows);
                 Assert.Equal(20_000, vm.TotalRowCount);
                 Assert.Equal(500, vm.GridColumns.Count);
                 var metrics500 = MeasureScroll(window, gridControl, 500);
@@ -129,7 +123,6 @@ public sealed class Stage3BFinalAcceptanceTests
                 WaitCoordinator(window.ViewportCoordinator!);
                 Assert.Equal("H2_0", window.ViewportCoordinator!.Columns[0].Name);
                 Assert.Equal("H2_499", window.ViewportCoordinator.Columns[499].Name);
-                Assert.Empty(vm.GridRows);
 
                 // 4. 20k × 500 same-schema overwrite (overwrite from col 0 with same headers)
                 vm.SelectColumn(vm.GridColumns[0].ColumnId);
@@ -137,7 +130,6 @@ public sealed class Stage3BFinalAcceptanceTests
                 RunAsync(vm.PasteCommand.ExecuteAsync(null));
                 WaitCoordinator(window.ViewportCoordinator!);
                 Assert.Equal("H2_0", window.ViewportCoordinator.Columns[0].Name);
-                Assert.Empty(vm.GridRows);
 
                 // 5. Interactions: selection (click, Ctrl, Shift), resize, Copy, Delete, Pagination, Keyboard Focus
                 var cols = vm.GridColumns;
@@ -199,7 +191,6 @@ public sealed class Stage3BFinalAcceptanceTests
 
                 var reopenedVm = reopenShell.Project!;
                 Assert.Equal(20_000, reopenedVm.TotalRowCount);
-                Assert.Empty(reopenedVm.GridRows);
 
                 reopenWindow.Close();
                 PumpUntil(() => !reopenWindow.IsVisible);

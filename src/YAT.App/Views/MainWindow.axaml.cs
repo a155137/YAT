@@ -165,7 +165,6 @@ public partial class MainWindow : Window
         _openGraphs = _shell?.OpenGraphs;
         if (_shell is not null)
         {
-            _shell.UseMetadataOnlyGridLoad = true;
             _shell.PropertyChanged += OnShellPropertyChanged;
         }
 
@@ -231,7 +230,6 @@ public partial class MainWindow : Window
         if (_viewModel is not null)
         {
             _viewModel.PropertyChanged += OnViewModelPropertyChanged;
-            _viewModel.UseMetadataOnlyGridLoad = true;
             _viewportCoordinator = new WorksheetViewportDataCoordinator(_viewModel.Session);
             _viewportCoordinator.ViewportDataChanged += OnViewportDataChanged;
             _viewportBridge = new WorksheetViewportSessionBridge(_viewModel, _viewModel.Session, _viewportCoordinator);

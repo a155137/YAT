@@ -61,7 +61,8 @@ public class WorksheetGridTests
             await ViewModel.GridLoadTask;
         }
 
-        public string[][] Cells => ViewModel.GridRows.Select(row => row.Cells.ToArray()).ToArray();
+        public Task<string[][]> ReadCellsAsync() =>
+            WorksheetTestReader.ReadFormattedRowsAsync(ViewModel, Token);
 
         public string[] Headers => ViewModel.GridColumns.Select(column => column.Name).ToArray();
 
@@ -82,8 +83,9 @@ public class WorksheetGridTests
         Assert.Equal(["No", "Bin", "SITE", "Reg1", "Reg2"], runtime.Headers);
         Assert.Equal(
             [["1", "1", "1", "5", "0.132"], ["2", "2", "2", "7", "0.157"], ["3", "1", "3", "2", "0.122"]],
-            runtime.Cells);
-        Assert.Equal([1L, 2L, 3L], runtime.ViewModel.GridRows.Select(row => row.RowNumber));
+            await runtime.ReadCellsAsync());
+        Assert.Equal(0, runtime.ViewModel.GridRowOffset);
+        Assert.Equal(3, runtime.ViewModel.GridPageRowCount);
         Assert.Equal(3, runtime.ViewModel.TotalRowCount);
         Assert.Equal("3 rows · 5 columns", runtime.ViewModel.SelectedWorksheetSummary);
         Assert.Equal("Rows 1–3 of 3", runtime.ViewModel.GridPageSummary);
@@ -99,7 +101,7 @@ public class WorksheetGridTests
         await runtime.StartAsync();
 
         Assert.Empty(runtime.ViewModel.GridColumns);
-        Assert.Empty(runtime.ViewModel.GridRows);
+        Assert.Equal(0, runtime.ViewModel.GridPageRowCount);
         Assert.False(runtime.ViewModel.HasGridColumns);
         Assert.Equal(0, runtime.ViewModel.TotalRowCount);
         Assert.Equal("No rows", runtime.ViewModel.GridPageSummary);
@@ -128,7 +130,7 @@ public class WorksheetGridTests
 
         Assert.Equal(["No", "Bin", "Temp", "Reg1"], runtime.Headers);
         Assert.Equal([0, 1, 4, 5], runtime.ViewModel.GridColumns.Select(column => column.Index));
-        Assert.Equal(["1", "1", "", "5"], Assert.Single(runtime.Cells));
+        Assert.Equal(["1", "1", "", "5"], Assert.Single(await runtime.ReadCellsAsync()));
     }
 
     // 8
@@ -148,7 +150,7 @@ public class WorksheetGridTests
             runtime.ViewModel.GridColumns.Select(column => column.DataType));
         Assert.Equal(
             [["1.5", " N 1 ", "1.57E-06"], ["", "", ""], ["-23", "abc", "2500"]],
-            runtime.Cells);
+            await runtime.ReadCellsAsync());
     }
 
     // 6
@@ -163,7 +165,7 @@ public class WorksheetGridTests
         await runtime.PasteAsync("X\n9\n");
 
         Assert.Equal(["X", "B"], runtime.Headers);
-        Assert.Equal([["9", "2"], ["", "4"], ["", "6"]], runtime.Cells);
+        Assert.Equal([["9", "2"], ["", "4"], ["", "6"]], await runtime.ReadCellsAsync());
         Assert.Equal(3, runtime.ViewModel.TotalRowCount);
     }
 
@@ -176,29 +178,28 @@ public class WorksheetGridTests
         await runtime.PasteAsync("Reg\n" + string.Join("\n", Enumerable.Range(1, 1200)) + "\n");
 
         Assert.Equal(1200, runtime.ViewModel.TotalRowCount);
-        Assert.Equal(500, runtime.ViewModel.GridRows.Count);
+        Assert.Equal(500, runtime.ViewModel.GridPageRowCount);
         Assert.Equal($"Rows 1–500 of {Numbers(1200)}", runtime.ViewModel.GridPageSummary);
         Assert.False(runtime.ViewModel.PreviousPageCommand.CanExecute(null));
         Assert.True(runtime.ViewModel.NextPageCommand.CanExecute(null));
 
         await runtime.ViewModel.NextPageCommand.ExecuteAsync(null);
 
-        Assert.Equal(500, runtime.ViewModel.GridRows.Count);
+        Assert.Equal(500, runtime.ViewModel.GridPageRowCount);
         Assert.Equal(500, runtime.ViewModel.GridRowOffset);
-        Assert.Equal(501, runtime.ViewModel.GridRows[0].RowNumber);
-        Assert.Equal("501", runtime.ViewModel.GridRows[0].Cells[0]);
+        Assert.Equal("501", (await runtime.ReadCellsAsync())[0][0]);
         Assert.Equal($"Rows 501–{Numbers(1000)} of {Numbers(1200)}", runtime.ViewModel.GridPageSummary);
 
         await runtime.ViewModel.NextPageCommand.ExecuteAsync(null);
 
-        Assert.Equal(200, runtime.ViewModel.GridRows.Count);
-        Assert.Equal("1200", runtime.ViewModel.GridRows[^1].Cells[0]);
+        Assert.Equal(200, runtime.ViewModel.GridPageRowCount);
+        Assert.Equal("1200", (await runtime.ReadCellsAsync())[^1][0]);
         Assert.False(runtime.ViewModel.NextPageCommand.CanExecute(null));
 
         await runtime.ViewModel.PreviousPageCommand.ExecuteAsync(null);
 
         Assert.Equal(500, runtime.ViewModel.GridRowOffset);
-        Assert.Equal(500, runtime.ViewModel.GridRows.Count);
+        Assert.Equal(500, runtime.ViewModel.GridPageRowCount);
     }
 
     [Fact]
@@ -213,7 +214,7 @@ public class WorksheetGridTests
         await runtime.PasteAsync("Bin\n1\n");
 
         Assert.Equal(0, runtime.ViewModel.GridRowOffset);
-        Assert.Equal(["1", "1"], runtime.Cells[0]);
+        Assert.Equal(["1", "1"], (await runtime.ReadCellsAsync())[0]);
     }
 
     // 10
@@ -227,7 +228,7 @@ public class WorksheetGridTests
 
         var sheet2 = await runtime.CreateWorksheetAsync("Sheet2");
         Assert.Empty(runtime.ViewModel.GridColumns);
-        Assert.Empty(runtime.ViewModel.GridRows);
+        Assert.Equal(0, runtime.ViewModel.GridPageRowCount);
         Assert.Equal(0, runtime.ViewModel.TotalRowCount);
 
         await runtime.PasteAsync("Lot\nN123\n");
@@ -235,11 +236,11 @@ public class WorksheetGridTests
 
         await runtime.SelectAsync(sheet1);
         Assert.Equal(["No", "SITE"], runtime.Headers);
-        Assert.Equal([["1", "1"], ["2", "2"]], runtime.Cells);
+        Assert.Equal([["1", "1"], ["2", "2"]], await runtime.ReadCellsAsync());
         Assert.Equal(2, runtime.ViewModel.TotalRowCount);
 
         await runtime.SelectAsync(sheet2);
-        Assert.Equal([["N123"]], runtime.Cells);
+        Assert.Equal([["N123"]], await runtime.ReadCellsAsync());
         Assert.Equal(1, runtime.ViewModel.TotalRowCount);
     }
 
@@ -253,7 +254,7 @@ public class WorksheetGridTests
         await runtime.SelectAsync(null!);
 
         Assert.Empty(runtime.ViewModel.GridColumns);
-        Assert.Empty(runtime.ViewModel.GridRows);
+        Assert.Equal(0, runtime.ViewModel.GridPageRowCount);
         Assert.Equal(0, runtime.ViewModel.TotalRowCount);
     }
 
@@ -273,7 +274,7 @@ public class WorksheetGridTests
 
         Assert.Equal(["No", "Wafer", "Die", "Reg1", "Reg2"], runtime.Headers);
         Assert.Equal(bin.ColumnId, runtime.ViewModel.GridColumns[1].ColumnId);
-        Assert.Equal(["1", "7", "8", "5", "0.132"], runtime.Cells[0]);
+        Assert.Equal(["1", "7", "8", "5", "0.132"], (await runtime.ReadCellsAsync())[0]);
         Assert.Equal(bin.ColumnId, runtime.ViewModel.ActiveColumn?.Id);
 
         // Ctrl+Click on the only selected column clears the selection; unknown ids change nothing.
@@ -298,7 +299,7 @@ public class WorksheetGridTests
 
         Assert.Null(runtime.ViewModel.ErrorMessage);
         Assert.Equal(["No", "Vth"], runtime.Headers);
-        Assert.Equal([["1", ""], ["2", ""]], runtime.Cells);
+        Assert.Equal([["1", ""], ["2", ""]], await runtime.ReadCellsAsync());
     }
 
     [Theory]
@@ -325,20 +326,26 @@ public class WorksheetGridTests
         await runtime.StartAsync();
 
         Assert.Equal("The worksheet data could not be loaded.", runtime.ViewModel.ErrorMessage);
-        Assert.Empty(runtime.ViewModel.GridRows);
+        Assert.Equal(0, runtime.ViewModel.GridPageRowCount);
         Assert.False(runtime.ViewModel.IsGridLoading);
     }
 
     // 13
     [Fact]
-    public void GridStateIsDisplayTextOnly()
+    public void GridStateIsMetadataDescriptorOnly()
     {
         Assert.Equal(
-            [("Cells", typeof(IReadOnlyList<string>)), ("RowNumber", typeof(long))],
-            typeof(WorksheetGridRow).GetProperties()
+            [
+                ("ColumnId", typeof(Guid)),
+                ("DataType", typeof(YAT.Domain.Enums.WorksheetDataType)),
+                ("Index", typeof(int)),
+                ("Name", typeof(string))
+            ],
+            typeof(WorksheetGridColumn).GetProperties()
                 .Where(property => property.Name != "EqualityContract")
                 .Select(property => (property.Name, property.PropertyType))
                 .OrderBy(property => property.Name, StringComparer.Ordinal));
         Assert.Equal(500, MainWindowSession.GridPageSize);
+        Assert.Equal(64, MainWindowSession.MaxWindowColumnCount);
     }
 }

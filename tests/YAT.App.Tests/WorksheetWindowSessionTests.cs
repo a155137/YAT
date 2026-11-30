@@ -12,7 +12,7 @@ public class WorksheetWindowSessionTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task SessionLoadsMetadataAndColumnWindow_PreservingLegacyPageAndLifecycle()
+    public async Task SessionLoadsMetadataAndColumnWindow_PreservingCancellationAndLifecycle()
     {
         var compositionRoot = new CompositionRoot(new FixedTimeProvider(Now));
         using var projectSession = compositionRoot.CreateProjectSession(":memory:");
@@ -42,11 +42,6 @@ public class WorksheetWindowSessionTests
         Assert.Equal(["C", "A"], window.Columns.Select(c => c.Column.Name));
         Assert.Equal([null, 3.5d], Assert.IsType<NumericRawDataColumn>(window.Columns[0].Values).Values);
         Assert.Equal([1d, 2d], Assert.IsType<NumericRawDataColumn>(window.Columns[1].Values).Values);
-
-        // Legacy LoadWorksheetPageAsync continues to return formatted rows.
-        var legacy = await session.LoadWorksheetPageAsync(worksheetId, 0, Token);
-        Assert.Equal(["1", "Hello", ""], legacy.Rows[0].Cells);
-        Assert.Equal(["2", "", "3.5"], legacy.Rows[1].Cells);
 
         // Cancellation is respected.
         using var cts = new CancellationTokenSource();

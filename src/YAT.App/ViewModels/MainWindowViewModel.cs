@@ -50,8 +50,6 @@ public partial class MainWindowViewModel : ViewModelBase
 
     internal MainWindowSession Session => _session;
 
-    public bool UseMetadataOnlyGridLoad { get; internal set; }
-
     internal void ReportViewportError(string? message)
     {
         if (!string.IsNullOrEmpty(message))
@@ -216,10 +214,6 @@ public partial class MainWindowViewModel : ViewModelBase
 
     public bool HasGridColumns => GridColumns.Count > 0;
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(GridPageSummary))]
-    public partial IReadOnlyList<WorksheetGridRow> GridRows { get; private set; } = [];
-
     // Logical row count of the selected worksheet, from the raw data store.
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(SelectedWorksheetSummary))]
@@ -320,7 +314,7 @@ public partial class MainWindowViewModel : ViewModelBase
         ClearColumnSelection();
 
         // Never show the previous worksheet's page while the new one loads.
-        ApplyGridPage(WorksheetGridPage.Empty);
+        ClearGridMetadata();
 
         if (newValue is null)
         {
@@ -347,7 +341,7 @@ public partial class MainWindowViewModel : ViewModelBase
         var worksheet = SelectedWorksheet;
         if (worksheet is null)
         {
-            ApplyGridPage(WorksheetGridPage.Empty);
+            ClearGridMetadata();
             IsGridLoading = false;
             return;
         }
@@ -355,21 +349,10 @@ public partial class MainWindowViewModel : ViewModelBase
         IsGridLoading = true;
         try
         {
-            if (UseMetadataOnlyGridLoad)
+            var metadata = await _session.LoadWorksheetPageMetadataAsync(worksheet.Id, rowOffset, CancellationToken.None);
+            if (version == _gridLoadVersion)
             {
-                var metadata = await _session.LoadWorksheetPageMetadataAsync(worksheet.Id, rowOffset, CancellationToken.None);
-                if (version == _gridLoadVersion)
-                {
-                    ApplyGridMetadata(metadata);
-                }
-            }
-            else
-            {
-                var page = await _session.LoadWorksheetPageAsync(worksheet.Id, rowOffset, CancellationToken.None);
-                if (version == _gridLoadVersion)
-                {
-                    ApplyGridPage(page);
-                }
+                ApplyGridMetadata(metadata);
             }
         }
         catch (Exception ex) when (ex is ValidationException or EntityNotFoundException)
@@ -406,27 +389,16 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    private void ApplyGridPage(WorksheetGridPage page)
+    private void ClearGridMetadata()
     {
-        if (GridRows.Count > 0 && !GridColumns.SequenceEqual(page.Columns))
-        {
-            GridRows = [];
-        }
-
-        GridColumns = page.Columns;
-        GridRows = page.Rows;
-        GridPageRowCount = page.Rows.Count;
-        TotalRowCount = page.TotalRowCount;
-        GridRowOffset = page.RowOffset;
+        GridColumns = [];
+        GridPageRowCount = 0;
+        TotalRowCount = 0;
+        GridRowOffset = 0;
     }
 
     private void ApplyGridMetadata(YAT.Application.Queries.WorksheetPageMetadata metadata)
     {
-        if (GridRows.Count > 0)
-        {
-            GridRows = [];
-        }
-
         GridColumns = metadata.Columns
             .Select(column => new WorksheetGridColumn(column.Id, column.Index, column.Name, column.DataType))
             .ToArray();

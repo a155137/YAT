@@ -140,9 +140,9 @@ public sealed class FtStreamingImportSessionTests : IDisposable
         Assert.Single(vm.Worksheets); // UI publication belongs to FT-04.
 
         // 3. Committed Worksheet is queryable via session paging immediately.
-        var page = await session.LoadWorksheetPageAsync(okRes.Worksheet!.Id, 0, Token);
+        var page = await session.LoadWorksheetPageMetadataAsync(okRes.Worksheet!.Id, 0, Token);
         Assert.Equal(2, page.TotalRowCount);
-        Assert.Equal(2, page.Rows.Count);
+        Assert.Equal(2, page.RowCount);
         Assert.Equal(["Lot_ID", "Bin", "Site", "Test_Role", "IDD"], page.Columns.Select(c => c.Name).ToArray());
     }
 
@@ -208,7 +208,7 @@ public sealed class FtStreamingImportSessionTests : IDisposable
         Assert.Contains(result.Warnings, w => w.Code == FtImportDiagnosticCode.ProgressObserverFailed);
 
         // Verify the committed Worksheet is durably stored and readable.
-        var page = await session.LoadWorksheetPageAsync(result.Worksheet!.Id, 0, Token);
+        var page = await session.LoadWorksheetPageMetadataAsync(result.Worksheet!.Id, 0, Token);
         Assert.Equal(1, page.TotalRowCount);
     }
 

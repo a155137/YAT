@@ -220,7 +220,7 @@ public sealed class FtImportWizardViewModelTests : IDisposable
         Assert.Empty(openGraphs.Items); // no auto-created graphs
 
         // Verify imported Worksheet is readable via session paging.
-        var page = await lifecycle.CurrentSession!.LoadWorksheetPageAsync(result.Worksheet.Id, 0, Token);
+        var page = await lifecycle.CurrentSession!.LoadWorksheetPageMetadataAsync(result.Worksheet.Id, 0, Token);
         Assert.Equal(2, page.TotalRowCount);
         Assert.Equal(["Lot_ID", "Bin", "Site", "Test_Role", "IDD", "PS"], page.Columns.Select(c => c.Name).ToArray());
     }

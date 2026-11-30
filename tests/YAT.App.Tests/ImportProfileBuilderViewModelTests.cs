@@ -1,3 +1,4 @@
+using YAT.App.Tests.TestDoubles;
 using YAT.Application.Abstractions.ImportProfiles;
 using YAT.Application.FtImport;
 using YAT.Application.ImportProfiles;
@@ -1085,11 +1086,12 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
 
             var importRes = await lifecycle.CurrentSession!.ImportFtDatalogAsync("E320_UX04", prepared, null, ct);
             Assert.True(importRes.IsSuccess);
-            var page = await lifecycle.CurrentSession.LoadWorksheetPageAsync(importRes.Worksheet!.Id, 0, ct);
+            var page = await lifecycle.CurrentSession.LoadWorksheetPageMetadataAsync(importRes.Worksheet!.Id, 0, ct);
             Assert.Equal(2, page.TotalRowCount);
             Assert.Equal(["Lot_ID", "Bin", "Site", "Test_Role", "PARM000", "PARM001"], page.Columns.Select(c => c.Name).ToArray());
-            Assert.Equal(["AAAA.01-0051", "1", "0", "Original", "1.25", "2.5"], page.Rows[0].Cells);
-            Assert.Equal(["AAAA.01-0051", "1", "1", "Original", "3.75", "4"], page.Rows[1].Cells);
+            var rows = await WorksheetTestReader.ReadFormattedRowsAsync(lifecycle.CurrentSession, importRes.Worksheet.Id, 0, ct);
+            Assert.Equal(["AAAA.01-0051", "1", "0", "Original", "1.25", "2.5"], rows[0]);
+            Assert.Equal(["AAAA.01-0051", "1", "1", "Original", "3.75", "4"], rows[1]);
         }
         finally
         {

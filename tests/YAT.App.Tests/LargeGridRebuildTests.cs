@@ -19,7 +19,7 @@ public class LargeGridRebuildTests
     }
 
     [Fact]
-    public async Task ApplyGridPage_ClearsGridRowsBeforeUpdatingGridColumns_WhenColumnStructureChanges()
+    public async Task ApplyGridMetadata_UpdatesColumnsAndColumnWindow_WhenColumnStructureChanges()
     {
         var (viewModel, clipboard, session) = CreateRuntime();
         using var _ = session;
@@ -28,19 +28,14 @@ public class LargeGridRebuildTests
 
         clipboard.Text = "A\tB\n1\t2\n";
         await viewModel.PasteCommand.ExecuteAsync(null);
-        Assert.Single(viewModel.GridRows);
+        Assert.Equal(1, viewModel.GridPageRowCount);
 
-        var rowCountsDuringColumnsChange = new List<int>();
         var events = new List<string>();
         viewModel.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is nameof(MainWindowViewModel.GridRows) or nameof(MainWindowViewModel.GridColumns))
+            if (e.PropertyName is nameof(MainWindowViewModel.GridPageRowCount) or nameof(MainWindowViewModel.GridColumns))
             {
                 events.Add(e.PropertyName);
-                if (e.PropertyName == nameof(MainWindowViewModel.GridColumns))
-                {
-                    rowCountsDuringColumnsChange.Add(viewModel.GridRows.Count);
-                }
             }
         };
 
@@ -48,14 +43,15 @@ public class LargeGridRebuildTests
         clipboard.Text = "C\tD\n3\t4\n";
         await viewModel.PasteCommand.ExecuteAsync(null);
 
-        Assert.Equal([nameof(MainWindowViewModel.GridRows), nameof(MainWindowViewModel.GridColumns), nameof(MainWindowViewModel.GridRows)], events);
-        Assert.Equal([0], rowCountsDuringColumnsChange);
+        Assert.Contains(nameof(MainWindowViewModel.GridColumns), events);
         Assert.Equal(["C", "D"], viewModel.GridColumns.Select(c => c.Name));
-        Assert.Equal(["3", "4"], Assert.Single(viewModel.GridRows).Cells);
+        Assert.Equal(1, viewModel.GridPageRowCount);
+        var rows = await WorksheetTestReader.ReadFormattedRowsAsync(viewModel.Session, viewModel, TestContext.Current.CancellationToken);
+        Assert.Equal(["3", "4"], Assert.Single(rows));
     }
 
     [Fact]
-    public async Task ApplyGridPage_DoesNotClearGridRows_WhenColumnStructureIsUnchanged()
+    public async Task ApplyGridMetadata_UpdatesColumnWindow_WhenColumnStructureIsUnchanged()
     {
         var (viewModel, clipboard, session) = CreateRuntime();
         using var _ = session;
@@ -64,27 +60,20 @@ public class LargeGridRebuildTests
 
         clipboard.Text = "A\tB\n1\t2\n";
         await viewModel.PasteCommand.ExecuteAsync(null);
-        Assert.Single(viewModel.GridRows);
-
-        var rowCountsOnRowsChanged = new List<int>();
-        viewModel.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName == nameof(MainWindowViewModel.GridRows))
-            {
-                rowCountsOnRowsChanged.Add(viewModel.GridRows.Count);
-            }
-        };
+        Assert.Equal(1, viewModel.GridPageRowCount);
 
         viewModel.SelectColumn(viewModel.SelectedWorksheetColumns![0].Id);
         clipboard.Text = "A\tB\n10\t20\n";
         await viewModel.PasteCommand.ExecuteAsync(null);
 
-        Assert.Equal([1], rowCountsOnRowsChanged);
-        Assert.Equal(["10", "20"], Assert.Single(viewModel.GridRows).Cells);
+        Assert.Equal(["A", "B"], viewModel.GridColumns.Select(c => c.Name));
+        Assert.Equal(1, viewModel.GridPageRowCount);
+        var rows = await WorksheetTestReader.ReadFormattedRowsAsync(viewModel.Session, viewModel, TestContext.Current.CancellationToken);
+        Assert.Equal(["10", "20"], Assert.Single(rows));
     }
 
     [Fact]
-    public async Task ApplyGridPage_ClearsGridRowsOnMixedOverwriteAndAppend_AndKeepsColumnsOnPagination()
+    public async Task ApplyGridMetadata_HandlesMixedOverwriteAndAppend_AndKeepsColumnsOnPagination()
     {
         var (viewModel, clipboard, session) = CreateRuntime();
         using var _ = session;
@@ -96,16 +85,7 @@ public class LargeGridRebuildTests
         clipboard.Text = $"{headers1}\n{row1}\n";
         await viewModel.PasteCommand.ExecuteAsync(null);
         Assert.Equal(50, viewModel.GridColumns.Count);
-        Assert.Single(viewModel.GridRows);
-
-        var rowCountsDuringColumnsChange = new List<int>();
-        viewModel.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName == nameof(MainWindowViewModel.GridColumns))
-            {
-                rowCountsDuringColumnsChange.Add(viewModel.GridRows.Count);
-            }
-        };
+        Assert.Equal(1, viewModel.GridPageRowCount);
 
         // Mixed overwrite + append (from column 45, 10 columns -> 55 total columns) with > 500 rows.
         viewModel.SelectColumn(viewModel.SelectedWorksheetColumns![45].Id);
@@ -115,21 +95,23 @@ public class LargeGridRebuildTests
         clipboard.Text = $"{headers2}\n{rows2}\n";
         await viewModel.PasteCommand.ExecuteAsync(null);
 
-        Assert.Equal([0], rowCountsDuringColumnsChange);
         Assert.Equal(55, viewModel.GridColumns.Count);
         Assert.Equal(505, viewModel.TotalRowCount);
-        Assert.Equal(500, viewModel.GridRows.Count);
+        Assert.Equal(500, viewModel.GridPageRowCount);
         Assert.Equal("A0", viewModel.GridColumns[0].Name);
         Assert.Equal("M45", viewModel.GridColumns[45].Name);
         Assert.Equal("M54", viewModel.GridColumns[54].Name);
-        Assert.Equal("0_45", viewModel.GridRows[0].Cells[45]);
-        Assert.Equal("0_54", viewModel.GridRows[0].Cells[54]);
+        var page1 = await WorksheetTestReader.ReadFormattedRowsAsync(viewModel.Session, viewModel, TestContext.Current.CancellationToken);
+        Assert.Equal("0_45", page1[0][45]);
+        Assert.Equal("0_54", page1[0][54]);
 
-        // Pagination to page 2 does not clear GridRows (SequenceEqual columns).
+        // Pagination to page 2 preserves columns and loads remaining 5 rows.
         await viewModel.NextPageCommand.ExecuteAsync(null);
-        Assert.Equal([0, 500], rowCountsDuringColumnsChange);
-        Assert.Equal(5, viewModel.GridRows.Count);
-        Assert.Equal(501L, viewModel.GridRows[0].RowNumber);
-        Assert.Equal("504_54", viewModel.GridRows[4].Cells[54]);
+        Assert.Equal(55, viewModel.GridColumns.Count);
+        Assert.Equal(500, viewModel.GridRowOffset);
+        Assert.Equal(5, viewModel.GridPageRowCount);
+        var page2 = await WorksheetTestReader.ReadFormattedRowsAsync(viewModel.Session, viewModel, TestContext.Current.CancellationToken);
+        Assert.Equal(5, page2.Length);
+        Assert.Equal("504_54", page2[4][54]);
     }
 }

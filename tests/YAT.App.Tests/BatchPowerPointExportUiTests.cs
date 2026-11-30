@@ -126,7 +126,6 @@ public sealed class BatchPowerPointExportUiTests : IDisposable
                 var dialogs = new StubLifecycleDialogs();
                 using var workspace = composition.CreateProjectWorkspace();
                 var lifecycle = composition.CreateProjectLifecycle(workspace, clipboard, clipboard, dialogs);
-                lifecycle.UseMetadataOnlyGridLoad = true;
                 RunAndPump(lifecycle.StartAsync());
 
                 var openGraphs = new OpenGraphsViewModel();

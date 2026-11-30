@@ -143,7 +143,6 @@ public class ProjectExplorerRenameTests
         var columns = runtime.ViewModel.SelectedWorksheetColumns!;
         runtime.ViewModel.SelectColumn(columns[0].Id);
         runtime.ViewModel.ExtendColumnSelection(columns[1].Id);
-        var gridRows = runtime.ViewModel.GridRows;
         var gridColumns = runtime.ViewModel.GridColumns;
         var gridLoad = runtime.ViewModel.GridLoadTask;
         var activeColumn = runtime.ViewModel.ActiveColumn;
@@ -152,7 +151,6 @@ public class ProjectExplorerRenameTests
         await runtime.RenameAsync(runtime.ItemNamed("Sheet1"), "WAT_Lot_A");
 
         Assert.Same(gridLoad, runtime.ViewModel.GridLoadTask);
-        Assert.Same(gridRows, runtime.ViewModel.GridRows);
         Assert.Same(gridColumns, runtime.ViewModel.GridColumns);
         Assert.Same(columns, runtime.ViewModel.SelectedWorksheetColumns);
         Assert.Same(activeColumn, runtime.ViewModel.ActiveColumn);

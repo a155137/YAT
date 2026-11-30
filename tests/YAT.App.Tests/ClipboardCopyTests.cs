@@ -187,7 +187,8 @@ public class ClipboardCopyTests
         runtime.ViewModel.ClearColumnSelection();
         await runtime.PasteAsync(copied);
         Assert.Equal(["No", "Bin", "SITE", "Reg1", "Lot", "Bin_1", "SITE_1"], runtime.Headers);
-        Assert.Equal(["1", "1", "1", "5", "N123", "1", "1"], runtime.ViewModel.GridRows[0].Cells);
+        var rows = await WorksheetTestReader.ReadFormattedRowsAsync(runtime.ViewModel, TestContext.Current.CancellationToken);
+        Assert.Equal(["1", "1", "1", "5", "N123", "1", "1"], rows[0]);
 
         runtime.ViewModel.SelectColumn(runtime.Id("Bin_1"));
         runtime.ViewModel.ExtendColumnSelection(runtime.Id("SITE_1"));
