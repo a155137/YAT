@@ -140,8 +140,9 @@ public sealed class PowerPointGraphExporter : IPowerPointGraphExporter, IBatchPo
 
         var masterPart = presentationPart.AddNewPart<SlideMasterPart>("rId1");
         var layoutPart = masterPart.AddNewPart<SlideLayoutPart>("rId1");
-        var themePart = masterPart.AddNewPart<ThemePart>("rId2");
-        presentationPart.AddPart(themePart, "rId2");
+        layoutPart.AddPart(masterPart, "rId1");
+        var themePart = presentationPart.AddNewPart<ThemePart>("rId2");
+        masterPart.AddPart(themePart, "rId2");
 
         layoutPart.SlideLayout = Layout();
         masterPart.SlideMaster = Master(masterPart.GetIdOfPart(layoutPart));
@@ -228,8 +229,8 @@ public sealed class PowerPointGraphExporter : IPowerPointGraphExporter, IBatchPo
         return new P.Shape(
             new P.NonVisualShapeProperties(
                 new P.NonVisualDrawingProperties { Id = shapeId, Name = "Slide Title" },
-                new P.NonVisualShapeDrawingProperties(new A.ShapeLocks { NoGrouping = true }),
-                new P.ApplicationNonVisualDrawingProperties(new P.PlaceholderShape { Type = P.PlaceholderValues.Title })),
+                new P.NonVisualShapeDrawingProperties { TextBox = true },
+                new P.ApplicationNonVisualDrawingProperties()),
             new P.ShapeProperties(
                 new A.Transform2D(
                     new A.Offset { X = SlideImageLayout.Margin, Y = SlideImageLayout.Margin },

@@ -64,6 +64,11 @@ public class BatchPowerPointExportTests
         Assert.Empty(errors);
 
         var presPart = doc.PresentationPart!;
+        var masterPart = Assert.Single(presPart.SlideMasterParts);
+        Assert.NotNull(masterPart.ThemePart);
+        var layoutPart = Assert.Single(masterPart.SlideLayoutParts);
+        Assert.Same(masterPart, layoutPart.SlideMasterPart);
+
         var slideIds = presPart.Presentation!.SlideIdList!.Elements<P.SlideId>().ToList();
         Assert.Equal(expectedSlides, slideIds.Count);
         Assert.Equal(SlideImageLayout.SlideWidth, presPart.Presentation.SlideSize!.Cx!.Value);
@@ -210,6 +215,11 @@ public class BatchPowerPointExportTests
 
         using var doc = PresentationDocument.Open(dialogs.SavePath!, false);
         var presPart = doc.PresentationPart!;
+        var masterPart = Assert.Single(presPart.SlideMasterParts);
+        Assert.NotNull(masterPart.ThemePart);
+        var layoutPart = Assert.Single(masterPart.SlideLayoutParts);
+        Assert.Same(masterPart, layoutPart.SlideMasterPart);
+
         var slideIds = presPart.Presentation!.SlideIdList!.Elements<P.SlideId>().ToList();
         Assert.Equal(2, slideIds.Count);
         var s0 = ((SlidePart)presPart.GetPartById(slideIds[0].RelationshipId!)).Slide!;
