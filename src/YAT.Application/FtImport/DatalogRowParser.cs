@@ -315,7 +315,9 @@ public sealed class DatalogRowParser
             return DatalogParseResult.Failure(null, 0, 0, mappingError!);
         }
 
-        var dataStartRow = structure.RowPositions!.DataStartRowNumber;
+        var headerRowNumber = structure.RowPositions!.HeaderRowNumber;
+        var dataStartRow = structure.RowPositions.DataStartRowNumber;
+        var headerVerified = false;
         var expectedFieldCount = structure.AllHeaders.Count;
         var binColIndex = structure.BinColumn!.ColumnIndex;
         var binColName = structure.BinColumn.Name;
@@ -348,6 +350,24 @@ public sealed class DatalogRowParser
                 }
 
                 currentRowNumber++;
+                if (currentRowNumber == headerRowNumber)
+                {
+                    if (!TryRevalidateHeaderRow(
+                        line,
+                        currentRowNumber,
+                        delimiter,
+                        profile.StructureRules.CompositeFields,
+                        structure,
+                        sourceName,
+                        out var headerError))
+                    {
+                        return DatalogParseResult.Failure(mapping, processedRows, retainedRows, headerError!);
+                    }
+
+                    headerVerified = true;
+                    continue;
+                }
+
                 if (currentRowNumber < dataStartRow)
                 {
                     continue;
@@ -476,6 +496,20 @@ public sealed class DatalogRowParser
                     progress?.Report(new DatalogParseProgress(sourceName, processedRows, retainedRows));
                 }
             }
+            if (!headerVerified)
+            {
+                return DatalogParseResult.Failure(
+                    mapping,
+                    processedRows,
+                    retainedRows,
+                    new DatalogParseDiagnostic(
+                        DatalogParseErrorCode.InvalidStructure,
+                        sourceName,
+                        headerRowNumber,
+                        null,
+                        null,
+                        $"Source header row {headerRowNumber} was not reached during streaming; rediscover and rescan files before importing."));
+            }
         }
         catch (OperationCanceledException)
         {
@@ -574,6 +608,105 @@ public sealed class DatalogRowParser
             Excerpt(cell),
             $"Invalid numeric value '{Excerpt(cell)}' in column '{columnHeader}' at row {rowNumber}.");
         return false;
+    }
+
+    private static bool TryRevalidateHeaderRow(
+        string line,
+        int rowNumber,
+        string delimiter,
+        IReadOnlyList<CompositeFieldRule> compositeRules,
+        DatalogStructureScanResult structure,
+        string? sourceName,
+        out DatalogParseDiagnostic? error)
+    {
+        error = null;
+        if (!DatalogRecordTokenizer.TrySplitFields(line, delimiter, rowNumber, out var rawHeaderFields, out var splitError))
+        {
+            error = new DatalogParseDiagnostic(
+                DatalogParseErrorCode.InvalidStructure,
+                sourceName,
+                rowNumber,
+                null,
+                Excerpt(line),
+                $"Source header row {rowNumber} changed on disk ({splitError!.Message}); rediscover and rescan files before importing.");
+            return false;
+        }
+
+        if (!DatalogRecordTokenizer.TryExpandCompositeHeaders(
+            rawHeaderFields,
+            compositeRules,
+            out var expandedHeaders,
+            out _,
+            out var compError))
+        {
+            error = new DatalogParseDiagnostic(
+                DatalogParseErrorCode.InvalidStructure,
+                sourceName,
+                rowNumber,
+                null,
+                Excerpt(line),
+                $"Source header row {rowNumber} changed on disk ({compError!.Message}); rediscover and rescan files before importing.");
+            return false;
+        }
+
+        if (expandedHeaders.Length != structure.AllHeaders.Count)
+        {
+            error = new DatalogParseDiagnostic(
+                DatalogParseErrorCode.InvalidStructure,
+                sourceName,
+                rowNumber,
+                null,
+                Excerpt(line),
+                $"Source header row {rowNumber} changed on disk (expected {structure.AllHeaders.Count} columns, found {expandedHeaders.Length}); rediscover and rescan files before importing.");
+            return false;
+        }
+
+        for (var i = 0; i < expandedHeaders.Length; i++)
+        {
+            if (!string.Equals(expandedHeaders[i], structure.AllHeaders[i], StringComparison.Ordinal))
+            {
+                error = new DatalogParseDiagnostic(
+                    DatalogParseErrorCode.InvalidStructure,
+                    sourceName,
+                    rowNumber,
+                    structure.AllHeaders[i],
+                    Excerpt(expandedHeaders[i]),
+                    $"Source header row {rowNumber} changed on disk at column {i + 1} (expected '{structure.AllHeaders[i]}', found '{expandedHeaders[i]}'); rediscover and rescan files before importing.");
+                return false;
+            }
+        }
+
+        if (structure.RawHeaders.Count > 0)
+        {
+            if (rawHeaderFields.Length != structure.RawHeaders.Count)
+            {
+                error = new DatalogParseDiagnostic(
+                    DatalogParseErrorCode.InvalidStructure,
+                    sourceName,
+                    rowNumber,
+                    null,
+                    Excerpt(line),
+                    $"Source header row {rowNumber} changed on disk; rediscover and rescan files before importing.");
+                return false;
+            }
+
+            for (var i = 0; i < rawHeaderFields.Length; i++)
+            {
+                if (!string.Equals(rawHeaderFields[i], structure.RawHeaders[i], StringComparison.Ordinal))
+                {
+                    error = new DatalogParseDiagnostic(
+                        DatalogParseErrorCode.InvalidStructure,
+                        sourceName,
+                        rowNumber,
+                        null,
+                        Excerpt(rawHeaderFields[i]),
+                        $"Source header row {rowNumber} changed on disk; rediscover and rescan files before importing.");
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     private static string Excerpt(string text)

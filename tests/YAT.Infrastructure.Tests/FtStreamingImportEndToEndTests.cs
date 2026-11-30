@@ -1029,6 +1029,103 @@ public async Task Import_ProgressCountersAreMonotonicThrottledAccurateAndComplet
         }
     }
 
+    [Fact]
+    public async Task Import_StreamingHeaderRevalidation_DetectsSameStampSwapReplacementAndCompositeChanges_PlainAndZip_AndAllowsRediscoverRetry()
+    {
+        var profile = CreateProfile();
+        var (db, project, _) = await CreateProjectAsync();
+        using (db)
+        {
+            var tp = new FixedTimeProvider(BaseTime);
+            var creator = new DuckDbAtomicWorksheetCreator(db, tp);
+            var querySvc = new WorksheetDataQueryService(
+                new DuckDbWorksheetRepository(db),
+                new DuckDbWorksheetColumnRepository(db, tp),
+                new DuckDbWorksheetRawDataStore(db));
+
+            // 1. Same-length & same-timestamp header swap in plain text file -> must fail, roll back, and succeed after rediscover/reprepare.
+            var plainPath = WritePlain("ft05a_swap", NameOf("LOTA", "F1", 1, ".csv"),
+                "UNIT_ID,SOFT_BIN,SITE_NUM,PARM1,PARM2",
+                "1,01,0,10.0,20.0");
+            var swapPlan = PreparePlan(profile, "ft05a_swap");
+            var swapStamp = swapPlan.Sources[0].FileStamp!;
+            File.WriteAllText(plainPath, "UNIT_ID,SOFT_BIN,SITE_NUM,PARM2,PARM1\n1,01,0,10.0,20.0\n", new UTF8Encoding(false));
+            File.SetLastWriteTimeUtc(plainPath, swapStamp.LastWriteTimeUtc);
+
+            var before = CaptureSnapshot(db);
+            var swapRes = await _importer.ImportAsync(creator, project.Id, "SwapPlain", swapPlan, cancellationToken: Token);
+            Assert.False(swapRes.IsSuccess);
+            Assert.Contains(swapRes.Errors, e => e.Code == FtImportDiagnosticCode.SourceFileStaleOrMissing);
+            Assert.Equal(before, CaptureSnapshot(db));
+
+            // Rediscover + reprepare + retry -> persists exact PARM1=20.0, PARM2=10.0
+            var retryPlan = PreparePlan(profile, "ft05a_swap");
+            var retryRes = await _importer.ImportAsync(creator, project.Id, "SwapPlainRetry", retryPlan, cancellationToken: Token);
+            Assert.True(retryRes.IsSuccess, string.Join(" | ", retryRes.Errors.Select(e => e.Message)));
+            var retryPage = await querySvc.GetPageAsync(retryRes.Worksheet!.Id, 0, 10, Token);
+            var parm2Col = retryPage.Columns.Single(c => c.Column.Name == "PARM2");
+            var parm1Col = retryPage.Columns.Single(c => c.Column.Name == "PARM1");
+            Assert.Equal([10.0], Assert.IsType<NumericRawDataColumn>(parm2Col.Values).Values);
+            Assert.Equal([20.0], Assert.IsType<NumericRawDataColumn>(parm1Col.Values).Values);
+
+            // 2. Header replacement with unchanged column count and same length/timestamp -> rejected & rolled back.
+            var repPath = WritePlain("ft05a_rep", NameOf("LOTB", "F1", 1, ".csv"),
+                "UNIT_ID,SOFT_BIN,SITE_NUM,PARM1,PARM2",
+                "1,01,0,10.0,20.0");
+            var repPlan = PreparePlan(profile, "ft05a_rep");
+            var repStamp = repPlan.Sources[0].FileStamp!;
+            File.WriteAllText(repPath, "UNIT_ID,SOFT_BIN,SITE_NUM,PARM1,PARM9\n1,01,0,10.0,20.0\n", new UTF8Encoding(false));
+            File.SetLastWriteTimeUtc(repPath, repStamp.LastWriteTimeUtc);
+
+            var beforeRep = CaptureSnapshot(db);
+            var repRes = await _importer.ImportAsync(creator, project.Id, "ReplacePlain", repPlan, cancellationToken: Token);
+            Assert.False(repRes.IsSuccess);
+            Assert.Contains(repRes.Errors, e => e.Code == FtImportDiagnosticCode.SourceFileStaleOrMissing);
+            Assert.Equal(beforeRep, CaptureSnapshot(db));
+
+            // 3. Same-length & same-timestamp header swap inside ZIP (.Reg.zip) -> rejected & rolled back.
+            var zipPath = WriteZip("ft05a_zip", NameOf("LOTC", "F1", 1, ".Reg.zip"), "data.csv",
+                "UNIT_ID,SOFT_BIN,SITE_NUM,PARM1,PARM2",
+                "1,01,0,10.0,20.0");
+            var zipPlan = PreparePlan(profile, "ft05a_zip");
+            var zipStamp = zipPlan.Sources[0].FileStamp!;
+            WriteZip("ft05a_zip", NameOf("LOTC", "F1", 1, ".Reg.zip"), "data.csv",
+                "UNIT_ID,SOFT_BIN,SITE_NUM,PARM2,PARM1",
+                "1,01,0,10.0,20.0");
+            File.SetLastWriteTimeUtc(zipPath, zipStamp.LastWriteTimeUtc);
+            if (new FileInfo(zipPath).Length == zipStamp.LengthBytes)
+            {
+                var beforeZip = CaptureSnapshot(db);
+                var zipRes = await _importer.ImportAsync(creator, project.Id, "SwapZip", zipPlan, cancellationToken: Token);
+                Assert.False(zipRes.IsSuccess);
+                Assert.Contains(zipRes.Errors, e => e.Code == FtImportDiagnosticCode.SourceFileStaleOrMissing);
+                Assert.Equal(beforeZip, CaptureSnapshot(db));
+            }
+
+            // 4. Composite header change with same length & timestamp -> rejected & rolled back.
+            var compProfile = CreateProfile(compositeFields:
+            [
+                new CompositeFieldRule(
+                    new ColumnSelector { Kind = ColumnSelectorKind.Index, ColumnIndex = 0 },
+                    ";",
+                    ["UNIT_ID", "SOFT_BIN", "SITE_NUM"])
+            ]);
+            var compPath = WritePlain("ft05a_comp", NameOf("LOTD", "F1", 1, ".csv"),
+                "COMP_A,PARM1,PARM2",
+                "1;01;0,10.0,20.0");
+            var compPlan = PreparePlan(compProfile, "ft05a_comp");
+            var compStamp = compPlan.Sources[0].FileStamp!;
+            File.WriteAllText(compPath, "COMP_B,PARM1,PARM2\n1;01;0,10.0,20.0\n", new UTF8Encoding(false));
+            File.SetLastWriteTimeUtc(compPath, compStamp.LastWriteTimeUtc);
+
+            var beforeComp = CaptureSnapshot(db);
+            var compRes = await _importer.ImportAsync(creator, project.Id, "SwapComposite", compPlan, cancellationToken: Token);
+            Assert.False(compRes.IsSuccess);
+            Assert.Contains(compRes.Errors, e => e.Code == FtImportDiagnosticCode.SourceFileStaleOrMissing);
+            Assert.Equal(beforeComp, CaptureSnapshot(db));
+        }
+    }
+
     private sealed class SyncProgress<T>(Action<T> handler) : IProgress<T>
     {
         public void Report(T value) => handler(value);

@@ -301,9 +301,12 @@ public sealed class FtStreamingImportService
                             var rowPart = parseDiag?.SourceRowNumber is { } r ? $" (row {r})" : string.Empty;
                             var colPart = !string.IsNullOrEmpty(parseDiag?.ColumnHeader) ? $" [column '{parseDiag.ColumnHeader}']" : string.Empty;
                             var msg = $"Source '{source.SourceFile.FileName}'{rowPart}{colPart}: {parseDiag?.Message ?? "Datalog row parsing failed."}";
+                            var diagCode = parseDiag?.Code == DatalogParseErrorCode.InvalidStructure
+                                ? FtImportDiagnosticCode.SourceFileStaleOrMissing
+                                : FtImportDiagnosticCode.RowParseFailed;
                             throw new FtImportAbortException(new FtImportDiagnostic(
                                 FtImportDiagnosticSeverity.Error,
-                                FtImportDiagnosticCode.RowParseFailed,
+                                diagCode,
                                 msg,
                                 SourcePath: source.SourceFile.SourcePath,
                                 LotId: source.SourceFile.LotId,
@@ -399,6 +402,9 @@ public sealed class FtStreamingImportService
             AllDiagnostics: warningSnapshot);
     }
 
+    // Best-effort source stamp check (Length + LastWriteTimeUtc).
+    // FT-05A-R01: same-length/same-timestamp data-only mutations may remain undetected without full-file hashing;
+    // source files must remain unchanged during import. Header consistency is additionally verified during streaming.
     private static bool TryValidateSourceStamp(
         FtPreparedSourceFile source,
         string stageLabel,
