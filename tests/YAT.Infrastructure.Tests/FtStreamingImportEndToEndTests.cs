@@ -365,7 +365,7 @@ public sealed class FtStreamingImportEndToEndTests : IDisposable
         var rawStore = new DuckDbWorksheetRawDataStore(reopened);
 
         var pageService = new WorksheetDataQueryService(wsRepo, colRepo, rawStore);
-        var page = await pageService.GetPageAsync(worksheetId, 0, 100, Token);
+        var page = await ReadWindowAsync(pageService, worksheetId, 0, 100, Token);
         Assert.Equal(expected.Length, page.RowCount);
         Assert.Equal(["Lot_ID", "Bin", "Site", "Test_Role", "IDD", "ALS", "PS", "IR"],
             page.Columns.Select(c => c.Column.Name).ToArray());
@@ -773,10 +773,15 @@ public async Task Import_PersistsExactCompositeAndInterspersedAbsentValues()
         var res = await _importer.ImportAsync(creator, project.Id, "CompPersist", plan, cancellationToken: Token);
         Assert.True(res.IsSuccess, string.Join(" | ", res.Errors.Select(e => e.Message)));
 
-        var page = await new WorksheetDataQueryService(
-            new DuckDbWorksheetRepository(db),
-            new DuckDbWorksheetColumnRepository(db, tp),
-            new DuckDbWorksheetRawDataStore(db)).GetPageAsync(res.Worksheet!.Id, 0, 10, Token);
+        var page = await ReadWindowAsync(
+            new WorksheetDataQueryService(
+                new DuckDbWorksheetRepository(db),
+                new DuckDbWorksheetColumnRepository(db, tp),
+                new DuckDbWorksheetRawDataStore(db)),
+            res.Worksheet!.Id,
+            0,
+            10,
+            Token);
 
         Assert.Equal(2, page.RowCount);
         double?[] expectedRow0 = [11.1, 0.25, 7.7, 22.2, 33.3, 0.0, 0.0];
@@ -1005,10 +1010,15 @@ public async Task Import_ProgressCountersAreMonotonicThrottledAccurateAndComplet
             Assert.True(okRes.IsSuccess, string.Join(" | ", okRes.Errors.Select(e => e.Message)));
             Assert.Equal(4, okRes.TotalRetainedRowCount);
 
-            var page = await new WorksheetDataQueryService(
-                new DuckDbWorksheetRepository(db),
-                new DuckDbWorksheetColumnRepository(db, tp),
-                new DuckDbWorksheetRawDataStore(db)).GetPageAsync(okRes.Worksheet!.Id, 0, 10, Token);
+            var page = await ReadWindowAsync(
+                new WorksheetDataQueryService(
+                    new DuckDbWorksheetRepository(db),
+                    new DuckDbWorksheetColumnRepository(db, tp),
+                    new DuckDbWorksheetRawDataStore(db)),
+                okRes.Worksheet!.Id,
+                0,
+                10,
+                Token);
 
             Assert.Equal(["1", "1", "1", "1"], Assert.IsType<StringRawDataColumn>(page.Columns[1].Values).Values);
             Assert.Equal(["0", "1", "2", "3"], Assert.IsType<StringRawDataColumn>(page.Columns[2].Values).Values);
@@ -1062,7 +1072,7 @@ public async Task Import_ProgressCountersAreMonotonicThrottledAccurateAndComplet
             var retryPlan = PreparePlan(profile, "ft05a_swap");
             var retryRes = await _importer.ImportAsync(creator, project.Id, "SwapPlainRetry", retryPlan, cancellationToken: Token);
             Assert.True(retryRes.IsSuccess, string.Join(" | ", retryRes.Errors.Select(e => e.Message)));
-            var retryPage = await querySvc.GetPageAsync(retryRes.Worksheet!.Id, 0, 10, Token);
+            var retryPage = await ReadWindowAsync(querySvc, retryRes.Worksheet!.Id, 0, 10, Token);
             var parm2Col = retryPage.Columns.Single(c => c.Column.Name == "PARM2");
             var parm1Col = retryPage.Columns.Single(c => c.Column.Name == "PARM1");
             Assert.Equal([10.0], Assert.IsType<NumericRawDataColumn>(parm2Col.Values).Values);
@@ -1124,6 +1134,22 @@ public async Task Import_ProgressCountersAreMonotonicThrottledAccurateAndComplet
             Assert.Contains(compRes.Errors, e => e.Code == FtImportDiagnosticCode.SourceFileStaleOrMissing);
             Assert.Equal(beforeComp, CaptureSnapshot(db));
         }
+    }
+
+    private static async Task<WorksheetColumnWindow> ReadWindowAsync(
+        WorksheetDataQueryService queryService,
+        Guid worksheetId,
+        long rowOffset,
+        int rowCount,
+        CancellationToken cancellationToken)
+    {
+        var meta = await queryService.GetPageMetadataAsync(worksheetId, rowOffset, rowCount, cancellationToken);
+        return await queryService.GetColumnWindowAsync(
+            worksheetId,
+            rowOffset,
+            rowCount,
+            meta.Columns.Select(c => c.Id).ToArray(),
+            cancellationToken);
     }
 
     private sealed class SyncProgress<T>(Action<T> handler) : IProgress<T>

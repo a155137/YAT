@@ -87,29 +87,31 @@ public class DuckDbWorksheetColumnWindowTests
         var window = await composition.Query.GetColumnWindowAsync(
             composition.Worksheet.Id, 500, WorksheetDataQueryService.MaxPageRowCount, requestedIds, Token);
 
-        var legacyPage = await composition.Query.GetPageAsync(
-            composition.Worksheet.Id, 500, WorksheetDataQueryService.MaxPageRowCount, Token);
-
         Assert.Equal(20, window.RowCount);
         Assert.Equal(requestedIds.Length, window.Columns.Count);
 
         for (var i = 0; i < requestedIds.Length; i++)
         {
-            var legacyCol = legacyPage.Columns[windowStart + i];
+            var colIndex = windowStart + i;
             var windowCol = window.Columns[i];
-            Assert.Equal(legacyCol.Column.Id, windowCol.Column.Id);
-            Assert.Equal(legacyCol.Column.DataType, windowCol.Column.DataType);
+            Assert.Equal(requestedIds[i], windowCol.Column.Id);
+            Assert.Equal(colIndex % 4 == 3 ? WorksheetDataType.String : WorksheetDataType.Numeric, windowCol.Column.DataType);
 
-            if (legacyCol.Values is NumericRawDataColumn expectedNum)
+            if (colIndex % 4 == 3)
             {
-                var actualNum = Assert.IsType<NumericRawDataColumn>(windowCol.Values);
-                Assert.Equal(expectedNum.Values, actualNum.Values);
+                var actualStr = Assert.IsType<StringRawDataColumn>(windowCol.Values);
+                var expectedStr = Enumerable.Range(500, 20)
+                    .Select(r => (r + colIndex) % 13 == 0 ? null : $"晶圓_{r}_{colIndex}")
+                    .ToArray();
+                Assert.Equal(expectedStr, actualStr.Values);
             }
             else
             {
-                var expectedStr = Assert.IsType<StringRawDataColumn>(legacyCol.Values);
-                var actualStr = Assert.IsType<StringRawDataColumn>(windowCol.Values);
-                Assert.Equal(expectedStr.Values, actualStr.Values);
+                var actualNum = Assert.IsType<NumericRawDataColumn>(windowCol.Values);
+                var expectedNum = Enumerable.Range(500, 20)
+                    .Select(r => (r + colIndex) % 13 == 0 ? (double?)null : (r * 1000) + colIndex + 0.25)
+                    .ToArray();
+                Assert.Equal(expectedNum, actualNum.Values);
             }
         }
     }

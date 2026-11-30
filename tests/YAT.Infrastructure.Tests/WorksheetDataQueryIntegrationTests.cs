@@ -81,10 +81,22 @@ public class WorksheetDataQueryIntegrationTests
             DataType = WorksheetDataType.Numeric
         }, Token);
 
-        var first = await composition.Query.GetPageAsync(composition.Worksheet.Id, 0, WorksheetDataQueryService.MaxPageRowCount, Token);
-        var second = await composition.Query.GetPageAsync(composition.Worksheet.Id, 500, WorksheetDataQueryService.MaxPageRowCount, Token);
+        var firstMeta = await composition.Query.GetPageMetadataAsync(composition.Worksheet.Id, 0, WorksheetDataQueryService.MaxPageRowCount, Token);
+        var first = await composition.Query.GetColumnWindowAsync(
+            composition.Worksheet.Id,
+            0,
+            WorksheetDataQueryService.MaxPageRowCount,
+            firstMeta.Columns.Select(c => c.Id).ToArray(),
+            Token);
+        var secondMeta = await composition.Query.GetPageMetadataAsync(composition.Worksheet.Id, 500, WorksheetDataQueryService.MaxPageRowCount, Token);
+        var second = await composition.Query.GetColumnWindowAsync(
+            composition.Worksheet.Id,
+            500,
+            WorksheetDataQueryService.MaxPageRowCount,
+            secondMeta.Columns.Select(c => c.Id).ToArray(),
+            Token);
 
-        Assert.Equal(1200, first.TotalRowCount);
+        Assert.Equal(1200, firstMeta.TotalRowCount);
         Assert.Equal(500, first.RowCount);
         Assert.Equal(["Reg", "SITE", "Lot", "Vth"], first.Columns.Select(column => column.Column.Name));
         Assert.Equal([0, 1, 2], Assert.IsType<NumericRawDataColumn>(first.Columns[0].Values).Values.Take(3));

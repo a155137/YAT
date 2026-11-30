@@ -38,9 +38,30 @@ public class WorksheetDataQueryServiceTests
         public Task StoreAsync(params RawDataColumn[] columns) =>
             RawStore.WriteColumnsAsync(Worksheet.Id, new RawDataBlock(columns), Token);
 
-        public Task<WorksheetDataPage> PageAsync(long rowOffset = 0, int rowCount = WorksheetDataQueryService.MaxPageRowCount) =>
-            Service.GetPageAsync(Worksheet.Id, rowOffset, rowCount, Token);
+        public async Task<TestPage> PageAsync(long rowOffset = 0, int rowCount = WorksheetDataQueryService.MaxPageRowCount)
+        {
+            var meta = await Service.GetPageMetadataAsync(Worksheet.Id, rowOffset, rowCount, Token);
+            if (meta.Columns.Count == 0)
+            {
+                return new TestPage(meta.WorksheetId, meta.TotalRowCount, meta.RowOffset, meta.RowCount, []);
+            }
+
+            var window = await Service.GetColumnWindowAsync(
+                Worksheet.Id,
+                rowOffset,
+                rowCount,
+                meta.Columns.Select(c => c.Id).ToArray(),
+                Token);
+            return new TestPage(meta.WorksheetId, meta.TotalRowCount, meta.RowOffset, window.RowCount, window.Columns);
+        }
     }
+
+    private sealed record TestPage(
+        Guid WorksheetId,
+        long TotalRowCount,
+        long RowOffset,
+        int RowCount,
+        IReadOnlyList<WorksheetDataPageColumn> Columns);
 
     private static double?[] Sequence(int count, int start = 0) =>
         Enumerable.Range(start, count).Select(value => (double?)value).ToArray();
@@ -234,7 +255,10 @@ public class WorksheetDataQueryServiceTests
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => fixture.PageAsync(-1));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => fixture.PageAsync(0, -1));
-        await Assert.ThrowsAsync<EntityNotFoundException>(() => fixture.Service.GetPageAsync(Guid.NewGuid(), 0, 10, Token));
+        await Assert.ThrowsAsync<EntityNotFoundException>(() => fixture.Service.GetPageMetadataAsync(Guid.NewGuid(), 0, 10, Token));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => fixture.Service.GetColumnWindowAsync(fixture.Worksheet.Id, -1, 10, [], Token));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => fixture.Service.GetColumnWindowAsync(fixture.Worksheet.Id, 0, -1, [], Token));
+        await Assert.ThrowsAsync<EntityNotFoundException>(() => fixture.Service.GetColumnWindowAsync(Guid.NewGuid(), 0, 10, [], Token));
         Assert.Empty(fixture.RawStore.Reads);
     }
 

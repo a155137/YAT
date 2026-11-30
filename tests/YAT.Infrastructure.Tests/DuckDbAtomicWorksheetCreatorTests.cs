@@ -1142,7 +1142,13 @@ public sealed class DuckDbAtomicWorksheetCreatorTests : IDisposable
                 new DuckDbWorksheetRepository(db),
                 colRepo,
                 new DuckDbWorksheetRawDataStore(db));
-            var page = await queryService.GetPageAsync(created.Worksheet.Id, 0, 10, Token);
+            var meta = await queryService.GetPageMetadataAsync(created.Worksheet.Id, 0, 10, Token);
+            var page = await queryService.GetColumnWindowAsync(
+                created.Worksheet.Id,
+                0,
+                10,
+                meta.Columns.Select(c => c.Id).ToArray(),
+                Token);
 
             Assert.Equal(1, page.RowCount);
             Assert.Equal(11, page.Columns.Count);

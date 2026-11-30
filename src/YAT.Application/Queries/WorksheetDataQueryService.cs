@@ -26,54 +26,6 @@ public sealed class WorksheetDataQueryService
         _rawDataStore = rawDataStore;
     }
 
-    // Returns at most rowCount (≤ MaxPageRowCount) rows starting at rowOffset; fewer at the end of the data,
-    // and none when rowOffset is at or past the last row.
-    public async Task<WorksheetDataPage> GetPageAsync(
-        Guid worksheetId,
-        long rowOffset,
-        int rowCount,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(rowOffset);
-        ArgumentOutOfRangeException.ThrowIfNegative(rowCount);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(rowCount, MaxPageRowCount);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (await _worksheets.GetByIdAsync(worksheetId, cancellationToken) is null)
-        {
-            throw new EntityNotFoundException(nameof(Worksheet), worksheetId);
-        }
-
-        var columns = await _columns.GetByWorksheetIdAsync(worksheetId, cancellationToken);
-        var totalRowCount = await _rawDataStore.GetWorksheetRowCountAsync(worksheetId, cancellationToken);
-        var pageRowCount = rowOffset >= totalRowCount ? 0 : (int)Math.Min(rowCount, totalRowCount - rowOffset);
-
-        var storedValues = new Dictionary<Guid, RawDataColumn>();
-        if (columns.Count > 0 && pageRowCount > 0)
-        {
-            var storedColumnIds = await _rawDataStore.GetStoredColumnIdsAsync(worksheetId, cancellationToken);
-            var idsToRead = columns.Select(column => column.Id).Where(storedColumnIds.Contains).ToArray();
-            if (idsToRead.Length > 0)
-            {
-                var block = await _rawDataStore.ReadColumnsAsync(worksheetId, idsToRead, rowOffset, pageRowCount, cancellationToken);
-                foreach (var values in block.Columns)
-                {
-                    storedValues[values.ColumnId] = values;
-                }
-            }
-        }
-
-        var pageColumns = columns
-            .Select(column => new WorksheetDataPageColumn(
-                column,
-                storedValues.TryGetValue(column.Id, out var values)
-                    ? FitToRowCount(values, pageRowCount)
-                    : EmptyValues(column, pageRowCount)))
-            .ToArray();
-
-        return new WorksheetDataPage(worksheetId, totalRowCount, rowOffset, pageRowCount, Array.AsReadOnly(pageColumns));
-    }
-
     // Returns page metadata (column definitions in Index order and row counts) without reading raw cell values.
     public async Task<WorksheetPageMetadata> GetPageMetadataAsync(
         Guid worksheetId,
