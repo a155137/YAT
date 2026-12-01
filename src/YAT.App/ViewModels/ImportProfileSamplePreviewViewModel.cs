@@ -82,6 +82,7 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
 
     private CancellationTokenSource? _activeCts;
     private long _requestVersion;
+    private long _filenameVersion;
     private long _appliedInspectionVersion;
     private bool _disposed;
 
@@ -238,6 +239,29 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
         TableRevision++;
     }
 
+    public void RefreshFilenameOnly()
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(SampleFilePath))
+        {
+            return;
+        }
+
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _filenameVersion++;
+        }
+
+        var profileSnapshot = _builder.BuildProfile();
+        var fileName = Path.GetFileName(SampleFilePath);
+        var match = _service.MatchFilename(profileSnapshot, SampleFilePath);
+        ApplyFilenameMatch(fileName, match);
+    }
+
     public void RequestRefresh(bool immediate = false)
     {
         if (_disposed || string.IsNullOrWhiteSpace(SampleFilePath))
@@ -250,6 +274,7 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
 
         CancellationTokenSource cts;
         long version;
+        long filenameVersion;
         lock (_sync)
         {
             if (_disposed)
@@ -262,11 +287,12 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
             cts = new CancellationTokenSource();
             _activeCts = cts;
             version = ++_requestVersion;
+            filenameVersion = _filenameVersion;
         }
 
         IsLoading = true;
         var delay = immediate ? TimeSpan.Zero : _debounceDelay;
-        var task = RunRefreshAsync(profileSnapshot, path, version, delay, cts.Token);
+        var task = RunRefreshAsync(profileSnapshot, path, version, filenameVersion, delay, cts.Token);
         CurrentRefreshTask = task;
     }
 
@@ -436,6 +462,7 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
         ImportProfile profileSnapshot,
         string path,
         long version,
+        long filenameVersion,
         TimeSpan delay,
         CancellationToken cancellationToken)
     {
@@ -462,7 +489,7 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
                     return;
                 }
 
-                ApplyInspectionResult(result);
+                ApplyInspectionResult(result, filenameVersion);
                 _appliedInspectionVersion = version;
                 IsLoading = false;
             });
@@ -507,13 +534,17 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
         }
     }
 
-    private void ApplyInspectionResult(DatalogSampleInspectionResult result)
+    private bool IsFilenameVersionCurrent(long filenameVersion)
     {
-        LastInspection = result;
-        OpenError = result.OpenError;
+        lock (_sync)
+        {
+            return !_disposed && filenameVersion == _filenameVersion;
+        }
+    }
 
-        // 1. Filename Preview
-        if (result.FilenameMatch.IsSuccess && result.FilenameMatch.Value is { } matched)
+    private void ApplyFilenameMatch(string fileName, FilenameMatchResult filenameMatch)
+    {
+        if (filenameMatch.IsSuccess && filenameMatch.Value is { } matched)
         {
             IsFilenameMatched = true;
             FilenameDiagnosticText = null;
@@ -524,15 +555,26 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
         else
         {
             IsFilenameMatched = false;
-            FilenameSummaryText = $"Filename did not match ({result.FileName})";
-            FilenameDiagnosticText = result.FilenameMatch.ErrorMessage ?? "Filename rules did not match the selected sample.";
+            FilenameSummaryText = $"Filename did not match ({fileName})";
+            FilenameDiagnosticText = filenameMatch.ErrorMessage ?? "Filename rules did not match the selected sample.";
+        }
+    }
+
+    private void ApplyInspectionResult(DatalogSampleInspectionResult result, long filenameVersion)
+    {
+        LastInspection = result;
+        OpenError = result.OpenError;
+
+        // 1. Filename Preview (preserve newer lightweight filename-only updates made while Inspect was in flight)
+        if (IsFilenameVersionCurrent(filenameVersion))
+        {
+            ApplyFilenameMatch(result.FileName, result.FilenameMatch);
         }
 
         // 2. Preview Data (Table + Raw)
-        PreviewColumns.Clear();
+        var hadTableContent = PreviewColumns.Count > 0 || PreviewTableRows.Count > 0;
         PhysicalColumns.Clear();
         ObservedBins.Clear();
-        PreviewTableRows.Clear();
 
         if (result.ObservedBins is not null)
         {
@@ -544,6 +586,8 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
 
         if (result.Preview is null)
         {
+            PreviewColumns.Clear();
+            PreviewTableRows.Clear();
             RawPreviewText = string.Empty;
             IsStructureResolved = false;
             StructureStatusText = "Sample could not be opened";
@@ -551,6 +595,11 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
             IsMeasurementValidationSuccess = false;
             MeasurementValidationText = string.Empty;
             TruncationText = null;
+            if (hadTableContent)
+            {
+                TableRevision++;
+            }
+
             return;
         }
 
@@ -592,9 +641,24 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
         // Structure status & bounded measurement validation status (step-aware)
         UpdateStepScopedStatus(preview, structure, result.MeasurementValidation);
 
-        // Build Table Columns + Rows
-        BuildTableModels(preview, structure);
-        TableRevision++;
+        // Build Table Columns + Rows and only trigger UI visual reconstruction when render-relevant state changed.
+        var (newColumns, newRows) = BuildTableModels(preview, structure);
+        if (!AreTablesEqual(PreviewColumns, newColumns, PreviewTableRows, newRows))
+        {
+            PreviewColumns.Clear();
+            foreach (var col in newColumns)
+            {
+                PreviewColumns.Add(col);
+            }
+
+            PreviewTableRows.Clear();
+            foreach (var row in newRows)
+            {
+                PreviewTableRows.Add(row);
+            }
+
+            TableRevision++;
+        }
     }
 
     public void RefreshStepDiagnostics()
@@ -713,8 +777,12 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
         return false;
     }
 
-    private void BuildTableModels(DatalogPreviewResult preview, DatalogStructureScanResult? structure)
+    private (List<PreviewColumnHeaderModel> Columns, List<PreviewTableRowModel> Rows) BuildTableModels(
+        DatalogPreviewResult preview,
+        DatalogStructureScanResult? structure)
     {
+        var newColumns = new List<PreviewColumnHeaderModel>();
+        var newRows = new List<PreviewTableRowModel>();
         var hasResolvedHeader = structure is { IsSuccess: true } && structure.AllHeaders.Count > 0;
         var compositePlans = structure is { IsSuccess: true } ? structure.CompositePlans : [];
         var expandedIndices = ComputeCompositeExpandedIndices(structure);
@@ -736,7 +804,7 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
             }
 
             var physIdx = physicalIndexMap.TryGetValue(i, out var mappedPhys) ? mappedPhys : i;
-            PreviewColumns.Add(new PreviewColumnHeaderModel(i, i + 1, display, resolvedName, isExpanded, role, badge, physIdx));
+            newColumns.Add(new PreviewColumnHeaderModel(i, i + 1, display, resolvedName, isExpanded, role, badge, physIdx));
         }
 
         var headerRowNum = structure?.RowPositions?.HeaderRowNumber
@@ -765,8 +833,46 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
             }
 
             var (rowRole, rowBadge) = ResolveRowRole(row.SourceRowNumber, structure);
-            PreviewTableRows.Add(new PreviewTableRowModel(row.SourceRowNumber, rowRole, rowBadge, cells, row.IsColumnTruncated));
+            newRows.Add(new PreviewTableRowModel(row.SourceRowNumber, rowRole, rowBadge, cells, row.IsColumnTruncated));
         }
+
+        return (newColumns, newRows);
+    }
+
+    private static bool AreTablesEqual(
+        IReadOnlyList<PreviewColumnHeaderModel> currentColumns,
+        IReadOnlyList<PreviewColumnHeaderModel> newColumns,
+        IReadOnlyList<PreviewTableRowModel> currentRows,
+        IReadOnlyList<PreviewTableRowModel> newRows)
+    {
+        if (currentColumns.Count != newColumns.Count || currentRows.Count != newRows.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < currentColumns.Count; i++)
+        {
+            if (!Equals(currentColumns[i], newColumns[i]))
+            {
+                return false;
+            }
+        }
+
+        for (var i = 0; i < currentRows.Count; i++)
+        {
+            var a = currentRows[i];
+            var b = newRows[i];
+            if (a.SourceRowNumber != b.SourceRowNumber
+                || a.AssignedRole != b.AssignedRole
+                || !string.Equals(a.RoleBadgeText, b.RoleBadgeText, StringComparison.Ordinal)
+                || a.IsColumnTruncated != b.IsColumnTruncated
+                || !a.Cells.SequenceEqual(b.Cells, StringComparer.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static IReadOnlyList<string> ExpandHeaderRowCells(

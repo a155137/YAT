@@ -50,6 +50,13 @@ public sealed class DatalogSamplePreviewService
         _rowParser = rowParser ?? new DatalogRowParser(_opener);
     }
 
+    public FilenameMatchResult MatchFilename(ImportProfile profile, string filePath)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        return _filenameMatcher.Match(profile, filePath);
+    }
+
     public DatalogSampleInspectionResult Inspect(
         ImportProfile profile,
         string filePath,

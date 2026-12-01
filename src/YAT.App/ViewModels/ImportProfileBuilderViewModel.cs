@@ -999,15 +999,24 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         Preview.Dispose();
     }
 
+    private enum DraftChangeImpact
+    {
+        None,
+        ConfigurationOnly,
+        FilenameOnly,
+        ObservedBinsOnly,
+        StructureAndMapping
+    }
+
     private void SubscribeDraftChanges()
     {
         PropertyChanged += OnDraftPropertyChanged;
-        AcceptedExtensions.CollectionChanged += OnDraftCollectionChanged;
+        AcceptedExtensions.CollectionChanged += (_, _) => ApplyDraftChangeImpact(DraftChangeImpact.FilenameOnly);
         IgnoredColumns.CollectionChanged += OnIgnoredColumnsChanged;
         CompositeFields.CollectionChanged += OnCompositeFieldsChanged;
-        GoodBins.CollectionChanged += OnDraftCollectionChanged;
-        NonRetestFailBins.CollectionChanged += OnDraftCollectionChanged;
-        CustomMissingMarkers.CollectionChanged += OnDraftCollectionChanged;
+        GoodBins.CollectionChanged += (_, _) => ApplyDraftChangeImpact(DraftChangeImpact.ObservedBinsOnly);
+        NonRetestFailBins.CollectionChanged += (_, _) => ApplyDraftChangeImpact(DraftChangeImpact.ObservedBinsOnly);
+        CustomMissingMarkers.CollectionChanged += (_, _) => ApplyDraftChangeImpact(DraftChangeImpact.StructureAndMapping);
 
         foreach (var child in new INotifyPropertyChanged[]
         {
@@ -1102,43 +1111,144 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
 
     private void OnDraftPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(ValidationSummary) or nameof(HasValidationErrors)
-            or nameof(GeneralErrors) or nameof(FilenameErrors) or nameof(StructureErrors)
-            or nameof(ColumnsErrors) or nameof(BinMissingErrors)
-            or nameof(CurrentStep) or nameof(IsStep1SampleFile) or nameof(IsStep2Filename)
-            or nameof(IsStep3DataStructure) or nameof(IsStep4ColumnMapping) or nameof(IsStep5BinValidation)
-            or nameof(CurrentStepNumber) or nameof(CanGoBack) or nameof(CanGoNext) or nameof(CanSave)
-            or nameof(OriginalSampleFilePath) or nameof(HasOriginalSampleFile) or nameof(OriginalSampleFileName)
-            or nameof(RetestSampleFilePath) or nameof(HasRetestSampleFile) or nameof(RetestSampleFileName)
-            or nameof(ExtensionInputError) or nameof(HasExtensionInputError)
-            or nameof(SelectedAssignmentRole) or nameof(OriginalIdentification) or nameof(RetestIdentification)
-            or nameof(SuggestedFilenameSummary) or nameof(HasSuggestedFilenameRules)
-            or nameof(SelectedPhysicalColumn) or nameof(QuickSplitMode) or nameof(ShowQuickSplitLiteralSeparator)
-            or nameof(QuickSplitLiteralSeparator) or nameof(QuickSplitStatusText) or nameof(HasQuickSplitStatus)
-            or nameof(CanUndoSplit) or nameof(RowRoleSummaryText) or nameof(ColumnMappingSummaryText)
-            or nameof(ConfigurationStatusText) or nameof(HasObservedSampleBins) or nameof(SampleValidationStatusText)
-            or nameof(NewExtensionText) or nameof(NewGoodBinText) or nameof(NewNonRetestFailBinText)
-            or nameof(NewMissingMarkerText) or nameof(CompositeFieldDraft.NewOutputName))
-        {
-            return;
-        }
-
-        InvalidateValidationResults();
-        OnPropertyChanged(nameof(RowRoleSummaryText));
-        OnPropertyChanged(nameof(ColumnMappingSummaryText));
-        RefreshObservedSampleBins();
-        RefreshFilenameIdentificationPreview();
-        TriggerPreviewRefresh();
+        var impact = ClassifyDraftPropertyChange(sender, e.PropertyName);
+        ApplyDraftChangeImpact(impact);
     }
 
-    private void OnDraftCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    private static DraftChangeImpact ClassifyDraftPropertyChange(object? sender, string? propertyName)
     {
-        InvalidateValidationResults();
-        OnPropertyChanged(nameof(RowRoleSummaryText));
-        OnPropertyChanged(nameof(ColumnMappingSummaryText));
-        RefreshObservedSampleBins();
-        RefreshFilenameIdentificationPreview();
-        TriggerPreviewRefresh();
+        if (string.IsNullOrEmpty(propertyName))
+        {
+            return DraftChangeImpact.StructureAndMapping;
+        }
+
+        return sender switch
+        {
+            ImportProfileBuilderViewModel => propertyName switch
+            {
+                nameof(ValidationSummary) or nameof(HasValidationErrors)
+                    or nameof(GeneralErrors) or nameof(FilenameErrors) or nameof(StructureErrors)
+                    or nameof(ColumnsErrors) or nameof(BinMissingErrors)
+                    or nameof(CurrentStep) or nameof(IsStep1SampleFile) or nameof(IsStep2Filename)
+                    or nameof(IsStep3DataStructure) or nameof(IsStep4ColumnMapping) or nameof(IsStep5BinValidation)
+                    or nameof(CurrentStepNumber) or nameof(CanGoBack) or nameof(CanGoNext) or nameof(CanSave)
+                    or nameof(OriginalSampleFilePath) or nameof(HasOriginalSampleFile) or nameof(OriginalSampleFileName)
+                    or nameof(RetestSampleFilePath) or nameof(HasRetestSampleFile) or nameof(RetestSampleFileName)
+                    or nameof(ExtensionInputError) or nameof(HasExtensionInputError)
+                    or nameof(SelectedAssignmentRole) or nameof(OriginalIdentification) or nameof(RetestIdentification)
+                    or nameof(SuggestedFilenameSummary) or nameof(HasSuggestedFilenameRules)
+                    or nameof(SelectedPhysicalColumn) or nameof(QuickSplitMode) or nameof(ShowQuickSplitLiteralSeparator)
+                    or nameof(QuickSplitLiteralSeparator) or nameof(QuickSplitStatusText) or nameof(HasQuickSplitStatus)
+                    or nameof(CanUndoSplit) or nameof(RowRoleSummaryText) or nameof(ColumnMappingSummaryText)
+                    or nameof(ConfigurationStatusText) or nameof(HasObservedSampleBins) or nameof(SampleValidationStatusText)
+                    or nameof(NewExtensionText) or nameof(NewGoodBinText) or nameof(NewNonRetestFailBinText)
+                    or nameof(NewMissingMarkerText)
+                    or nameof(IsStructuredMode) or nameof(IsRegexMode) or nameof(ShowCustomDelimiter)
+                    => DraftChangeImpact.None,
+
+                nameof(ProfileName) => DraftChangeImpact.ConfigurationOnly,
+
+                nameof(FilenameMode) or nameof(SegmentDelimitersText) or nameof(OriginalToken)
+                    or nameof(RetestMarker) or nameof(AdvancedRegexPattern)
+                    => DraftChangeImpact.FilenameOnly,
+
+                nameof(DelimiterPreset) or nameof(CustomDelimiter)
+                    or nameof(IncludeBlankMissingMarker) or nameof(MissingPolicy)
+                    => DraftChangeImpact.StructureAndMapping,
+
+                _ => DraftChangeImpact.StructureAndMapping
+            },
+
+            FilenameFieldDraft => propertyName switch
+            {
+                nameof(FilenameFieldDraft.IsEnabled) or nameof(FilenameFieldDraft.Kind)
+                    or nameof(FilenameFieldDraft.SegmentPosition) or nameof(FilenameFieldDraft.Marker)
+                    or nameof(FilenameFieldDraft.MarkerOccurrence) or nameof(FilenameFieldDraft.StartPosition)
+                    or nameof(FilenameFieldDraft.Length) or nameof(FilenameFieldDraft.Pattern)
+                    => DraftChangeImpact.FilenameOnly,
+                "IsWholeSegmentMode" or "IsSplitMarkerMode" or "IsPositionRangeMode"
+                    or "IsRegexCaptureMode" or "Summary"
+                    => DraftChangeImpact.None,
+                _ => DraftChangeImpact.StructureAndMapping
+            },
+
+            RowIdentifierDraft => propertyName switch
+            {
+                nameof(RowIdentifierDraft.IsEnabled) or nameof(RowIdentifierDraft.Kind)
+                    or nameof(RowIdentifierDraft.RowNumber) or nameof(RowIdentifierDraft.Keyword)
+                    or nameof(RowIdentifierDraft.SearchAnyColumn) or nameof(RowIdentifierDraft.ColumnPosition)
+                    or nameof(RowIdentifierDraft.MatchMode)
+                    => DraftChangeImpact.StructureAndMapping,
+                "IsFixedRowMode" or "IsKeywordMatchMode" or "Summary"
+                    => DraftChangeImpact.None,
+                _ => DraftChangeImpact.StructureAndMapping
+            },
+
+            ColumnSelectorDraft => propertyName switch
+            {
+                nameof(ColumnSelectorDraft.IsEnabled) or nameof(ColumnSelectorDraft.Kind)
+                    or nameof(ColumnSelectorDraft.HeaderName) or nameof(ColumnSelectorDraft.ColumnPosition)
+                    => DraftChangeImpact.StructureAndMapping,
+                "IsHeaderMode" or "IsPositionMode" or "Summary"
+                    => DraftChangeImpact.None,
+                _ => DraftChangeImpact.StructureAndMapping
+            },
+
+            CompositeFieldDraft => propertyName switch
+            {
+                nameof(CompositeFieldDraft.NewOutputName) => DraftChangeImpact.None,
+                nameof(CompositeFieldDraft.SplitMode) or nameof(CompositeFieldDraft.Separator)
+                    => DraftChangeImpact.StructureAndMapping,
+                "IsLiteralSplitMode" or "IsWhitespaceSplitMode" or "ShowLiteralSeparator" or "Summary"
+                    => DraftChangeImpact.None,
+                _ => DraftChangeImpact.StructureAndMapping
+            },
+
+            CompositeOutputNameItem => propertyName switch
+            {
+                nameof(CompositeOutputNameItem.Name) => DraftChangeImpact.StructureAndMapping,
+                _ => DraftChangeImpact.StructureAndMapping
+            },
+
+            _ => DraftChangeImpact.StructureAndMapping
+        };
+    }
+
+    private void ApplyDraftChangeImpact(DraftChangeImpact impact)
+    {
+        switch (impact)
+        {
+            case DraftChangeImpact.None:
+                return;
+
+            case DraftChangeImpact.ConfigurationOnly:
+                InvalidateValidationResults();
+                return;
+
+            case DraftChangeImpact.FilenameOnly:
+                InvalidateValidationResults();
+                RefreshFilenameIdentificationPreview();
+                if (!_suppressAutoRefresh)
+                {
+                    Preview.RefreshFilenameOnly();
+                }
+                return;
+
+            case DraftChangeImpact.ObservedBinsOnly:
+                InvalidateValidationResults();
+                RefreshObservedSampleBins();
+                return;
+
+            case DraftChangeImpact.StructureAndMapping:
+            default:
+                InvalidateValidationResults();
+                OnPropertyChanged(nameof(RowRoleSummaryText));
+                OnPropertyChanged(nameof(ColumnMappingSummaryText));
+                RefreshObservedSampleBins();
+                RefreshFilenameIdentificationPreview();
+                TriggerPreviewRefresh();
+                return;
+        }
     }
 
     private void TriggerPreviewRefresh()

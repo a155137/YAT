@@ -1305,6 +1305,156 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task DraftChangeRouting_ProfileNameFilenameAndBinChanges_DoNotTriggerInspectOrTableReconstruction()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-ftb01b-routing-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "LOTA_F1.csv");
+            File.WriteAllLines(path, [
+                "UNIT_ID,BIN,SITE_NUM,PARM000",
+                "1,01,0,1.25",
+                "2,05,1,2.50"
+            ]);
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "Initial";
+            vm.SegmentDelimitersText = "_";
+            vm.LotIdField.Kind = FilenameFieldKind.WholeSegment;
+            vm.LotIdField.SegmentPosition = 1;
+            vm.TestStageField.Kind = FilenameFieldKind.WholeSegment;
+            vm.TestStageField.SegmentPosition = 2;
+            vm.RetestRoleField.IsEnabled = true;
+            vm.RetestRoleField.SegmentPosition = 2;
+            vm.SetOriginalSampleFile(path);
+            await vm.Preview.CurrentRefreshTask;
+
+            var initialTask = vm.Preview.CurrentRefreshTask;
+            var initialTableRev = vm.Preview.TableRevision;
+            Assert.True(initialTableRev > 0);
+            Assert.True(vm.Preview.IsFilenameMatched, vm.Preview.FilenameDiagnosticText);
+
+            // 1. ProfileName changes (including invalid empty -> valid) must NOT trigger Inspect or TableRevision.
+            vm.ProfileName = string.Empty;
+            Assert.False(vm.TrySave());
+            Assert.NotNull(vm.GeneralErrors);
+            vm.ProfileName = "Updated_Profile_Name";
+            Assert.False(vm.Preview.IsLoading);
+            Assert.Same(initialTask, vm.Preview.CurrentRefreshTask);
+            Assert.Equal(initialTableRev, vm.Preview.TableRevision);
+            Assert.True(vm.TrySave());
+            Assert.Null(vm.GeneralErrors);
+
+            // 2. Filename-only changes (including nested FilenameFieldDraft & AcceptedExtensions) update diagnostics without Inspect or TableRevision.
+            vm.LotIdField.SegmentPosition = 2;
+            vm.SegmentDelimitersText = "-";
+            vm.OriginalToken = "ORIG";
+            vm.RetestMarker = "RT";
+            vm.FilenameMode = FilenameRuleMode.Regex;
+            vm.AdvancedRegexPattern = @"^(?<lot_id>[A-Z]+)_(?<test_stage>F\d+)(?<retest>R*)$";
+            vm.AcceptedExtensions.Add(".txt");
+            Assert.Same(initialTask, vm.Preview.CurrentRefreshTask);
+            Assert.Equal(initialTableRev, vm.Preview.TableRevision);
+            Assert.True(vm.Preview.IsFilenameMatched, vm.Preview.FilenameDiagnosticText);
+            Assert.Contains("Lot: LOTA", vm.Preview.FilenameSummaryText, StringComparison.Ordinal);
+
+            vm.AdvancedRegexPattern = "[invalid(";
+            Assert.False(vm.Preview.IsFilenameMatched);
+            Assert.True(vm.Preview.HasFilenameDiagnostic);
+            Assert.Same(initialTask, vm.Preview.CurrentRefreshTask);
+            Assert.Equal(initialTableRev, vm.Preview.TableRevision);
+
+            // 3. Observed BIN collection changes update ObservedSampleBins without Inspect or TableRevision.
+            vm.GoodBins.Add("01");
+            vm.NonRetestFailBins.Add("05");
+            Assert.Same(initialTask, vm.Preview.CurrentRefreshTask);
+            Assert.Equal(initialTableRev, vm.Preview.TableRevision);
+            Assert.Equal(SampleBinCategory.Good, vm.ObservedSampleBins.Single(b => b.Bin == "01").Category);
+            Assert.Equal(SampleBinCategory.NonRetestFail, vm.ObservedSampleBins.Single(b => b.Bin == "05").Category);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task ConditionalTableReconstruction_SkipsRebuildWhenTableUnchanged_AndRebuildsOnStructuralOrMappingChanges()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-ftb01b-cond-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "LOTA_F1.csv");
+            File.WriteAllLines(path, [
+                "UNIT_ID,BIN,SITE_NUM,PARM000",
+                "1,01,0,NA",
+                "2,01,1,2.50"
+            ]);
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "Cond_Test";
+            vm.SetOriginalSampleFile(path);
+            await vm.Preview.CurrentRefreshTask;
+
+            Assert.False(vm.Preview.IsMeasurementValidationSuccess);
+            var revBeforeMissingMarker = vm.Preview.TableRevision;
+
+            // Adding "NA" missing marker triggers Inspect and flips MeasurementValidation to success,
+            // but rendered table structure/cells/roles are unchanged so TableRevision must NOT increment.
+            vm.CustomMissingMarkers.Add("NA");
+            await vm.Preview.CurrentRefreshTask;
+            Assert.True(vm.Preview.IsMeasurementValidationSuccess);
+            Assert.Equal(revBeforeMissingMarker, vm.Preview.TableRevision);
+
+            // Nested ColumnSelectorDraft change that alters role badge MUST increment TableRevision.
+            vm.SiteColumn.IsEnabled = true;
+            vm.SiteColumn.Kind = ColumnSelectorKind.HeaderName;
+            vm.SiteColumn.HeaderName = "SITE_NUM";
+            await vm.Preview.CurrentRefreshTask;
+            Assert.True(vm.Preview.TableRevision > revBeforeMissingMarker);
+            var revAfterSite = vm.Preview.TableRevision;
+
+            // IgnoredColumns collection change MUST increment TableRevision.
+            vm.IgnoredColumns.Add(new ColumnSelectorDraft("Ignored", true)
+            {
+                Kind = ColumnSelectorKind.HeaderName,
+                HeaderName = "UNIT_ID"
+            });
+            await vm.Preview.CurrentRefreshTask;
+            Assert.True(vm.Preview.TableRevision > revAfterSite);
+
+            // An in-flight structural refresh must NOT overwrite a newer filename-only update made while Inspect runs.
+            vm.LotIdField.Kind = FilenameFieldKind.WholeSegment;
+            vm.LotIdField.SegmentPosition = 1;
+            vm.TestStageField.Kind = FilenameFieldKind.WholeSegment;
+            vm.TestStageField.SegmentPosition = 2;
+            vm.RetestRoleField.IsEnabled = true;
+            vm.RetestRoleField.SegmentPosition = 2;
+            vm.IgnoredColumns.Clear(); // starts in-flight structural refresh (150ms or 5ms debounce)
+            Assert.True(vm.Preview.IsLoading);
+
+            vm.FilenameMode = FilenameRuleMode.Regex;
+            vm.AdvancedRegexPattern = "[invalid("; // newer filename-only change while structural refresh is in flight
+            Assert.False(vm.Preview.IsFilenameMatched);
+            Assert.True(vm.Preview.HasFilenameDiagnostic);
+
+            await vm.Preview.CurrentRefreshTask;
+            Assert.False(vm.Preview.IsFilenameMatched);
+            Assert.True(vm.Preview.HasFilenameDiagnostic);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
     private sealed class StubClipboard : YAT.app.Clipboard.IClipboardTextReader, YAT.app.Clipboard.IClipboardTextWriter
     {
         public Task<string?> ReadTextAsync(CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
