@@ -1,4 +1,5 @@
 #:project ../src/YAT.Infrastructure/YAT.Infrastructure.csproj
+#:property PublishAot=false
 
 // YAT's release steps that need the release rules themselves (Task #051), run by build/publish.ps1 with
 // "dotnet run build/YatRelease.cs -- <command> ...": a .NET file-based app over YAT.Application's release types and
