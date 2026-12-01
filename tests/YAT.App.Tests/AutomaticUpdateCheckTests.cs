@@ -58,19 +58,68 @@ public sealed class AutomaticUpdateCheckTests
     }
 
     [Fact]
-    public async Task NetworkFailureAndTimeoutAreSilent()
+    public async Task NetworkFailureAndTimeoutAreSilentAndDoNotConsumeDailyCheck()
     {
-        var failureSource = new FakeManifestSource(() => throw new UpdateTransportException(UpdateFailure.Timeout, "timed out"));
+        var shouldFail = true;
+        var source = new FakeManifestSource(() =>
+            shouldFail
+                ? throw new UpdateTransportException(UpdateFailure.Timeout, "timed out")
+                : Task.FromResult(Manifest("0.5.0")));
         var state = new FakeStateStore();
-        var dialogs = new FakeDialogs();
-        var service = new UpdateCheckService(failureSource, new FakeDownloader(), Windows);
-        var controller = new UpdateCheckController(dialogs, service, state, new FakeReleaseNotesSource("notes"));
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 24, 9, 0, 0, TimeSpan.FromHours(8)));
+        var dialogs = new FakeDialogs { NotificationChoice = UpdateNotificationChoice.Later };
+        var service = new UpdateCheckService(source, new FakeDownloader(), Windows);
+        var controller = new UpdateCheckController(dialogs, service, state, new FakeReleaseNotesSource("notes"), clock);
 
         await controller.CheckForUpdatesAutomaticallyAsync(Token);
 
         Assert.Empty(dialogs.Notifications);
         Assert.Empty(dialogs.Messages);
         Assert.Equal(0, dialogs.ManualShows);
+        Assert.Empty(state.DatesByVersion);
+
+        // Next startup on the same day retries and succeeds once connectivity returns.
+        shouldFail = false;
+        await controller.CheckForUpdatesAutomaticallyAsync(Token);
+
+        Assert.Equal(2, source.Fetches);
+        Assert.Single(dialogs.Notifications);
+        Assert.Equal(DateOnly.FromDateTime(clock.GetLocalNow().Date), state.ReadLastCheckedDate("0.4.0"));
+    }
+
+    [Fact]
+    public async Task DifferentInstalledVersionsCheckIndependentlyOnSameDay()
+    {
+        var source = new FakeManifestSource(() => Task.FromResult(Manifest("0.6.0")));
+        var state = new FakeStateStore();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 24, 9, 0, 0, TimeSpan.FromHours(8)));
+        var dialogs = new FakeDialogs { NotificationChoice = UpdateNotificationChoice.Later };
+
+        var v054Controller = new UpdateCheckController(
+            dialogs,
+            new UpdateCheckService(source, new FakeDownloader(), new UpdateEnvironment("0.5.4", true, Architecture.X64)),
+            state,
+            new FakeReleaseNotesSource("notes"),
+            clock);
+        var v060Controller = new UpdateCheckController(
+            dialogs,
+            new UpdateCheckService(source, new FakeDownloader(), new UpdateEnvironment("0.6.0", true, Architecture.X64)),
+            state,
+            new FakeReleaseNotesSource("notes"),
+            clock);
+
+        await v054Controller.CheckForUpdatesAutomaticallyAsync(Token);
+        Assert.Equal(1, source.Fetches);
+        Assert.Single(dialogs.Notifications);
+
+        // Different installed version on the same day is NOT suppressed by 0.5.4's check.
+        await v060Controller.CheckForUpdatesAutomaticallyAsync(Token);
+        Assert.Equal(2, source.Fetches);
+        Assert.Single(dialogs.Notifications); // 0.6.0 is up to date, so no notification.
+
+        // Second check for 0.6.0 on the same day IS suppressed.
+        await v060Controller.CheckForUpdatesAutomaticallyAsync(Token);
+        Assert.Equal(2, source.Fetches);
     }
 
     [Fact]
@@ -100,7 +149,7 @@ public sealed class AutomaticUpdateCheckTests
         Assert.Single(dialogs.Notifications);
 
         // Reset state for next day + choose Update Now -> opens update window and downloads
-        state.LastDate = null;
+        state.DatesByVersion.Clear();
         dialogs.NotificationChoice = UpdateNotificationChoice.UpdateNow;
         await controller.CheckForUpdatesAutomaticallyAsync(Token);
         Assert.Equal(2, dialogs.Notifications.Count);
@@ -155,7 +204,7 @@ public sealed class AutomaticUpdateCheckTests
         await running;
 
         Assert.Empty(dialogs.Notifications);
-        Assert.Null(state.LastDate);
+        Assert.Empty(state.DatesByVersion);
     }
 
     private sealed class FakeManifestSource(Func<Task<string>> respond) : IUpdateManifestSource
@@ -184,9 +233,11 @@ public sealed class AutomaticUpdateCheckTests
 
     private sealed class FakeStateStore : IAutomaticUpdateCheckStateStore
     {
-        public DateOnly? LastDate { get; set; }
-        public DateOnly? ReadLastCheckedDate() => LastDate;
-        public void WriteLastCheckedDate(DateOnly date) => LastDate = date;
+        public Dictionary<string, DateOnly> DatesByVersion { get; } = new(StringComparer.Ordinal);
+        public DateOnly? ReadLastCheckedDate(string installedVersion) =>
+            DatesByVersion.TryGetValue(installedVersion, out var date) ? date : null;
+        public void WriteLastCheckedDate(string installedVersion, DateOnly date) =>
+            DatesByVersion[installedVersion] = date;
     }
 
     private sealed class FakeReleaseNotesSource(string? notes) : IReleaseNotesSource

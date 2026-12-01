@@ -69,8 +69,9 @@ public sealed class UpdateCheckController
             return;
         }
 
+        var installedVersion = _service.Installed?.ToString();
         var today = DateOnly.FromDateTime(_timeProvider.GetLocalNow().Date);
-        if (_stateStore.ReadLastCheckedDate() == today)
+        if (!string.IsNullOrEmpty(installedVersion) && _stateStore.ReadLastCheckedDate(installedVersion) == today)
         {
             return;
         }
@@ -94,13 +95,16 @@ public sealed class UpdateCheckController
                 return;
             }
 
-            if (linked.IsCancellationRequested)
+            if (linked.IsCancellationRequested || result.Status == UpdateCheckStatus.Failed)
             {
                 return;
             }
 
-            // Record today's check once the attempt finishes (not when cancelled on app shutdown).
-            _stateStore.WriteLastCheckedDate(today);
+            // Record today's check only after a valid non-failed check (never on network/timeout failure or cancellation).
+            if (!string.IsNullOrEmpty(installedVersion))
+            {
+                _stateStore.WriteLastCheckedDate(installedVersion, today);
+            }
 
             if (result.Status != UpdateCheckStatus.UpdateAvailable || result.Offer is not { } offer)
             {

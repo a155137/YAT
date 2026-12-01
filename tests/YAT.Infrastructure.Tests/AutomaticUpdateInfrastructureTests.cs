@@ -25,17 +25,32 @@ public sealed class AutomaticUpdateInfrastructureTests : IDisposable
     }
 
     [Fact]
-    public void StateStoreRoundTripsDateAndToleratesMissingOrCorruptFiles()
+    public void StateStoreRoundTripsPerVersionDateAndToleratesLegacyMissingOrCorruptFiles()
     {
+        var statePath = Path.Combine(_tempDirectory, "auto-check-state.json");
         var store = new FileAutomaticUpdateCheckStateStore(_tempDirectory);
-        Assert.Null(store.ReadLastCheckedDate());
+        Assert.Null(store.ReadLastCheckedDate("0.5.4"));
 
-        var date = new DateOnly(2026, 11, 24);
-        store.WriteLastCheckedDate(date);
-        Assert.Equal(date, store.ReadLastCheckedDate());
+        // Legacy date-only JSON does not throw and does not suppress checks for specific versions.
+        File.WriteAllText(statePath, """{"lastCheckedDate":"2026-11-30"}""");
+        Assert.Null(store.ReadLastCheckedDate("0.5.4"));
 
-        File.WriteAllText(Path.Combine(_tempDirectory, "auto-check-state.json"), "{ invalid json");
-        Assert.Null(store.ReadLastCheckedDate());
+        var d1 = new DateOnly(2026, 11, 24);
+        var d2 = new DateOnly(2026, 11, 25);
+        store.WriteLastCheckedDate("0.5.4", d1);
+        store.WriteLastCheckedDate("0.6.0", d2);
+        Assert.Equal(d1, store.ReadLastCheckedDate("0.5.4"));
+        Assert.Equal(d2, store.ReadLastCheckedDate("0.6.0"));
+        Assert.Null(store.ReadLastCheckedDate("0.7.0"));
+
+        // Corrupt JSON -> treated as not checked without throwing.
+        File.WriteAllText(statePath, "{ invalid json");
+        Assert.Null(store.ReadLastCheckedDate("0.5.4"));
+
+        // Malformed entry for one version does not break reading valid entries for others.
+        File.WriteAllText(statePath, """{"lastCheckedDatesByVersion":{"0.5.4":"not-a-date","0.6.0":"2026-11-25"}}""");
+        Assert.Null(store.ReadLastCheckedDate("0.5.4"));
+        Assert.Equal(d2, store.ReadLastCheckedDate("0.6.0"));
     }
 
     [Fact]

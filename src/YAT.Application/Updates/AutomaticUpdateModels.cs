@@ -1,11 +1,12 @@
 namespace YAT.Application.Updates;
 
-// Tracks the local calendar date of the last automatic startup update check so YAT checks at most once per day.
+// Tracks the local calendar date of the last successful automatic startup update check per installed version
+// so YAT checks at most once per day per version.
 public interface IAutomaticUpdateCheckStateStore
 {
-    DateOnly? ReadLastCheckedDate();
+    DateOnly? ReadLastCheckedDate(string installedVersion);
 
-    void WriteLastCheckedDate(DateOnly date);
+    void WriteLastCheckedDate(string installedVersion, DateOnly date);
 }
 
 // Fetches plain-text release notes corresponding to a specific UpdateOffer (never an unversioned "latest" endpoint).
