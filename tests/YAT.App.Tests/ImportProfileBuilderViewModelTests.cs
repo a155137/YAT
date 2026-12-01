@@ -1462,11 +1462,16 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
         Directory.CreateDirectory(dir);
         try
         {
-            var path = Path.Combine(dir, "A00-0005_EQ0001-FT1-RT1-7D001.csv");
+            var path = Path.Combine(dir, "A00-0005_EQ0001-FT1-7D001.csv");
+            var retestPath = Path.Combine(dir, "A00-0005_EQ0001-FT1-RT1-7D001.csv");
             File.WriteAllLines(path, [
                 "UNIT,BIN,V1",
                 "1,1,1.0",
                 "2,1,1.1"
+            ]);
+            File.WriteAllLines(retestPath, [
+                "UNIT,BIN,V1",
+                "3,1,1.2"
             ]);
 
             using var vm = new ImportProfileBuilderViewModel(
@@ -1474,6 +1479,7 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
                 previewDebounce: TimeSpan.FromMilliseconds(5));
             vm.ProfileName = "FTE01C_GroupB";
             vm.SetOriginalSampleFile(path);
+            vm.SetRetestSampleFile(retestPath);
             await vm.Preview.CurrentRefreshTask;
 
             var initialTask = vm.Preview.CurrentRefreshTask;
@@ -1507,12 +1513,16 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
             vm.VisualMapping.SelectedRole = VisualFilenameRole.TestStage;
             vm.VisualMapping.UpdateTextSelection(16, 19); // "FT1"
             vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
-            vm.VisualMapping.SelectedRole = VisualFilenameRole.RetestRole;
-            vm.VisualMapping.UpdateTextSelection(20, 23); // "RT1"
-            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
-            vm.VisualMapping.SelectedRole = VisualFilenameRole.RetestRound;
-            vm.VisualMapping.UpdateTextSelection(22, 23); // "1" overlapping RT1
-            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+
+            vm.VisualMapping.RetestSelectedRole = VisualFilenameRole.LotId;
+            vm.VisualMapping.UpdateRetestTextSelection(0, 8); // "A00-0005"
+            vm.VisualMapping.AssignRetestSelectionCommand.Execute(null);
+            vm.VisualMapping.RetestSelectedRole = VisualFilenameRole.TestStage;
+            vm.VisualMapping.UpdateRetestTextSelection(16, 19); // "FT1"
+            vm.VisualMapping.AssignRetestSelectionCommand.Execute(null);
+            vm.VisualMapping.RetestSelectedRole = VisualFilenameRole.RetestRound;
+            vm.VisualMapping.UpdateRetestTextSelection(22, 23); // "1" inside RT1
+            vm.VisualMapping.AssignRetestSelectionCommand.Execute(null);
 
             // Generate candidates explicitly
             vm.VisualMapping.GenerateCandidatesCommand.Execute(null);
@@ -1536,8 +1546,10 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
             Assert.Equal(FilenameRuleMode.Regex, vm.FilenameMode);
             Assert.Equal("A00-0005", vm.OriginalIdentification.LotId);
             Assert.Equal("FT1", vm.OriginalIdentification.TestStage);
-            Assert.Equal("Retest", vm.OriginalIdentification.Role);
-            Assert.Equal("1", vm.OriginalIdentification.RetestRound);
+            Assert.Equal("Original", vm.OriginalIdentification.Role);
+            Assert.Equal("A00-0005", vm.RetestIdentification.LotId);
+            Assert.Equal("Retest", vm.RetestIdentification.Role);
+            Assert.Equal("1", vm.RetestIdentification.RetestRound);
 
             // Filename-only application must NOT trigger datalog Inspect or TableRevision increment
             Assert.Same(initialTask, vm.Preview.CurrentRefreshTask);
@@ -1706,6 +1718,188 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
             vm.VisualMapping.ClearBatchInputCommand.Execute(null);
             Assert.Empty(vm.VisualMapping.BatchInputItems);
             Assert.Empty(vm.VisualMapping.BatchResults);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task VisualMapping_DualSampleCaseA_RequiresMappingConfirmation_UpgradesToV2_AndPreservesOnEditWithoutSample()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-fte01d2-casea-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var origPath = Path.Combine(dir, "0110_AAAA.01-0051_F1_1.Reg");
+            var retestPath = Path.Combine(dir, "553790_AAAA.01-0051_R1.Reg");
+            File.WriteAllLines(origPath, ["UNIT,BIN,V1", "1,1,1.0"]);
+            File.WriteAllLines(retestPath, ["UNIT,BIN,V1", "2,1,1.2"]);
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "CaseA_Dual";
+            vm.AcceptedExtensions.Clear();
+            vm.AcceptedExtensions.Add(".Reg");
+            vm.SetOriginalSampleFile(origPath);
+            vm.SetRetestSampleFile(retestPath);
+            await vm.Preview.CurrentRefreshTask;
+
+            var initialTask = vm.Preview.CurrentRefreshTask;
+            var tableRevBefore = vm.Preview.TableRevision;
+
+            // Original hides RetestRound; Retest includes RetestRound
+            Assert.DoesNotContain(VisualFilenameRole.RetestRound, vm.VisualMapping.AvailableRoles);
+            Assert.Contains(VisualFilenameRole.RetestRound, vm.VisualMapping.RetestAvailableRoles);
+            Assert.True(vm.VisualMapping.HasRetestSample);
+
+            // Assign Original (LotId, TestStage, FilePart) while Retest is still incomplete -> must NOT fall back to Original-only
+            var origStem = vm.VisualMapping.SampleStem;
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.LotId;
+            vm.VisualMapping.UpdateTextSelection(origStem.IndexOf("AAAA.01-0051", StringComparison.Ordinal), origStem.IndexOf("AAAA.01-0051", StringComparison.Ordinal) + 12);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.TestStage;
+            vm.VisualMapping.UpdateTextSelection(origStem.IndexOf("_F1_", StringComparison.Ordinal) + 1, origStem.IndexOf("_F1_", StringComparison.Ordinal) + 3);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.FilePart;
+            vm.VisualMapping.UpdateTextSelection(origStem.Length - 1, origStem.Length);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+
+            vm.VisualMapping.GenerateCandidatesCommand.Execute(null);
+            Assert.False(vm.VisualMapping.HasCandidates);
+            Assert.True(vm.VisualMapping.HasGenerationDiagnostics);
+
+            // Assign Retest (LotId, TestStage = R1)
+            var retestStem = vm.VisualMapping.RetestSampleStem;
+            vm.VisualMapping.RetestSelectedRole = VisualFilenameRole.LotId;
+            vm.VisualMapping.UpdateRetestTextSelection(retestStem.IndexOf("AAAA.01-0051", StringComparison.Ordinal), retestStem.IndexOf("AAAA.01-0051", StringComparison.Ordinal) + 12);
+            vm.VisualMapping.AssignRetestSelectionCommand.Execute(null);
+            vm.VisualMapping.RetestSelectedRole = VisualFilenameRole.TestStage;
+            vm.VisualMapping.UpdateRetestTextSelection(retestStem.IndexOf("_R1", StringComparison.Ordinal) + 1, retestStem.Length);
+            vm.VisualMapping.AssignRetestSelectionCommand.Execute(null);
+
+            // Suggested Prefix R -> F shown, not yet confirmed
+            Assert.True(vm.VisualMapping.ShowStageMappingSection);
+            Assert.Equal(FilenameStageMappingKind.Prefix, vm.VisualMapping.StageMappingKind);
+            Assert.Equal("R", vm.VisualMapping.MappingRetestStage);
+            Assert.Equal("F", vm.VisualMapping.MappingCanonicalStage);
+            Assert.False(vm.VisualMapping.IsStageMappingConfirmed);
+
+            // Generate unconfirmed -> candidate cannot be applied yet
+            vm.VisualMapping.PreferredDelimitersText = "_";
+            vm.VisualMapping.GenerateCandidatesCommand.Execute(null);
+            Assert.True(vm.VisualMapping.HasCandidates);
+            Assert.True(vm.VisualMapping.SelectedCandidate!.RequiresStageMappingConfirmation);
+            Assert.False(vm.VisualMapping.CanApplySelectedCandidate);
+
+            // Confirm mapping -> revalidates & enables Apply Rule
+            vm.VisualMapping.ConfirmStageMappingCommand.Execute(null);
+            Assert.True(vm.VisualMapping.IsStageMappingConfirmed);
+            Assert.False(vm.VisualMapping.SelectedCandidate!.RequiresStageMappingConfirmation);
+            Assert.True(vm.VisualMapping.CanApplySelectedCandidate);
+
+            // Validate unseen F2/R2 and F3/R3 on unapplied V2 candidate
+            vm.VisualMapping.BatchPasteText = string.Join(Environment.NewLine,
+                "0110_AAAA.01-0051_F2_1.Reg",
+                "553790_AAAA.01-0051_R2.Reg",
+                "0110_AAAA.01-0051_F3_1.Reg",
+                "553790_AAAA.01-0051_R3.Reg");
+            vm.VisualMapping.AddBatchLinesCommand.Execute(null);
+            vm.VisualMapping.BatchInputItems[1].ExpectedTestStage = "F2";
+            vm.VisualMapping.BatchInputItems[1].ExpectedRetestRole = "Retest";
+            vm.VisualMapping.BatchInputItems[3].ExpectedTestStage = "F3";
+            vm.VisualMapping.BatchInputItems[3].ExpectedRetestRole = "Retest";
+            vm.VisualMapping.ValidateBatchCommand.Execute(null);
+            for (var i = 0; i < 40 && vm.VisualMapping.IsBatchValidating; i++)
+            {
+                await Task.Delay(25, TestContext.Current.CancellationToken);
+            }
+            Assert.Equal(4, vm.VisualMapping.BatchResults.Count);
+            Assert.All(vm.VisualMapping.BatchResults, r => Assert.True(r.ExtractionSucceeded));
+            Assert.Equal("Matched", vm.VisualMapping.BatchResults[1].ExpectedStatusText);
+            Assert.Equal("Matched", vm.VisualMapping.BatchResults[3].ExpectedStatusText);
+
+            // Apply V2 rule -> SchemaVersion upgrades to 2, FT-B01 routing preserved
+            vm.VisualMapping.ApplySelectedCandidateCommand.Execute(null);
+            Assert.Equal(ImportProfile.SchemaVersionV2, vm.SchemaVersion);
+            Assert.True(vm.HasV2Capabilities);
+            Assert.True(vm.AllowUnnumberedRegexRetest);
+            Assert.NotNull(vm.RetestStageMappings);
+            Assert.Same(initialTask, vm.Preview.CurrentRefreshTask);
+            Assert.Equal(tableRevBefore, vm.Preview.TableRevision);
+
+            // Save V2 profile, reopen in Edit mode without sample, edit ProfileName, save again -> V2 preserved
+            Assert.True(vm.TrySave());
+            var savedV2 = vm.SavedProfile!;
+            Assert.Equal(ImportProfile.SchemaVersionV2, savedV2.SchemaVersion);
+
+            using var editVm = new ImportProfileBuilderViewModel(new ImportProfileEditorRequest(ImportProfileEditorMode.Edit, savedV2));
+            Assert.Equal(ImportProfile.SchemaVersionV2, editVm.SchemaVersion);
+            Assert.True(editVm.HasV2Capabilities);
+            editVm.ProfileName = "CaseA_Dual_Renamed";
+            Assert.True(editVm.TrySave());
+            var reSaved = editVm.SavedProfile!;
+            Assert.Equal(ImportProfile.SchemaVersionV2, reSaved.SchemaVersion);
+            Assert.True(reSaved.FilenameRules.Retest.AllowUnnumberedRegexRetest);
+            Assert.Single(reSaved.FilenameRules.RetestStageMappings!);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task VisualMapping_DualSampleCaseB_NumberedRetest_StaysV1WithoutStageMapping()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-fte01d2-caseb-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var origPath = Path.Combine(dir, "LOT01_FT1.csv");
+            var retestPath = Path.Combine(dir, "LOT01_FT1_RT1.csv");
+            File.WriteAllLines(origPath, ["UNIT,BIN,V1", "1,1,1.0"]);
+            File.WriteAllLines(retestPath, ["UNIT,BIN,V1", "2,1,1.2"]);
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "CaseB_Dual";
+            vm.SetOriginalSampleFile(origPath);
+            vm.SetRetestSampleFile(retestPath);
+            await vm.Preview.CurrentRefreshTask;
+
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.LotId;
+            vm.VisualMapping.UpdateTextSelection(0, 5); // LOT01
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.TestStage;
+            vm.VisualMapping.UpdateTextSelection(6, 9); // FT1
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+
+            vm.VisualMapping.RetestSelectedRole = VisualFilenameRole.LotId;
+            vm.VisualMapping.UpdateRetestTextSelection(0, 5); // LOT01
+            vm.VisualMapping.AssignRetestSelectionCommand.Execute(null);
+            vm.VisualMapping.RetestSelectedRole = VisualFilenameRole.TestStage;
+            vm.VisualMapping.UpdateRetestTextSelection(6, 9); // FT1
+            vm.VisualMapping.AssignRetestSelectionCommand.Execute(null);
+            vm.VisualMapping.RetestSelectedRole = VisualFilenameRole.RetestRound;
+            vm.VisualMapping.UpdateRetestTextSelection(12, 13); // 1
+            vm.VisualMapping.AssignRetestSelectionCommand.Execute(null);
+
+            Assert.False(vm.VisualMapping.ShowStageMappingSection);
+            vm.VisualMapping.PreferredDelimitersText = "_";
+            vm.VisualMapping.GenerateCandidatesCommand.Execute(null);
+            Assert.True(vm.VisualMapping.CanApplySelectedCandidate);
+            vm.VisualMapping.ApplySelectedCandidateCommand.Execute(null);
+
+            Assert.Equal(ImportProfile.SchemaVersionV1, vm.SchemaVersion);
+            Assert.Equal("LOT01", vm.OriginalIdentification.LotId);
+            Assert.Equal("Original", vm.OriginalIdentification.Role);
+            Assert.Equal("LOT01", vm.RetestIdentification.LotId);
+            Assert.Equal("Retest", vm.RetestIdentification.Role);
+            Assert.Equal("1", vm.RetestIdentification.RetestRound);
         }
         finally
         {

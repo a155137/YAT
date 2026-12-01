@@ -780,12 +780,32 @@ internal sealed class ImportProfileBuilderWindow : Window
         Grid.SetColumn(manualToggle, 1);
         headerRow.Children.Add(manualToggle);
 
+        var manualV2Text = new TextBlock
+        {
+            Name = "ManualV2CapabilitiesText",
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap
+        };
+        manualV2Text.Bind(TextBlock.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.ManualV2SummaryText)) { Source = vm });
+
+        var manualV2Banner = new Border
+        {
+            Name = "ManualV2CapabilitiesBanner",
+            Padding = new Thickness(8, 6),
+            CornerRadius = new CornerRadius(4),
+            BorderThickness = new Thickness(1),
+            BorderBrush = Brushes.DodgerBlue,
+            Child = manualV2Text
+        };
+        manualV2Banner.Bind(IsVisibleProperty, new Binding(nameof(ImportProfileBuilderViewModel.HasV2Capabilities)) { Source = vm });
+
         var manualSettingsPanel = new StackPanel
         {
             Name = "ManualSettingsPanel",
             Spacing = 12,
             Children =
             {
+                manualV2Banner,
                 CreateCard("Sample Filenames & Segment Delimiters", new StackPanel
                 {
                     Spacing = 6,
@@ -970,6 +990,11 @@ internal sealed class ImportProfileBuilderWindow : Window
             ItemsSource = visual.RoleAssignments,
             ItemTemplate = new FuncDataTemplate<VisualRoleAssignmentDisplay>((item, _) =>
             {
+                if (item is null)
+                {
+                    return new Border();
+                }
+
                 var row = new Grid
                 {
                     ColumnDefinitions = new ColumnDefinitions("110,*,Auto"),
@@ -1009,6 +1034,221 @@ internal sealed class ImportProfileBuilderWindow : Window
                 return row;
             })
         };
+
+        var retestStemBox = new TextBox
+        {
+            Name = "VisualRetestStemTextBox",
+            IsReadOnly = true,
+            ClearSelectionOnLostFocus = false,
+            FontFamily = new FontFamily("Consolas, Courier New, monospace"),
+            PlaceholderText = "Optional Retest sample stem"
+        };
+        retestStemBox.Bind(TextBox.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.RetestSampleStem)) { Source = visual });
+        void SyncRetestStemSelection()
+        {
+            var start = retestStemBox.SelectionStart;
+            var end = retestStemBox.SelectionEnd;
+            if (start == end && !retestStemBox.IsFocused && !retestStemBox.IsKeyboardFocusWithin)
+            {
+                return;
+            }
+
+            visual.UpdateRetestTextSelection(start, end);
+        }
+        retestStemBox.PropertyChanged += (_, args) =>
+        {
+            if (args.Property == TextBox.SelectionStartProperty || args.Property == TextBox.SelectionEndProperty)
+            {
+                SyncRetestStemSelection();
+            }
+        };
+        retestStemBox.PointerReleased += (_, _) => SyncRetestStemSelection();
+        retestStemBox.KeyUp += (_, _) => SyncRetestStemSelection();
+
+        var retestExtBadge = new TextBlock
+        {
+            Name = "VisualRetestExtensionText",
+            VerticalAlignment = VerticalAlignment.Center,
+            FontSize = 11.5,
+            Opacity = 0.78
+        };
+        retestExtBadge.Bind(TextBlock.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.RetestSampleExtension))
+        {
+            Source = visual,
+            Converter = new FuncValueConverter<string?, string>(e => string.IsNullOrEmpty(e) ? string.Empty : $"Ext: {e}")
+        });
+
+        var retestStemRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 8,
+            Children = { retestStemBox }
+        };
+        Grid.SetColumn(retestExtBadge, 1);
+        retestStemRow.Children.Add(retestExtBadge);
+
+        var retestSelectionPreview = new TextBlock
+        {
+            Name = "VisualRetestSelectionPreviewText",
+            FontSize = 11.5,
+            Opacity = 0.8
+        };
+        retestSelectionPreview.Bind(TextBlock.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.CurrentRetestSelectionPreview)) { Source = visual });
+
+        var retestRoleCombo = new ComboBox
+        {
+            Name = "VisualRetestRoleComboBox",
+            ItemsSource = visual.RetestAvailableRoles,
+            Width = 150
+        };
+        retestRoleCombo.Bind(ComboBox.SelectedItemProperty, new Binding(nameof(VisualFilenameMappingViewModel.RetestSelectedRole)) { Source = visual, Mode = BindingMode.TwoWay });
+
+        var assignRetestBtn = new Button
+        {
+            Name = "AssignRetestSelectionButton",
+            Content = "Assign Selection",
+            Command = visual.AssignRetestSelectionCommand
+        };
+        var clearAllRetestBtn = new Button
+        {
+            Name = "ClearAllRetestSelectionsButton",
+            Content = "Clear All",
+            Command = visual.ClearAllRetestSelectionsCommand
+        };
+
+        var retestAssignmentsList = new ItemsControl
+        {
+            Name = "VisualRetestRoleAssignmentsList",
+            ItemsSource = visual.RetestRoleAssignments,
+            ItemTemplate = new FuncDataTemplate<VisualRoleAssignmentDisplay>((item, _) =>
+            {
+                if (item is null)
+                {
+                    return new Border();
+                }
+
+                var row = new Grid
+                {
+                    ColumnDefinitions = new ColumnDefinitions("110,*,Auto"),
+                    ColumnSpacing = 8,
+                    Margin = new Thickness(0, 2)
+                };
+                row.Children.Add(new TextBlock
+                {
+                    Text = item.RoleLabel,
+                    FontWeight = FontWeight.SemiBold,
+                    FontSize = 12,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                var valText = new TextBlock
+                {
+                    Text = item.ValueDisplay,
+                    FontSize = 11.5,
+                    Opacity = item.IsAssigned ? 1.0 : 0.6,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                Grid.SetColumn(valText, 1);
+                row.Children.Add(valText);
+
+                var clearBtn = new Button
+                {
+                    Name = $"ClearRetestRole_{item.RoleLabel}",
+                    Content = "Clear",
+                    Padding = new Thickness(8, 2),
+                    FontSize = 11,
+                    IsEnabled = item.IsAssigned,
+                    Command = visual.ClearRetestRoleCommand,
+                    CommandParameter = item.Role
+                };
+                Grid.SetColumn(clearBtn, 2);
+                row.Children.Add(clearBtn);
+                return row;
+            })
+        };
+
+        var retestSection = new StackPanel
+        {
+            Name = "VisualRetestSampleSection",
+            Spacing = 6,
+            Children =
+            {
+                new Separator { Margin = new Thickness(0, 4) },
+                new TextBlock { Text = "Retest Sample — Role: Retest (Automatic)", FontWeight = FontWeight.SemiBold, FontSize = 12 },
+                retestStemRow,
+                retestSelectionPreview,
+                new WrapPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    ItemSpacing = 8,
+                    LineSpacing = 6,
+                    Children = { retestRoleCombo, assignRetestBtn, clearAllRetestBtn }
+                },
+                retestAssignmentsList
+            }
+        };
+        retestSection.Bind(IsVisibleProperty, new Binding(nameof(VisualFilenameMappingViewModel.HasRetestSample)) { Source = visual });
+
+        var mapKindCombo = new ComboBox
+        {
+            Name = "StageMappingKindComboBox",
+            ItemsSource = visual.AvailableMappingKinds,
+            Width = 100
+        };
+        mapKindCombo.Bind(ComboBox.SelectedItemProperty, new Binding(nameof(VisualFilenameMappingViewModel.StageMappingKind)) { Source = visual, Mode = BindingMode.TwoWay });
+
+        var mapRetestBox = new TextBox { Name = "MappingRetestStageTextBox", Width = 95, PlaceholderText = "Retest" };
+        mapRetestBox.Bind(TextBox.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.MappingRetestStage)) { Source = visual, Mode = BindingMode.TwoWay });
+
+        var mapCanonicalBox = new TextBox { Name = "MappingCanonicalStageTextBox", Width = 95, PlaceholderText = "Canonical" };
+        mapCanonicalBox.Bind(TextBox.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.MappingCanonicalStage)) { Source = visual, Mode = BindingMode.TwoWay });
+
+        var confirmMapBtn = new Button
+        {
+            Name = "ConfirmStageMappingButton",
+            Content = "Confirm Mapping",
+            Command = visual.ConfirmStageMappingCommand
+        };
+
+        var mapExamplesText = new TextBlock { Name = "StageMappingExamplesText", FontSize = 11.5, Opacity = 0.85, TextWrapping = TextWrapping.Wrap };
+        mapExamplesText.Bind(TextBlock.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.StageMappingExamplesText)) { Source = visual });
+
+        var mapStatusText = new TextBlock { Name = "StageMappingStatusText", FontSize = 11.5, Foreground = Brushes.DodgerBlue, TextWrapping = TextWrapping.Wrap };
+        mapStatusText.Bind(TextBlock.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.StageMappingStatusText)) { Source = visual });
+
+        var stageMappingSection = new Border
+        {
+            Name = "VisualStageMappingSection",
+            Padding = new Thickness(8, 6),
+            CornerRadius = new CornerRadius(4),
+            BorderThickness = new Thickness(1),
+            BorderBrush = Brushes.Goldenrod,
+            Child = new StackPanel
+            {
+                Spacing = 6,
+                Children =
+                {
+                    new TextBlock { Text = "TestStage Mapping (Retest -> Canonical Original)", FontWeight = FontWeight.SemiBold, FontSize = 12 },
+                    new WrapPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        ItemSpacing = 8,
+                        LineSpacing = 6,
+                        Children =
+                        {
+                            mapKindCombo,
+                            mapRetestBox,
+                            new TextBlock { Text = "→", VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.SemiBold },
+                            mapCanonicalBox,
+                            confirmMapBtn
+                        }
+                    },
+                    mapExamplesText,
+                    mapStatusText
+                }
+            }
+        };
+        stageMappingSection.Bind(IsVisibleProperty, new Binding(nameof(VisualFilenameMappingViewModel.ShowStageMappingSection)) { Source = visual });
 
         var prefDelimBox = new TextBox { Name = "VisualPreferredDelimitersTextBox", Width = 100, PlaceholderText = "_.-" };
         prefDelimBox.Bind(TextBox.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.PreferredDelimitersText)) { Source = visual, Mode = BindingMode.TwoWay });
@@ -1086,10 +1326,15 @@ internal sealed class ImportProfileBuilderWindow : Window
             ItemsSource = visual.Candidates,
             ItemTemplate = new FuncDataTemplate<FilenameRuleCandidate>((cand, _) =>
             {
+                if (cand is null)
+                {
+                    return new Border();
+                }
+
                 var panel = new StackPanel { Spacing = 2, Margin = new Thickness(2, 3) };
                 panel.Children.Add(new TextBlock
                 {
-                    Text = $"#{cand.Rank} {cand.Title} [{cand.Kind}] ({cand.MatchedSampleCount}/{cand.TotalSampleCount})",
+                    Text = $"#{cand.Rank} {cand.Title} [{cand.Kind}, v{cand.RequiredSchemaVersion}] ({cand.MatchedSampleCount}/{cand.TotalSampleCount})",
                     FontWeight = FontWeight.SemiBold,
                     FontSize = 12
                 });
@@ -1104,9 +1349,29 @@ internal sealed class ImportProfileBuilderWindow : Window
                 {
                     panel.Children.Add(new TextBlock
                     {
-                        Text = $"Preview -> Lot: {p.LotId} | Stage: {p.TestStage} | Role: {p.TestRole} | Round: {p.RetestRound?.ToString() ?? "-"} | Part: {p.FilePart?.ToString() ?? "-"}",
+                        Text = $"Original -> Lot: {p.LotId} | Stage: {p.TestStage} | Role: {p.TestRole} | Part: {p.FilePart?.ToString() ?? "-"}",
                         FontSize = 11,
                         Foreground = Brushes.DodgerBlue,
+                        TextWrapping = TextWrapping.Wrap
+                    });
+                }
+                if (cand.RetestPreview is { } rp)
+                {
+                    panel.Children.Add(new TextBlock
+                    {
+                        Text = $"Retest -> Lot: {rp.LotId} | Canonical Stage: {rp.TestStage} | Role: {rp.TestRole} | Round: {rp.RetestRound?.ToString() ?? "-"} | Part: {rp.FilePart?.ToString() ?? "-"}",
+                        FontSize = 11,
+                        Foreground = Brushes.MediumSeaGreen,
+                        TextWrapping = TextWrapping.Wrap
+                    });
+                }
+                if (cand.RequiresStageMappingConfirmation)
+                {
+                    panel.Children.Add(new TextBlock
+                    {
+                        Text = "Action required: Confirm TestStage mapping above before applying.",
+                        FontSize = 11,
+                        Foreground = Brushes.OrangeRed,
                         TextWrapping = TextWrapping.Wrap
                     });
                 }
@@ -1131,6 +1396,7 @@ internal sealed class ImportProfileBuilderWindow : Window
             Spacing = 8,
             Children =
             {
+                new TextBlock { Text = "Original Sample — Role: Original (Automatic)", FontWeight = FontWeight.SemiBold, FontSize = 12 },
                 stemRow,
                 selectionPreview,
                 new WrapPanel
@@ -1141,6 +1407,8 @@ internal sealed class ImportProfileBuilderWindow : Window
                     Children = { roleCombo, assignBtn, clearAllBtn }
                 },
                 assignmentsList,
+                retestSection,
+                stageMappingSection,
                 optionsExpander,
                 new WrapPanel
                 {
@@ -1236,6 +1504,11 @@ internal sealed class ImportProfileBuilderWindow : Window
             ItemsSource = visual.BatchInputItems,
             ItemTemplate = new FuncDataTemplate<BatchValidationInputRow>((row, _) =>
             {
+                if (row is null)
+                {
+                    return new Border();
+                }
+
                 var grid = new Grid
                 {
                     ColumnDefinitions = new ColumnDefinitions("180,90,80,75,55,55,Auto"),
@@ -1301,6 +1574,11 @@ internal sealed class ImportProfileBuilderWindow : Window
             ItemsSource = visual.BatchResults,
             ItemTemplate = new FuncDataTemplate<BatchValidationResultRow>((res, _) =>
             {
+                if (res is null)
+                {
+                    return new Border();
+                }
+
                 var stack = new StackPanel { Spacing = 2, Margin = new Thickness(2, 3) };
                 stack.Children.Add(new TextBlock
                 {

@@ -812,14 +812,17 @@ public sealed class ImportProfileBuilderUiTests
                 var artifactDir = @"C:\Users\Y X\.gemini\antigravity\brain\f6cf2311-535e-478e-b4a7-2b9711a5ba8f";
                 var screenshotDir = Directory.Exists(artifactDir) ? artifactDir : dir;
 
-                var samplePath = Path.Combine(dir, "A00-0005-FT1-RT1-7D001.csv");
+                var samplePath = Path.Combine(dir, "A00-0005-FT1-7D001.csv");
+                var retestPath = Path.Combine(dir, "A00-0005-FT1-RT1-7D001.csv");
                 File.WriteAllLines(samplePath, ["UNIT,BIN,V1", "1,1,1.0", "2,1,1.1"]);
+                File.WriteAllLines(retestPath, ["UNIT,BIN,V1", "3,1,1.2"]);
 
                 using var vm = new ImportProfileBuilderViewModel(
                     new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
                     previewDebounce: TimeSpan.FromMilliseconds(10));
                 vm.ProfileName = "FT_E01C_UI_Test";
                 vm.SetOriginalSampleFile(samplePath);
+                vm.SetRetestSampleFile(retestPath);
 
                 var win = new ImportProfileBuilderWindow(vm)
                 {
@@ -877,8 +880,22 @@ public sealed class ImportProfileBuilderUiTests
 
                     AssignRange(VisualFilenameRole.LotId, 0, 8);
                     AssignRange(VisualFilenameRole.TestStage, 9, 12);
-                    AssignRange(VisualFilenameRole.RetestRole, 13, 16);
-                    AssignRange(VisualFilenameRole.RetestRound, 15, 16);
+
+                    var retestStemBox = win.GetVisualDescendants().OfType<TextBox>().First(t => t.Name == "VisualRetestStemTextBox");
+                    var retestRoleCombo = win.GetVisualDescendants().OfType<ComboBox>().First(c => c.Name == "VisualRetestRoleComboBox");
+                    var retestAssignBtn = win.GetVisualDescendants().OfType<Button>().First(b => b.Name == "AssignRetestSelectionButton");
+                    void AssignRetestRange(VisualFilenameRole role, int start, int end)
+                    {
+                        retestRoleCombo.SelectedItem = role;
+                        retestStemBox.SelectionStart = start;
+                        retestStemBox.SelectionEnd = end;
+                        PumpDispatcher();
+                        ClickButton(retestAssignBtn);
+                        PumpDispatcher();
+                    }
+                    AssignRetestRange(VisualFilenameRole.LotId, 0, 8);
+                    AssignRetestRange(VisualFilenameRole.TestStage, 9, 12);
+                    AssignRetestRange(VisualFilenameRole.RetestRound, 15, 16);
 
                     Assert.True(vm.VisualMapping.HasPendingVisualChanges);
                     ClickButton(generateBtn);
@@ -897,7 +914,8 @@ public sealed class ImportProfileBuilderUiTests
                     Assert.False(vm.VisualMapping.HasPendingVisualChanges);
                     Assert.Equal(FilenameRuleMode.Regex, vm.FilenameMode);
                     Assert.Equal("A00-0005", vm.OriginalIdentification.LotId);
-                    Assert.Equal("Retest", vm.OriginalIdentification.Role);
+                    Assert.Equal("Original", vm.OriginalIdentification.Role);
+                    Assert.Equal("Retest", vm.RetestIdentification.Role);
 
                     // Toggle Manual Settings inline -> verify visible, then collapse -> applied rule preserved
                     manualToggle.IsChecked = true;
@@ -1135,6 +1153,178 @@ public sealed class ImportProfileBuilderUiTests
         if (failure is not null)
         {
             throw new Exception($"FT-E01C focus-loss UI test failed: {failure}", failure);
+        }
+    }
+
+    [Fact(Explicit = true)]
+    public void FT_E01D2_DualSampleVisualAuthoring_PointerSelectionMappingConfirmationAndScreenshots()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "yat-fte01d2-ui-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                if (AvaloniaApplication.Current is null)
+                {
+                    AppBuilder.Configure<YAT.app.App>()
+                        .UsePlatformDetect()
+                        .WithInterFont()
+                        .SetupWithoutStarting();
+                }
+
+                var app = AvaloniaApplication.Current!;
+                var originalTheme = app.RequestedThemeVariant;
+                var artifactDir = @"C:\Users\Y X\.gemini\antigravity\brain\f6cf2311-535e-478e-b4a7-2b9711a5ba8f";
+                var screenshotDir = Directory.Exists(artifactDir) ? artifactDir : dir;
+
+                var origPath = Path.Combine(dir, "0110_AAAA.01-0051_F1_1.Reg");
+                var retestPath = Path.Combine(dir, "553790_AAAA.01-0051_R1.Reg");
+                File.WriteAllLines(origPath, ["UNIT,BIN,V1", "1,1,1.0"]);
+                File.WriteAllLines(retestPath, ["UNIT,BIN,V1", "2,1,1.2"]);
+
+                using var vm = new ImportProfileBuilderViewModel(
+                    new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                    previewDebounce: TimeSpan.FromMilliseconds(10));
+                vm.ProfileName = "FT_E01D2_Dual_UI";
+                vm.AcceptedExtensions.Clear();
+                vm.AcceptedExtensions.Add(".Reg");
+                vm.SetOriginalSampleFile(origPath);
+                vm.SetRetestSampleFile(retestPath);
+
+                var win = new ImportProfileBuilderWindow(vm)
+                {
+                    Width = 1180,
+                    Height = 860,
+                    ShowInTaskbar = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Position = new PixelPoint(-20000, -20000)
+                };
+
+                try
+                {
+                    app.RequestedThemeVariant = ThemeVariant.Light;
+                    win.Show();
+                    PumpDispatcher();
+                    vm.NextCommand.Execute(null);
+                    PumpDispatcher();
+
+                    static void ClickButton(Button button)
+                    {
+                        button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                        if (button.IsEnabled && button.Command?.CanExecute(button.CommandParameter) == true)
+                        {
+                            button.Command.Execute(button.CommandParameter);
+                        }
+                    }
+
+                    var origStemBox = win.GetVisualDescendants().OfType<TextBox>().First(t => t.Name == "VisualSampleStemTextBox");
+                    var origRoleCombo = win.GetVisualDescendants().OfType<ComboBox>().First(c => c.Name == "VisualRoleComboBox");
+                    var origAssignBtn = win.GetVisualDescendants().OfType<Button>().First(b => b.Name == "AssignVisualSelectionButton");
+
+                    var retestStemBox = win.GetVisualDescendants().OfType<TextBox>().First(t => t.Name == "VisualRetestStemTextBox");
+                    var retestRoleCombo = win.GetVisualDescendants().OfType<ComboBox>().First(c => c.Name == "VisualRetestRoleComboBox");
+                    var retestAssignBtn = win.GetVisualDescendants().OfType<Button>().First(b => b.Name == "AssignRetestSelectionButton");
+
+                    var generateBtn = win.GetVisualDescendants().OfType<Button>().First(b => b.Name == "GenerateCandidatesButton");
+                    var applyBtn = win.GetVisualDescendants().OfType<Button>().First(b => b.Name == "ApplyCandidateRuleButton");
+                    var confirmMapBtn = win.GetVisualDescendants().OfType<Button>().First(b => b.Name == "ConfirmStageMappingButton");
+                    var stageMapSection = win.GetVisualDescendants().OfType<Border>().First(b => b.Name == "VisualStageMappingSection");
+
+                    // 1. Real pointer drag on Original stem, then focus transfer to RoleCombo & AssignButton
+                    origStemBox.Focus();
+                    PumpDispatcher();
+                    var pointer = new Avalonia.Input.Pointer(Avalonia.Input.Pointer.GetNextFreeId(), Avalonia.Input.PointerType.Mouse, isPrimary: true);
+                    origStemBox.RaiseEvent(new Avalonia.Input.PointerPressedEventArgs(origStemBox, pointer, win, new Point(6, origStemBox.Bounds.Height / 2), 0, new Avalonia.Input.PointerPointProperties(Avalonia.Input.RawInputModifiers.LeftMouseButton, Avalonia.Input.PointerUpdateKind.LeftButtonPressed), Avalonia.Input.KeyModifiers.None));
+                    origStemBox.RaiseEvent(new Avalonia.Input.PointerEventArgs(Avalonia.Input.InputElement.PointerMovedEvent, origStemBox, pointer, win, new Point(78, origStemBox.Bounds.Height / 2), 0, new Avalonia.Input.PointerPointProperties(Avalonia.Input.RawInputModifiers.LeftMouseButton, Avalonia.Input.PointerUpdateKind.Other), Avalonia.Input.KeyModifiers.None));
+                    origStemBox.RaiseEvent(new Avalonia.Input.PointerReleasedEventArgs(origStemBox, pointer, win, new Point(78, origStemBox.Bounds.Height / 2), 0, new Avalonia.Input.PointerPointProperties(Avalonia.Input.RawInputModifiers.None, Avalonia.Input.PointerUpdateKind.LeftButtonReleased), Avalonia.Input.KeyModifiers.None, Avalonia.Input.MouseButton.Left));
+                    PumpDispatcher();
+                    Assert.True(origStemBox.SelectionStart != origStemBox.SelectionEnd);
+                    origRoleCombo.Focus();
+                    PumpDispatcher();
+                    Assert.True(vm.VisualMapping.CanAssignVisualSelection);
+
+                    void AssignOrig(VisualFilenameRole role, string token, bool last = false)
+                    {
+                        var stem = origStemBox.Text!;
+                        var idx = last ? stem.LastIndexOf(token, StringComparison.Ordinal) : stem.IndexOf(token, StringComparison.Ordinal);
+                        origRoleCombo.SelectedItem = role;
+                        origStemBox.SelectionStart = idx;
+                        origStemBox.SelectionEnd = idx + token.Length;
+                        PumpDispatcher();
+                        ClickButton(origAssignBtn);
+                        PumpDispatcher();
+                    }
+
+                    void AssignRetest(VisualFilenameRole role, string token)
+                    {
+                        var stem = retestStemBox.Text!;
+                        var idx = stem.IndexOf(token, StringComparison.Ordinal);
+                        retestRoleCombo.SelectedItem = role;
+                        retestStemBox.SelectionStart = idx;
+                        retestStemBox.SelectionEnd = idx + token.Length;
+                        PumpDispatcher();
+                        ClickButton(retestAssignBtn);
+                        PumpDispatcher();
+                    }
+
+                    AssignOrig(VisualFilenameRole.LotId, "AAAA.01-0051");
+                    AssignOrig(VisualFilenameRole.TestStage, "F1");
+                    AssignOrig(VisualFilenameRole.FilePart, "1", last: true);
+
+                    AssignRetest(VisualFilenameRole.LotId, "AAAA.01-0051");
+                    AssignRetest(VisualFilenameRole.TestStage, "R1");
+
+                    Assert.True(stageMapSection.IsVisible);
+                    vm.VisualMapping.PreferredDelimitersText = "_";
+                    ClickButton(generateBtn);
+                    PumpDispatcher();
+                    Assert.False(applyBtn.IsEffectivelyEnabled);
+
+                    ClickButton(confirmMapBtn);
+                    PumpDispatcher();
+                    Assert.True(applyBtn.IsEffectivelyEnabled);
+
+                    ClickButton(applyBtn);
+                    PumpDispatcher();
+                    Assert.Equal(ImportProfile.SchemaVersionV2, vm.SchemaVersion);
+                    Assert.Equal("AAAA.01-0051", vm.OriginalIdentification.LotId);
+                    Assert.Equal("F1", vm.RetestIdentification.TestStage);
+                    Assert.Equal("Retest", vm.RetestIdentification.Role);
+
+                    CaptureWindow(win, Path.Combine(screenshotDir, "ft_e01d2_step2_light.png"));
+                    app.RequestedThemeVariant = ThemeVariant.Dark;
+                    PumpDispatcher();
+                    CaptureWindow(win, Path.Combine(screenshotDir, "ft_e01d2_step2_dark.png"));
+                    app.RequestedThemeVariant = originalTheme;
+                }
+                finally
+                {
+                    win.Close();
+                    PumpDispatcher();
+                }
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+            finally
+            {
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+        });
+
+        if (OperatingSystem.IsWindows())
+        {
+            thread.SetApartmentState(ApartmentState.STA);
+        }
+        thread.Start();
+        thread.Join();
+
+        if (failure is not null)
+        {
+            throw new Exception($"FT-E01D-2 UI test failed: {failure}", failure);
         }
     }
 }

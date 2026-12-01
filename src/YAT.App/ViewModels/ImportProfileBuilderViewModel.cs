@@ -218,7 +218,9 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
 
     public string ProfileIdText => ProfileId.ToString("D");
 
-    public int SchemaVersion { get; }
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SchemaVersionText))]
+    public partial int SchemaVersion { get; set; } = ImportProfile.CurrentSchemaVersion;
 
     public string SchemaVersionText => $"v{SchemaVersion}";
 
@@ -330,6 +332,44 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
 
     [ObservableProperty]
     public partial string AdvancedRegexPattern { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasV2Capabilities))]
+    [NotifyPropertyChangedFor(nameof(ManualV2SummaryText))]
+    public partial bool? AllowUnnumberedRegexRetest { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasV2Capabilities))]
+    [NotifyPropertyChangedFor(nameof(ManualV2SummaryText))]
+    public partial IReadOnlyList<FilenameStageMapping>? RetestStageMappings { get; set; }
+
+    public bool HasV2Capabilities =>
+        AllowUnnumberedRegexRetest == true
+        || (RetestStageMappings is { Count: > 0 });
+
+    public string ManualV2SummaryText
+    {
+        get
+        {
+            if (!HasV2Capabilities)
+            {
+                return string.Empty;
+            }
+
+            var parts = new List<string>(2);
+            if (AllowUnnumberedRegexRetest == true)
+            {
+                parts.Add($"Unnumbered Regex Retest (Marker: '{RetestMarker}')");
+            }
+
+            if (RetestStageMappings is { Count: > 0 } maps)
+            {
+                parts.Add("Stage Mappings: " + string.Join(", ", maps.Select(m => $"{m.Kind} {m.RetestStage}->{m.CanonicalStage}")));
+            }
+
+            return $"Schema v{SchemaVersion} capabilities preserved: " + string.Join(" | ", parts);
+        }
+    }
 
     // ---- 3. Datalog Structure ----
 
@@ -695,7 +735,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         {
             Id = ProfileId,
             Name = ProfileName,
-            SchemaVersion = SchemaVersion,
+            SchemaVersion = Math.Max(SchemaVersion, FilenameRulesRequiresV2() ? ImportProfile.SchemaVersionV2 : ImportProfile.SchemaVersionV1),
             FilenameRules = new FilenameRuleSet
             {
                 AcceptedExtensions = AcceptedExtensions.ToArray(),
@@ -708,10 +748,12 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
                     RoleField = RetestRoleField.ToModel(),
                     OriginalToken = string.IsNullOrEmpty(OriginalToken) ? null : OriginalToken,
                     RetestMarker = string.IsNullOrEmpty(RetestMarker) ? null : RetestMarker,
-                    RetestRoundField = RetestRoundField.ToModel()
+                    RetestRoundField = RetestRoundField.ToModel(),
+                    AllowUnnumberedRegexRetest = AllowUnnumberedRegexRetest
                 },
                 FilePart = FilePartField.ToModel(),
-                AdvancedRegexPattern = string.IsNullOrWhiteSpace(AdvancedRegexPattern) ? null : AdvancedRegexPattern
+                AdvancedRegexPattern = string.IsNullOrWhiteSpace(AdvancedRegexPattern) ? null : AdvancedRegexPattern,
+                RetestStageMappings = RetestStageMappings
             },
             StructureRules = new DatalogStructureRuleSet
             {
@@ -1151,13 +1193,15 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
                     or nameof(NewExtensionText) or nameof(NewGoodBinText) or nameof(NewNonRetestFailBinText)
                     or nameof(NewMissingMarkerText)
                     or nameof(IsStructuredMode) or nameof(IsRegexMode) or nameof(ShowCustomDelimiter)
-                    or nameof(IsManualSettingsExpanded)
+                    or nameof(IsManualSettingsExpanded) or nameof(SchemaVersion)
+                    or nameof(HasV2Capabilities) or nameof(ManualV2SummaryText)
                     => DraftChangeImpact.None,
 
                 nameof(ProfileName) => DraftChangeImpact.ConfigurationOnly,
 
                 nameof(FilenameMode) or nameof(SegmentDelimitersText) or nameof(OriginalToken)
                     or nameof(RetestMarker) or nameof(AdvancedRegexPattern)
+                    or nameof(AllowUnnumberedRegexRetest) or nameof(RetestStageMappings)
                     => DraftChangeImpact.FilenameOnly,
 
                 nameof(DelimiterPreset) or nameof(CustomDelimiter)
@@ -1287,6 +1331,8 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         RetestRoundField.IsEnabled = false;
         FilePartField.IsEnabled = false;
         AdvancedRegexPattern = string.Empty;
+        AllowUnnumberedRegexRetest = null;
+        RetestStageMappings = null;
 
         DelimiterPreset = DelimiterPreset.Comma;
         HeaderRow.Kind = RowMatchKind.FixedRowIndex;
@@ -1326,6 +1372,9 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         RetestRoundField.LoadFrom(profile.FilenameRules.Retest.RetestRoundField);
         FilePartField.LoadFrom(profile.FilenameRules.FilePart);
         AdvancedRegexPattern = profile.FilenameRules.AdvancedRegexPattern ?? string.Empty;
+        AllowUnnumberedRegexRetest = profile.FilenameRules.Retest.AllowUnnumberedRegexRetest;
+        RetestStageMappings = profile.FilenameRules.RetestStageMappings?.ToArray();
+        SchemaVersion = Math.Max(profile.SchemaVersion, FilenameRulesRequiresV2() ? ImportProfile.SchemaVersionV2 : ImportProfile.SchemaVersionV1);
 
         LoadDelimiter(profile.StructureRules.Delimiter);
         HeaderRow.LoadFrom(profile.StructureRules.HeaderRow);
@@ -1695,7 +1744,11 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         TriggerPreviewRefresh();
     }
 
-    internal void ApplyGeneratedFilenameRuleSet(FilenameRuleSet ruleSet)
+    private bool FilenameRulesRequiresV2() =>
+        AllowUnnumberedRegexRetest == true
+        || (RetestStageMappings is { Count: > 0 });
+
+    internal void ApplyGeneratedFilenameRuleSet(FilenameRuleSet ruleSet, int requiredSchemaVersion = ImportProfile.SchemaVersionV1)
     {
         RunSuppressed(() =>
         {
@@ -1717,6 +1770,9 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
             RetestRoundField.LoadFrom(ruleSet.Retest.RetestRoundField);
             FilePartField.LoadFrom(ruleSet.FilePart);
             AdvancedRegexPattern = ruleSet.AdvancedRegexPattern ?? string.Empty;
+            AllowUnnumberedRegexRetest = ruleSet.Retest.AllowUnnumberedRegexRetest;
+            RetestStageMappings = ruleSet.RetestStageMappings?.ToArray();
+            SchemaVersion = Math.Max(SchemaVersion, Math.Max(requiredSchemaVersion, ruleSet.RequiresSchemaV2() ? ImportProfile.SchemaVersionV2 : ImportProfile.SchemaVersionV1));
         });
 
         InvalidateValidationResults();

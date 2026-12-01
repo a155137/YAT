@@ -11,25 +11,37 @@ namespace YAT.app.ViewModels;
 public sealed partial class VisualFilenameMappingViewModel : ObservableObject, IDisposable
 {
     private static readonly string[] CompoundArchiveSuffixes = [".zip", ".gz"];
-    private static readonly VisualFilenameRole[] AllRoles =
+    private static readonly VisualFilenameRole[] OriginalRoles =
     [
         VisualFilenameRole.LotId,
         VisualFilenameRole.TestStage,
-        VisualFilenameRole.RetestRole,
+        VisualFilenameRole.FilePart
+    ];
+    private static readonly VisualFilenameRole[] RetestRoles =
+    [
+        VisualFilenameRole.LotId,
+        VisualFilenameRole.TestStage,
         VisualFilenameRole.RetestRound,
         VisualFilenameRole.FilePart
+    ];
+    private static readonly FilenameStageMappingKind[] MappingKinds =
+    [
+        FilenameStageMappingKind.Prefix,
+        FilenameStageMappingKind.Exact
     ];
 
     private readonly ImportProfileBuilderViewModel _owner;
     private readonly FilenameRuleCandidateGenerator _generator = new();
     private readonly FilenameBatchValidationService _batchValidator = new();
     private readonly Dictionary<VisualFilenameRole, VisualRoleSelection> _selections = new();
+    private readonly Dictionary<VisualFilenameRole, VisualRoleSelection> _retestSelections = new();
 
     private CancellationTokenSource? _batchCts;
     private long _generationVersion;
     private long _batchRunVersion;
     private string _appliedSignature = string.Empty;
     private bool _isApplyingCandidate;
+    private bool _suppressMappingReset;
 
     public VisualFilenameMappingViewModel(ImportProfileBuilderViewModel owner)
     {
@@ -38,6 +50,13 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
         AssignVisualSelectionCommand = new RelayCommand(AssignCurrentSelectionToRole, () => CanAssignVisualSelection);
         ClearVisualRoleCommand = new RelayCommand<VisualFilenameRole>(ClearRoleSelection);
         ClearAllVisualSelectionsCommand = new RelayCommand(ClearAllSelections, () => _selections.Count > 0);
+
+        AssignRetestSelectionCommand = new RelayCommand(AssignCurrentRetestSelectionToRole, () => CanAssignRetestSelection);
+        ClearRetestRoleCommand = new RelayCommand<VisualFilenameRole>(ClearRetestRoleSelection);
+        ClearAllRetestSelectionsCommand = new RelayCommand(ClearAllRetestSelections, () => _retestSelections.Count > 0);
+
+        ConfirmStageMappingCommand = new RelayCommand(ConfirmStageMapping, () => CanConfirmStageMapping);
+
         GenerateCandidatesCommand = new RelayCommand(GenerateCandidates, () => HasSampleStem);
         ApplySelectedCandidateCommand = new RelayCommand(ApplySelectedCandidate, () => CanApplySelectedCandidate);
         AddBatchLinesCommand = new RelayCommand(AddBatchLines, () => !string.IsNullOrWhiteSpace(BatchPasteText));
@@ -47,14 +66,22 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
         CancelBatchValidationCommand = new RelayCommand(CancelBatchValidation, () => IsBatchValidating);
 
         RoleAssignments = new ObservableCollection<VisualRoleAssignmentDisplay>(
-            AllRoles.Select(r => new VisualRoleAssignmentDisplay(r, null, false)));
+            OriginalRoles.Select(r => new VisualRoleAssignmentDisplay(r, null, false)));
+        RetestRoleAssignments = new ObservableCollection<VisualRoleAssignmentDisplay>(
+            RetestRoles.Select(r => new VisualRoleAssignmentDisplay(r, null, false)));
 
         SyncSampleFromOwner();
     }
 
-    public IReadOnlyList<VisualFilenameRole> AvailableRoles => AllRoles;
+    public IReadOnlyList<VisualFilenameRole> AvailableRoles => OriginalRoles;
+
+    public IReadOnlyList<VisualFilenameRole> RetestAvailableRoles => RetestRoles;
+
+    public IReadOnlyList<FilenameStageMappingKind> AvailableMappingKinds => MappingKinds;
 
     public ObservableCollection<VisualRoleAssignmentDisplay> RoleAssignments { get; }
+
+    public ObservableCollection<VisualRoleAssignmentDisplay> RetestRoleAssignments { get; }
 
     public ObservableCollection<FilenameRuleCandidate> Candidates { get; } = [];
 
@@ -65,6 +92,13 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
     public IRelayCommand AssignVisualSelectionCommand { get; }
     public IRelayCommand<VisualFilenameRole> ClearVisualRoleCommand { get; }
     public IRelayCommand ClearAllVisualSelectionsCommand { get; }
+
+    public IRelayCommand AssignRetestSelectionCommand { get; }
+    public IRelayCommand<VisualFilenameRole> ClearRetestRoleCommand { get; }
+    public IRelayCommand ClearAllRetestSelectionsCommand { get; }
+
+    public IRelayCommand ConfirmStageMappingCommand { get; }
+
     public IRelayCommand GenerateCandidatesCommand { get; }
     public IRelayCommand ApplySelectedCandidateCommand { get; }
     public IRelayCommand AddBatchLinesCommand { get; }
@@ -72,6 +106,8 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
     public IRelayCommand ClearBatchInputCommand { get; }
     public IRelayCommand ValidateBatchCommand { get; }
     public IRelayCommand CancelBatchValidationCommand { get; }
+
+    // ---- Original Sample ----
 
     [ObservableProperty]
     private string _sampleFileName = string.Empty;
@@ -114,6 +150,111 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
         }
     }
 
+    // ---- Retest Sample (Optional) ----
+
+    [ObservableProperty]
+    private string _retestSampleFileName = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasRetestSample))]
+    [NotifyPropertyChangedFor(nameof(ShowStageMappingSection))]
+    private string _retestSampleStem = string.Empty;
+
+    [ObservableProperty]
+    private string _retestSampleExtension = string.Empty;
+
+    public bool HasRetestSample => !string.IsNullOrEmpty(RetestSampleStem);
+
+    [ObservableProperty]
+    private VisualFilenameRole _retestSelectedRole = VisualFilenameRole.LotId;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanAssignRetestSelection))]
+    [NotifyPropertyChangedFor(nameof(CurrentRetestSelectionPreview))]
+    private int _retestSelectionStart;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanAssignRetestSelection))]
+    [NotifyPropertyChangedFor(nameof(CurrentRetestSelectionPreview))]
+    private int _retestSelectionLength;
+
+    public bool CanAssignRetestSelection => HasRetestSample && RetestSelectionLength > 0 && RetestSelectionStart >= 0 && RetestSelectionStart + RetestSelectionLength <= RetestSampleStem.Length;
+
+    public string CurrentRetestSelectionPreview
+    {
+        get
+        {
+            if (!CanAssignRetestSelection)
+            {
+                return "Highlight characters in the Retest stem above, then click Assign.";
+            }
+
+            var slice = RetestSampleStem.Substring(RetestSelectionStart, RetestSelectionLength);
+            return $"Selected [{RetestSelectionStart}..{RetestSelectionStart + RetestSelectionLength}]: \"{slice}\"";
+        }
+    }
+
+    // ---- TestStage Mapping ----
+
+    public bool ShowStageMappingSection =>
+        HasRetestSample
+        && _selections.TryGetValue(VisualFilenameRole.TestStage, out var orig)
+        && _retestSelections.TryGetValue(VisualFilenameRole.TestStage, out var retest)
+        && !string.Equals(orig.SelectedText, retest.SelectedText, StringComparison.Ordinal);
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StageMappingExamplesText))]
+    [NotifyPropertyChangedFor(nameof(CanConfirmStageMapping))]
+    private FilenameStageMappingKind _stageMappingKind = FilenameStageMappingKind.Prefix;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StageMappingExamplesText))]
+    [NotifyPropertyChangedFor(nameof(CanConfirmStageMapping))]
+    private string _mappingRetestStage = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StageMappingExamplesText))]
+    [NotifyPropertyChangedFor(nameof(CanConfirmStageMapping))]
+    private string _mappingCanonicalStage = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StageMappingStatusText))]
+    private bool _isStageMappingConfirmed;
+
+    public bool CanConfirmStageMapping =>
+        ShowStageMappingSection
+        && !string.IsNullOrWhiteSpace(MappingRetestStage)
+        && !string.IsNullOrWhiteSpace(MappingCanonicalStage)
+        && !string.Equals(MappingRetestStage.Trim(), MappingCanonicalStage.Trim(), StringComparison.Ordinal);
+
+    public string StageMappingStatusText => !ShowStageMappingSection
+        ? string.Empty
+        : (IsStageMappingConfirmed
+            ? $"Confirmed: {StageMappingKind} '{MappingRetestStage.Trim()}' -> '{MappingCanonicalStage.Trim()}'"
+            : "Suggested mapping requires confirmation before applying a V2 rule.");
+
+    public string StageMappingExamplesText
+    {
+        get
+        {
+            if (!ShowStageMappingSection || string.IsNullOrWhiteSpace(MappingRetestStage) || string.IsNullOrWhiteSpace(MappingCanonicalStage))
+            {
+                return string.Empty;
+            }
+
+            var src = MappingRetestStage.Trim();
+            var dst = MappingCanonicalStage.Trim();
+            if (StageMappingKind == FilenameStageMappingKind.Prefix)
+            {
+                return $"Examples: {src}1 -> {dst}1, {src}2 -> {dst}2, {src}3 -> {dst}3";
+            }
+
+            return $"Example: {src} -> {dst}";
+        }
+    }
+
+    // ---- Generation Options & Candidates ----
+
     [ObservableProperty]
     private string _preferredDelimitersText = "_.-";
 
@@ -142,7 +283,10 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
 
     public bool HasCandidates => Candidates.Count > 0 && !AreCandidatesStale;
 
-    public bool CanApplySelectedCandidate => SelectedCandidate is not null && !AreCandidatesStale;
+    public bool CanApplySelectedCandidate =>
+        SelectedCandidate is not null
+        && !AreCandidatesStale
+        && !SelectedCandidate.RequiresStageMappingConfirmation;
 
     [ObservableProperty]
     private string _generationStatusText = "Select filename characters for roles, then click Generate Candidate Rules.";
@@ -171,36 +315,64 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
 
     public bool CanValidateBatch => !IsBatchValidating && BatchInputItems.Count > 0;
 
-    public string BatchRuleSourceText => CanApplySelectedCandidate
-        ? $"Using Selected Candidate: {SelectedCandidate!.Title} ({SelectedCandidate.Kind})"
-        : $"Using Applied Profile Rule ({_owner.FilenameMode})";
+    public string BatchRuleSourceText => SelectedCandidate is not null && !AreCandidatesStale
+        ? $"Using Selected Candidate: {SelectedCandidate.Title} ({SelectedCandidate.Kind}, v{SelectedCandidate.RequiredSchemaVersion})"
+        : $"Using Applied Profile Rule ({_owner.FilenameMode}, v{_owner.SchemaVersion})";
 
     public void SyncSampleFromOwner()
     {
-        var path = _owner.OriginalSampleFilePath;
-        var fileName = string.IsNullOrWhiteSpace(path) ? string.Empty : Path.GetFileName(path.Trim());
-        var (stem, ext) = SplitStemAndExtension(fileName, _owner.AcceptedExtensions);
+        var origPath = _owner.OriginalSampleFilePath;
+        var origName = string.IsNullOrWhiteSpace(origPath) ? string.Empty : Path.GetFileName(origPath.Trim());
+        var (origStem, origExt) = SplitStemAndExtension(origName, _owner.AcceptedExtensions);
 
-        if (string.Equals(SampleFileName, fileName, StringComparison.Ordinal)
-            && string.Equals(SampleStem, stem, StringComparison.Ordinal)
-            && string.Equals(SampleExtension, ext, StringComparison.Ordinal))
+        var retestPath = _owner.RetestSampleFilePath;
+        var retestName = string.IsNullOrWhiteSpace(retestPath) ? string.Empty : Path.GetFileName(retestPath.Trim());
+        var (retestStem, retestExt) = SplitStemAndExtension(retestName, _owner.AcceptedExtensions);
+
+        var origChanged = !string.Equals(SampleFileName, origName, StringComparison.Ordinal)
+            || !string.Equals(SampleStem, origStem, StringComparison.Ordinal)
+            || !string.Equals(SampleExtension, origExt, StringComparison.Ordinal);
+
+        var retestChanged = !string.Equals(RetestSampleFileName, retestName, StringComparison.Ordinal)
+            || !string.Equals(RetestSampleStem, retestStem, StringComparison.Ordinal)
+            || !string.Equals(RetestSampleExtension, retestExt, StringComparison.Ordinal);
+
+        if (!origChanged && !retestChanged)
         {
             return;
         }
 
-        SampleFileName = fileName;
-        SampleStem = stem;
-        SampleExtension = ext;
-        SelectionStart = 0;
-        SelectionLength = 0;
-        _selections.Clear();
+        if (origChanged)
+        {
+            SampleFileName = origName;
+            SampleStem = origStem;
+            SampleExtension = origExt;
+            SelectionStart = 0;
+            SelectionLength = 0;
+            _selections.Clear();
+            RefreshRoleAssignmentDisplays();
+        }
+
+        if (retestChanged)
+        {
+            RetestSampleFileName = retestName;
+            RetestSampleStem = retestStem;
+            RetestSampleExtension = retestExt;
+            RetestSelectionStart = 0;
+            RetestSelectionLength = 0;
+            _retestSelections.Clear();
+            RefreshRetestRoleAssignmentDisplays();
+        }
+
         _appliedSignature = string.Empty;
-        RefreshRoleAssignmentDisplays();
-        InvalidateCandidates("Sample file changed. Re-select roles if needed and generate candidates.");
+        SyncStageMappingFromSelections();
+        InvalidateCandidates("Sample file(s) changed. Re-select roles if needed and generate candidates.");
         UpdatePendingState();
         GenerateCandidatesCommand.NotifyCanExecuteChanged();
         AssignVisualSelectionCommand.NotifyCanExecuteChanged();
         ClearAllVisualSelectionsCommand.NotifyCanExecuteChanged();
+        AssignRetestSelectionCommand.NotifyCanExecuteChanged();
+        ClearAllRetestSelectionsCommand.NotifyCanExecuteChanged();
     }
 
     public void NotifyAppliedRuleChanged()
@@ -231,6 +403,23 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
         AssignVisualSelectionCommand.NotifyCanExecuteChanged();
     }
 
+    public void UpdateRetestTextSelection(int start, int end)
+    {
+        if (!HasRetestSample)
+        {
+            RetestSelectionStart = 0;
+            RetestSelectionLength = 0;
+            AssignRetestSelectionCommand.NotifyCanExecuteChanged();
+            return;
+        }
+
+        var normalizedStart = Math.Clamp(Math.Min(start, end), 0, RetestSampleStem.Length);
+        var normalizedEnd = Math.Clamp(Math.Max(start, end), 0, RetestSampleStem.Length);
+        RetestSelectionStart = normalizedStart;
+        RetestSelectionLength = normalizedEnd - normalizedStart;
+        AssignRetestSelectionCommand.NotifyCanExecuteChanged();
+    }
+
     private void AssignCurrentSelectionToRole()
     {
         if (!CanAssignVisualSelection)
@@ -241,6 +430,11 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
         var text = SampleStem.Substring(SelectionStart, SelectionLength);
         _selections[SelectedRole] = new VisualRoleSelection(SelectedRole, SelectionStart, SelectionLength, text);
         RefreshRoleAssignmentDisplays();
+        if (SelectedRole == VisualFilenameRole.TestStage)
+        {
+            SyncStageMappingFromSelections();
+        }
+
         InvalidateCandidates("Visual role assignments changed. Click Generate Candidate Rules to update candidates.");
         UpdatePendingState();
         ClearAllVisualSelectionsCommand.NotifyCanExecuteChanged();
@@ -254,6 +448,11 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
         }
 
         RefreshRoleAssignmentDisplays();
+        if (role == VisualFilenameRole.TestStage)
+        {
+            SyncStageMappingFromSelections();
+        }
+
         InvalidateCandidates("Visual role assignments changed. Click Generate Candidate Rules to update candidates.");
         UpdatePendingState();
         ClearAllVisualSelectionsCommand.NotifyCanExecuteChanged();
@@ -268,9 +467,82 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
 
         _selections.Clear();
         RefreshRoleAssignmentDisplays();
+        SyncStageMappingFromSelections();
         InvalidateCandidates("Visual selections cleared.");
         UpdatePendingState();
         ClearAllVisualSelectionsCommand.NotifyCanExecuteChanged();
+    }
+
+    private void AssignCurrentRetestSelectionToRole()
+    {
+        if (!CanAssignRetestSelection)
+        {
+            return;
+        }
+
+        var text = RetestSampleStem.Substring(RetestSelectionStart, RetestSelectionLength);
+        _retestSelections[RetestSelectedRole] = new VisualRoleSelection(RetestSelectedRole, RetestSelectionStart, RetestSelectionLength, text);
+        RefreshRetestRoleAssignmentDisplays();
+        if (RetestSelectedRole == VisualFilenameRole.TestStage)
+        {
+            SyncStageMappingFromSelections();
+        }
+
+        InvalidateCandidates("Retest role assignments changed. Click Generate Candidate Rules to update candidates.");
+        UpdatePendingState();
+        ClearAllRetestSelectionsCommand.NotifyCanExecuteChanged();
+    }
+
+    private void ClearRetestRoleSelection(VisualFilenameRole role)
+    {
+        if (!_retestSelections.Remove(role))
+        {
+            return;
+        }
+
+        RefreshRetestRoleAssignmentDisplays();
+        if (role == VisualFilenameRole.TestStage)
+        {
+            SyncStageMappingFromSelections();
+        }
+
+        InvalidateCandidates("Retest role assignments changed. Click Generate Candidate Rules to update candidates.");
+        UpdatePendingState();
+        ClearAllRetestSelectionsCommand.NotifyCanExecuteChanged();
+    }
+
+    private void ClearAllRetestSelections()
+    {
+        if (_retestSelections.Count == 0)
+        {
+            return;
+        }
+
+        _retestSelections.Clear();
+        RefreshRetestRoleAssignmentDisplays();
+        SyncStageMappingFromSelections();
+        InvalidateCandidates("Retest visual selections cleared.");
+        UpdatePendingState();
+        ClearAllRetestSelectionsCommand.NotifyCanExecuteChanged();
+    }
+
+    private void ConfirmStageMapping()
+    {
+        if (!CanConfirmStageMapping)
+        {
+            return;
+        }
+
+        IsStageMappingConfirmed = true;
+        OnPropertyChanged(nameof(StageMappingStatusText));
+        if (Candidates.Count > 0 || AreCandidatesStale)
+        {
+            GenerateCandidates();
+        }
+        else
+        {
+            UpdatePendingState();
+        }
     }
 
     private void GenerateCandidates()
@@ -289,17 +561,65 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
         GenerationDiagnosticsText = string.Empty;
 
         var existingRules = _owner.BuildProfile().FilenameRules;
-        var orderedSelections = AllRoles
+        var orderedSelections = OriginalRoles
             .Where(r => _selections.ContainsKey(r))
             .Select(r => _selections[r])
             .ToArray();
 
         if (orderedSelections.Length == 0)
         {
-            GenerationStatusText = "Select at least one role in the filename stem before generating candidates.";
+            GenerationStatusText = "Select at least one role in the Original filename stem before generating candidates.";
             ApplySelectedCandidateCommand.NotifyCanExecuteChanged();
             return;
         }
+
+        AnnotatedSampleFilename? retestSample = null;
+        if (HasRetestSample)
+        {
+            var orderedRetest = RetestRoles
+                .Where(r => _retestSelections.ContainsKey(r))
+                .Select(r => _retestSelections[r])
+                .ToArray();
+
+            var hasRetestLot = orderedRetest.Any(s => s.Role == VisualFilenameRole.LotId);
+            var hasRetestStage = orderedRetest.Any(s => s.Role == VisualFilenameRole.TestStage);
+            if (!hasRetestLot || !hasRetestStage)
+            {
+                GenerationStatusText = "Retest sample is loaded: select both LotId and TestStage in the Retest stem before generating candidates.";
+                GenerationDiagnosticsText = "Dual-sample generation will not fall back to Original-only rules while Retest selections are incomplete.";
+                HasGenerationDiagnostics = true;
+                OnPropertyChanged(nameof(HasCandidates));
+                ApplySelectedCandidateCommand.NotifyCanExecuteChanged();
+                UpdatePendingState();
+                return;
+            }
+
+            retestSample = new AnnotatedSampleFilename(RetestSampleFileName, orderedRetest, FtTestRole.Retest);
+        }
+
+        IReadOnlyList<FilenameStageMapping>? confirmedMappings = null;
+        if (ShowStageMappingSection && IsStageMappingConfirmed && CanConfirmStageMapping)
+        {
+            confirmedMappings =
+            [
+                new FilenameStageMapping
+                {
+                    Kind = StageMappingKind,
+                    RetestStage = MappingRetestStage.Trim(),
+                    CanonicalStage = MappingCanonicalStage.Trim()
+                }
+            ];
+        }
+
+        var additionalSamples = BatchInputItems
+            .Where(r => !string.Equals(r.FileName, SampleFileName, StringComparison.OrdinalIgnoreCase)
+                && (!HasRetestSample || !string.Equals(r.FileName, RetestSampleFileName, StringComparison.OrdinalIgnoreCase)))
+            .Select(r =>
+            {
+                var item = r.ToValidationItem();
+                return new AnnotatedSampleFilename(item.FileName, [], item.ExpectedRetestRole);
+            })
+            .ToArray();
 
         var preferredDelims = string.IsNullOrWhiteSpace(PreferredDelimitersText)
             ? null
@@ -310,11 +630,14 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
             PrimarySampleFileName = SampleFileName,
             Selections = orderedSelections,
             ExistingRules = existingRules,
+            AdditionalSamples = additionalSamples.Length > 0 ? additionalSamples : null,
             PreferredDelimiters = preferredDelims,
             AllowOptionalPrefix = AllowOptionalPrefix,
             AllowOptionalRetestSegment = AllowOptionalRetestSegment,
             OriginalToken = string.IsNullOrWhiteSpace(GenerationOriginalToken) ? null : GenerationOriginalToken.Trim(),
             RetestMarker = string.IsNullOrWhiteSpace(GenerationRetestMarker) ? null : GenerationRetestMarker.Trim(),
+            RetestSample = retestSample,
+            ConfirmedStageMappings = confirmedMappings,
             MaxCandidates = 5
         };
 
@@ -340,7 +663,9 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
         }
 
         SelectedCandidate = Candidates[0];
-        GenerationStatusText = $"Generated {Candidates.Count} candidate rule(s). Review and click Apply Rule to activate.";
+        GenerationStatusText = SelectedCandidate.RequiresStageMappingConfirmation
+            ? $"Generated {Candidates.Count} candidate(s). Confirm the suggested TestStage mapping before applying."
+            : $"Generated {Candidates.Count} candidate rule(s). Review and click Apply Rule to activate.";
         if (result.Diagnostics.Count > 0)
         {
             GenerationDiagnosticsText = string.Join(Environment.NewLine, result.Diagnostics);
@@ -364,16 +689,17 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
         _isApplyingCandidate = true;
         try
         {
-            _owner.ApplyGeneratedFilenameRuleSet(ruleSet);
+            _owner.ApplyGeneratedFilenameRuleSet(ruleSet, SelectedCandidate.RequiredSchemaVersion);
         }
         finally
         {
             _isApplyingCandidate = false;
         }
+
         _appliedSignature = ComputeCurrentVisualSignature();
         HasPendingVisualChanges = false;
         PendingVisualChangesWarning = string.Empty;
-        GenerationStatusText = $"Applied '{SelectedCandidate.Title}' ({ruleSet.Mode}) to profile draft.";
+        GenerationStatusText = $"Applied '{SelectedCandidate.Title}' ({ruleSet.Mode}, v{_owner.SchemaVersion}) to profile draft.";
         OnPropertyChanged(nameof(BatchRuleSourceText));
         InvalidateBatchResults();
     }
@@ -458,9 +784,13 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
         var runVersion = ++_batchRunVersion;
 
         var profile = _owner.BuildProfile();
-        if (CanApplySelectedCandidate && SelectedCandidate is not null)
+        if (SelectedCandidate is not null && !AreCandidatesStale)
         {
-            profile = profile with { FilenameRules = SelectedCandidate.RuleSet };
+            profile = profile with
+            {
+                SchemaVersion = Math.Max(profile.SchemaVersion, SelectedCandidate.RequiredSchemaVersion),
+                FilenameRules = SelectedCandidate.RuleSet
+            };
         }
 
         var sourceLabel = BatchRuleSourceText;
@@ -540,10 +870,69 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
     partial void OnGenerationRetestMarkerChanged(string value) => InvalidateCandidates("Generation options changed.");
     partial void OnBatchPasteTextChanged(string value) => AddBatchLinesCommand.NotifyCanExecuteChanged();
 
+    partial void OnStageMappingKindChanged(FilenameStageMappingKind value) => OnMappingInputEdited();
+    partial void OnMappingRetestStageChanged(string value) => OnMappingInputEdited();
+    partial void OnMappingCanonicalStageChanged(string value) => OnMappingInputEdited();
+
+    private void OnMappingInputEdited()
+    {
+        if (_suppressMappingReset)
+        {
+            return;
+        }
+
+        IsStageMappingConfirmed = false;
+        ConfirmStageMappingCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(StageMappingStatusText));
+        InvalidateCandidates("TestStage mapping changed. Confirm mapping and regenerate candidates.");
+        UpdatePendingState();
+    }
+
     partial void OnSelectedCandidateChanged(FilenameRuleCandidate? value)
     {
         ApplySelectedCandidateCommand.NotifyCanExecuteChanged();
         InvalidateBatchResults();
+    }
+
+    private void SyncStageMappingFromSelections()
+    {
+        OnPropertyChanged(nameof(ShowStageMappingSection));
+        _suppressMappingReset = true;
+        try
+        {
+            IsStageMappingConfirmed = false;
+            if (ShowStageMappingSection)
+            {
+                var origStage = _selections[VisualFilenameRole.TestStage].SelectedText;
+                var retestStage = _retestSelections[VisualFilenameRole.TestStage].SelectedText;
+                var suggested = FilenameRuleCandidateGenerator.SuggestStageMapping(origStage, retestStage);
+                if (suggested is not null)
+                {
+                    StageMappingKind = suggested.Kind;
+                    MappingRetestStage = suggested.RetestStage;
+                    MappingCanonicalStage = suggested.CanonicalStage;
+                }
+                else
+                {
+                    StageMappingKind = FilenameStageMappingKind.Exact;
+                    MappingRetestStage = retestStage;
+                    MappingCanonicalStage = origStage;
+                }
+            }
+            else
+            {
+                MappingRetestStage = string.Empty;
+                MappingCanonicalStage = string.Empty;
+            }
+        }
+        finally
+        {
+            _suppressMappingReset = false;
+        }
+
+        ConfirmStageMappingCommand.NotifyCanExecuteChanged();
+        OnPropertyChanged(nameof(StageMappingStatusText));
+        OnPropertyChanged(nameof(StageMappingExamplesText));
     }
 
     private void InvalidateCandidates(string reason)
@@ -582,7 +971,7 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
     private void UpdatePendingState()
     {
         var sig = ComputeCurrentVisualSignature();
-        var hasSelections = _selections.Count > 0;
+        var hasSelections = _selections.Count > 0 || _retestSelections.Count > 0;
         var pending = hasSelections && !string.Equals(sig, _appliedSignature, StringComparison.Ordinal);
         HasPendingVisualChanges = pending;
         PendingVisualChangesWarning = pending
@@ -592,27 +981,51 @@ public sealed partial class VisualFilenameMappingViewModel : ObservableObject, I
 
     private string ComputeCurrentVisualSignature()
     {
-        if (_selections.Count == 0)
+        if (_selections.Count == 0 && _retestSelections.Count == 0)
         {
             return string.Empty;
         }
 
-        return string.Join("|", AllRoles
+        var origPart = string.Join("|", OriginalRoles
             .Where(r => _selections.ContainsKey(r))
             .Select(r =>
             {
                 var s = _selections[r];
-                return $"{s.Role}:{s.StartIndex}:{s.Length}:{s.SelectedText}";
+                return $"O:{s.Role}:{s.StartIndex}:{s.Length}:{s.SelectedText}";
             }));
+
+        var retestPart = string.Join("|", RetestRoles
+            .Where(r => _retestSelections.ContainsKey(r))
+            .Select(r =>
+            {
+                var s = _retestSelections[r];
+                return $"R:{s.Role}:{s.StartIndex}:{s.Length}:{s.SelectedText}";
+            }));
+
+        var mapPart = ShowStageMappingSection
+            ? $"M:{IsStageMappingConfirmed}:{StageMappingKind}:{MappingRetestStage}:{MappingCanonicalStage}"
+            : string.Empty;
+
+        return $"{origPart}||{retestPart}||{mapPart}";
     }
 
     private void RefreshRoleAssignmentDisplays()
     {
-        for (var i = 0; i < AllRoles.Length; i++)
+        for (var i = 0; i < OriginalRoles.Length; i++)
         {
-            var role = AllRoles[i];
+            var role = OriginalRoles[i];
             _selections.TryGetValue(role, out var sel);
             RoleAssignments[i] = new VisualRoleAssignmentDisplay(role, sel, sel is not null);
+        }
+    }
+
+    private void RefreshRetestRoleAssignmentDisplays()
+    {
+        for (var i = 0; i < RetestRoles.Length; i++)
+        {
+            var role = RetestRoles[i];
+            _retestSelections.TryGetValue(role, out var sel);
+            RetestRoleAssignments[i] = new VisualRoleAssignmentDisplay(role, sel, sel is not null);
         }
     }
 
