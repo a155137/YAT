@@ -106,9 +106,10 @@ public sealed class FilenameRuleMatcher
             return FilenameMatchResult.Failure(FilenameMatchErrorCode.InvalidFileName, $"File '{fileName}' has no name before extension '{matchedExt}'.");
         }
 
+        var isSchemaV2 = profile.SchemaVersion >= ImportProfile.SchemaVersionV2;
         return rules.Mode == FilenameRuleMode.Regex
-            ? MatchRegex(fileName, stem, matchedExt, rules)
-            : MatchStructured(fileName, stem, matchedExt, rules);
+            ? MatchRegex(fileName, stem, matchedExt, rules, isSchemaV2)
+            : MatchStructured(fileName, stem, matchedExt, rules, isSchemaV2);
     }
 
     public FilenameSegmentBreakdown ExtractSegments(
@@ -172,7 +173,7 @@ public sealed class FilenameRuleMatcher
         return null;
     }
 
-    private FilenameMatchResult MatchStructured(string fileName, string stem, string matchedExt, FilenameRuleSet rules)
+    private FilenameMatchResult MatchStructured(string fileName, string stem, string matchedExt, FilenameRuleSet rules, bool isSchemaV2)
     {
         var segments = SplitStemSegments(stem, rules.SegmentDelimiters);
 
@@ -207,11 +208,13 @@ public sealed class FilenameRuleMatcher
             return retestError!;
         }
 
+        var canonicalStage = ApplyRetestStageMapping(testStage!, role, isSchemaV2, rules.RetestStageMappings);
+
         return FilenameMatchResult.Success(new MatchedDatalogFilename(
             fileName,
             matchedExt,
             lotId!,
-            testStage!,
+            canonicalStage,
             role,
             retestRound,
             filePart));
@@ -443,7 +446,7 @@ public sealed class FilenameRuleMatcher
         return true;
     }
 
-    private FilenameMatchResult MatchRegex(string fileName, string stem, string matchedExt, FilenameRuleSet rules)
+    private FilenameMatchResult MatchRegex(string fileName, string stem, string matchedExt, FilenameRuleSet rules, bool isSchemaV2)
     {
         Match match;
         Regex regex;
@@ -508,6 +511,13 @@ public sealed class FilenameRuleMatcher
             {
                 role = FtTestRole.Original;
             }
+            else if (isSchemaV2
+                && rules.Retest.AllowUnnumberedRegexRetest == true
+                && !string.IsNullOrWhiteSpace(rules.Retest.RetestMarker)
+                && string.Equals(roleGroup.Value, rules.Retest.RetestMarker, StringComparison.Ordinal))
+            {
+                role = FtTestRole.Retest;
+            }
             else
             {
                 return FilenameMatchResult.Failure(
@@ -527,14 +537,55 @@ public sealed class FilenameRuleMatcher
                 "Regex pattern must include 'retest' or 'retest_round' group to determine Original vs Retest.");
         }
 
+        var canonicalStage = ApplyRetestStageMapping(testStage, role, isSchemaV2, rules.RetestStageMappings);
+
         return FilenameMatchResult.Success(new MatchedDatalogFilename(
             fileName,
             matchedExt,
             lotId,
-            testStage,
+            canonicalStage,
             role,
             retestRound,
             filePart));
+    }
+
+    public static string ApplyRetestStageMapping(
+        string rawStage,
+        FtTestRole role,
+        bool isSchemaV2,
+        IReadOnlyList<FilenameStageMapping>? mappings)
+    {
+        if (role != FtTestRole.Retest || !isSchemaV2 || mappings is null || mappings.Count == 0)
+        {
+            return rawStage;
+        }
+
+        // 1. Exact match takes precedence over Prefix (case-sensitive, single-pass).
+        foreach (var mapping in mappings)
+        {
+            if (mapping.Kind == FilenameStageMappingKind.Exact
+                && string.Equals(rawStage, mapping.RetestStage, StringComparison.Ordinal))
+            {
+                return mapping.CanonicalStage;
+            }
+        }
+
+        // 2. Longest valid prefix takes precedence (requires a non-empty remaining suffix, single-pass).
+        FilenameStageMapping? bestPrefix = null;
+        foreach (var mapping in mappings)
+        {
+            if (mapping.Kind == FilenameStageMappingKind.Prefix
+                && rawStage.Length > mapping.RetestStage.Length
+                && rawStage.StartsWith(mapping.RetestStage, StringComparison.Ordinal)
+                && (bestPrefix is null || mapping.RetestStage.Length > bestPrefix.RetestStage.Length))
+            {
+                bestPrefix = mapping;
+            }
+        }
+
+        return bestPrefix is not null
+            ? bestPrefix.CanonicalStage + rawStage[bestPrefix.RetestStage.Length..]
+            : rawStage;
     }
 
     private static bool TryParsePositiveInt(string text, string fieldName, out int value, out FilenameMatchResult? error)

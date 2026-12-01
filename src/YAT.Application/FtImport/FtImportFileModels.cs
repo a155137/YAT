@@ -154,7 +154,10 @@ internal static class FtImportProfileCloner
                             RoleField = fn.Retest.RoleField is null ? null : fn.Retest.RoleField with { },
                             RetestRoundField = fn.Retest.RetestRoundField is null ? null : fn.Retest.RetestRoundField with { }
                         },
-                    FilePart = fn.FilePart is null ? null : fn.FilePart with { }
+                    FilePart = fn.FilePart is null ? null : fn.FilePart with { },
+                    RetestStageMappings = fn.RetestStageMappings is null
+                        ? null
+                        : Array.AsReadOnly(fn.RetestStageMappings.Select(m => m is null ? null! : m with { }).ToArray())
                 },
             StructureRules = st is null
                 ? null!

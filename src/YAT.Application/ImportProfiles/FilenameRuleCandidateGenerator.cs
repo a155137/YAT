@@ -8,7 +8,7 @@ namespace YAT.Application.ImportProfiles;
 // Deterministic, bounded candidate rule generator for visual filename authoring (FT-E01B).
 // Compiles visual character selections into existing FilenameRuleSet representations (Structured or Regex)
 // and verifies every candidate through ImportProfileValidator and FilenameRuleMatcher.
-public sealed class FilenameRuleCandidateGenerator
+public sealed partial class FilenameRuleCandidateGenerator
 {
     private static readonly char[] DefaultDelimiters = ['_', '.', '-'];
     private static readonly string[] CompoundArchiveSuffixes = [".zip", ".gz"];
@@ -57,6 +57,11 @@ public sealed class FilenameRuleCandidateGenerator
         if (!ValidateSelections(primaryStem, request.Selections, out var selectionError))
         {
             return FilenameCandidateGenerationResult.Failure(selectionError!);
+        }
+
+        if (request.RetestSample is not null)
+        {
+            return GenerateDualSample(request, primaryFileName, primaryStem, extensions, maxCandidates);
         }
 
         var selectedLotId = request.Selections.Any(s => s.Role == VisualFilenameRole.LotId);
@@ -773,7 +778,9 @@ public sealed class FilenameRuleCandidateGenerator
     {
         Id = Guid.NewGuid(),
         Name = "CandidateValidation",
-        SchemaVersion = ImportProfile.CurrentSchemaVersion,
+        SchemaVersion = filenameRules.RequiresSchemaV2()
+            ? ImportProfile.SchemaVersionV2
+            : ImportProfile.SchemaVersionV1,
         FilenameRules = filenameRules,
         StructureRules = new DatalogStructureRuleSet
         {

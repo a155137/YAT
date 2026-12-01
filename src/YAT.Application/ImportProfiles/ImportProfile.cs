@@ -4,7 +4,10 @@ namespace YAT.Application.ImportProfiles;
 // Bin classification rules, and missing-value rules. Independent of UI and DuckDB.
 public sealed record ImportProfile
 {
-    public const int CurrentSchemaVersion = 1;
+    public const int SchemaVersionV1 = 1;
+    public const int SchemaVersionV2 = 2;
+    public const int CurrentSchemaVersion = SchemaVersionV1;
+    public const int MaxSupportedSchemaVersion = SchemaVersionV2;
 
     public required Guid Id { get; init; }
 
@@ -19,6 +22,11 @@ public sealed record ImportProfile
     public required BinRuleSet BinRules { get; init; }
 
     public required MissingValueRuleSet MissingValueRules { get; init; }
+
+    public bool RequiresSchemaV2() => FilenameRules?.RequiresSchemaV2() ?? false;
+
+    public int ResolveRequiredSchemaVersion() =>
+        Math.Max(SchemaVersion, RequiresSchemaV2() ? SchemaVersionV2 : SchemaVersionV1);
 }
 
 public enum FilenameRuleMode
@@ -58,6 +66,21 @@ public sealed record FilenameFieldRule
     public string? Pattern { get; init; }
 }
 
+public enum FilenameStageMappingKind
+{
+    Exact,
+    Prefix
+}
+
+public sealed record FilenameStageMapping
+{
+    public required FilenameStageMappingKind Kind { get; init; }
+
+    public required string RetestStage { get; init; }
+
+    public required string CanonicalStage { get; init; }
+}
+
 public sealed record FilenameRetestRule
 {
     // Identifies Original vs Retest (e.g. absence/presence of RetestMarker or a dedicated token).
@@ -69,6 +92,10 @@ public sealed record FilenameRetestRule
 
     // Optional rule extracting the Retest Round (e.g. "1" from "R1").
     public FilenameFieldRule? RetestRoundField { get; init; }
+
+    // Schema V2 capability: explicitly allows Regex matches with non-empty 'retest' group matching RetestMarker
+    // and no 'retest_round' to classify as unnumbered Retest (RetestRound = null).
+    public bool? AllowUnnumberedRegexRetest { get; init; }
 }
 
 public sealed record FilenameRuleSet
@@ -89,6 +116,13 @@ public sealed record FilenameRuleSet
 
     // Optional full-filename regex for advanced users when Mode == Regex.
     public string? AdvancedRegexPattern { get; init; }
+
+    // Schema V2 capability: optional deterministic TestStage mappings applied once to Retest filenames only.
+    public IReadOnlyList<FilenameStageMapping>? RetestStageMappings { get; init; }
+
+    public bool RequiresSchemaV2() =>
+        (RetestStageMappings is { Count: > 0 })
+        || (Retest?.AllowUnnumberedRegexRetest == true);
 }
 
 public enum RowMatchKind

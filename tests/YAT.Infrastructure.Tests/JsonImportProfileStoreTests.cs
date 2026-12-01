@@ -130,6 +130,54 @@ public sealed class JsonImportProfileStoreTests : IDisposable
     }
 
     [Fact]
+    public void SchemaV1AndV2_RoundTripAndCapabilityEnforcementWorkAtSerializationBoundary()
+    {
+        var baseProfile = CreateProfile();
+        var v2Profile = baseProfile with
+        {
+            SchemaVersion = ImportProfile.SchemaVersionV2,
+            FilenameRules = baseProfile.FilenameRules with
+            {
+                Mode = FilenameRuleMode.Regex,
+                AdvancedRegexPattern = @"^(?<lot_id>[^_]+)_(?<test_stage>(?<retest>R)\d+)$",
+                Retest = new FilenameRetestRule
+                {
+                    RetestMarker = "R",
+                    AllowUnnumberedRegexRetest = true
+                },
+                RetestStageMappings =
+                [
+                    new FilenameStageMapping
+                    {
+                        Kind = FilenameStageMappingKind.Prefix,
+                        RetestStage = "R",
+                        CanonicalStage = "F"
+                    }
+                ]
+            }
+        };
+
+        var v2Bytes = ImportProfileJsonSerializer.Serialize(v2Profile);
+        var restored = ImportProfileJsonSerializer.Deserialize(v2Bytes);
+        Assert.Equal(ImportProfile.SchemaVersionV2, restored.SchemaVersion);
+        Assert.True(restored.FilenameRules.Retest.AllowUnnumberedRegexRetest);
+        Assert.NotNull(restored.FilenameRules.RetestStageMappings);
+        Assert.Single(restored.FilenameRules.RetestStageMappings!);
+        Assert.Equal("R", restored.FilenameRules.RetestStageMappings![0].RetestStage);
+        Assert.Equal("F", restored.FilenameRules.RetestStageMappings[0].CanonicalStage);
+
+        // Serializing V2 capabilities as SchemaVersion 1 must be rejected.
+        var illegalV1 = v2Profile with { SchemaVersion = ImportProfile.SchemaVersionV1 };
+        var serEx = Assert.Throws<ImportProfileStoreException>(() => _ = ImportProfileJsonSerializer.Serialize(illegalV1));
+        Assert.Equal(ImportProfileStoreError.UnsupportedSchemaVersion, serEx.Error);
+
+        // Deserializing JSON that declares schemaVersion 1 with V2 fields must be rejected.
+        var tamperedJson = System.Text.Encoding.UTF8.GetString(v2Bytes).Replace("\"schemaVersion\": 2", "\"schemaVersion\": 1", StringComparison.Ordinal);
+        var deserEx = Assert.Throws<ImportProfileStoreException>(() => _ = ImportProfileJsonSerializer.Deserialize(System.Text.Encoding.UTF8.GetBytes(tamperedJson)));
+        Assert.Equal(ImportProfileStoreError.UnsupportedSchemaVersion, deserEx.Error);
+    }
+
+    [Fact]
     public void EmptyNonExistentDirectoryEnumeratesEmptyWithoutCreatingFolder()
     {
         var missingDir = Path.Combine(_tempRoot, "missing", "ImportProfiles");

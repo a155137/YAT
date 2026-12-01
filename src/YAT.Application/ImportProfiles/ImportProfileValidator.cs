@@ -61,12 +61,19 @@ public sealed class ImportProfileValidator
             errors.Add(new(ImportProfileValidationCode.InvalidIdentity, nameof(ImportProfile.Name), "Profile Name is required."));
         }
 
-        if (profile.SchemaVersion != ImportProfile.CurrentSchemaVersion)
+        if (profile.SchemaVersion is < ImportProfile.SchemaVersionV1 or > ImportProfile.MaxSupportedSchemaVersion)
         {
             errors.Add(new(
                 ImportProfileValidationCode.UnsupportedSchemaVersion,
                 nameof(ImportProfile.SchemaVersion),
-                $"Profile schema version {profile.SchemaVersion} is not supported; expected {ImportProfile.CurrentSchemaVersion}."));
+                $"Profile schema version {profile.SchemaVersion} is not supported; supported versions are {ImportProfile.SchemaVersionV1}..{ImportProfile.MaxSupportedSchemaVersion}."));
+        }
+        else if (profile.RequiresSchemaV2() && profile.SchemaVersion < ImportProfile.SchemaVersionV2)
+        {
+            errors.Add(new(
+                ImportProfileValidationCode.UnsupportedSchemaVersion,
+                nameof(ImportProfile.SchemaVersion),
+                $"Profile uses Schema V2 filename capabilities and requires SchemaVersion {ImportProfile.SchemaVersionV2}."));
         }
     }
 
@@ -116,8 +123,19 @@ public sealed class ImportProfileValidator
                 ValidateRegex(rules.AdvancedRegexPattern, nameof(FilenameRuleSet.AdvancedRegexPattern), errors);
             }
 
+            if (rules.Retest?.AllowUnnumberedRegexRetest == true && string.IsNullOrWhiteSpace(rules.Retest.RetestMarker))
+            {
+                errors.Add(new(
+                    ImportProfileValidationCode.InvalidFilenameRules,
+                    nameof(FilenameRetestRule.RetestMarker),
+                    "RetestMarker is required when AllowUnnumberedRegexRetest is enabled in Regex mode."));
+            }
+
+            ValidateStageMappings(rules.RetestStageMappings, errors);
             return;
         }
+
+        ValidateStageMappings(rules.RetestStageMappings, errors);
 
         if (rules.SegmentDelimiters is null || rules.SegmentDelimiters.Count == 0)
         {
@@ -143,6 +161,51 @@ public sealed class ImportProfileValidator
 
             ValidateFilenameField(rules.Retest.RoleField, $"{nameof(FilenameRuleSet.Retest)}.{nameof(FilenameRetestRule.RoleField)}", required: false, errors);
             ValidateFilenameField(rules.Retest.RetestRoundField, $"{nameof(FilenameRuleSet.Retest)}.{nameof(FilenameRetestRule.RetestRoundField)}", required: false, errors);
+        }
+    }
+
+    private static void ValidateStageMappings(
+        IReadOnlyList<FilenameStageMapping>? mappings,
+        List<ImportProfileValidationError> errors)
+    {
+        if (mappings is null || mappings.Count == 0)
+        {
+            return;
+        }
+
+        var seen = new HashSet<(FilenameStageMappingKind Kind, string RetestStage)>();
+        for (var i = 0; i < mappings.Count; i++)
+        {
+            var m = mappings[i];
+            var field = $"{nameof(FilenameRuleSet.RetestStageMappings)}[{i}]";
+            if (m is null)
+            {
+                errors.Add(new(ImportProfileValidationCode.InvalidFilenameRules, field, "Stage mapping entry must not be null."));
+                continue;
+            }
+
+            if (!Enum.IsDefined(m.Kind))
+            {
+                errors.Add(new(ImportProfileValidationCode.InvalidFilenameRules, field, "Invalid stage mapping kind."));
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(m.RetestStage) || string.IsNullOrWhiteSpace(m.CanonicalStage))
+            {
+                errors.Add(new(ImportProfileValidationCode.InvalidFilenameRules, field, "Stage mapping requires non-empty RetestStage and CanonicalStage."));
+                continue;
+            }
+
+            if (string.Equals(m.RetestStage, m.CanonicalStage, StringComparison.Ordinal))
+            {
+                errors.Add(new(ImportProfileValidationCode.InvalidFilenameRules, field, $"Stage mapping '{m.RetestStage}' -> '{m.CanonicalStage}' is redundant (source and target are identical)."));
+                continue;
+            }
+
+            if (!seen.Add((m.Kind, m.RetestStage)))
+            {
+                errors.Add(new(ImportProfileValidationCode.InvalidFilenameRules, field, $"Duplicate or conflicting {m.Kind} stage mapping for '{m.RetestStage}'."));
+            }
         }
     }
 

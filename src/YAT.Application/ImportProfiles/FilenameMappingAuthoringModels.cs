@@ -44,6 +44,12 @@ public sealed record FilenameCandidateGenerationRequest
 
     public string? RetestMarker { get; init; }
 
+    // Optional independent Retest sample selections for dual-sample authoring (FT-E01D-1).
+    public AnnotatedSampleFilename? RetestSample { get; init; }
+
+    // Explicitly user-confirmed Retest -> Canonical TestStage mappings.
+    public IReadOnlyList<FilenameStageMapping>? ConfirmedStageMappings { get; init; }
+
     public int MaxCandidates { get; init; } = 5;
 }
 
@@ -65,7 +71,11 @@ public sealed record FilenameRuleCandidate(
     MatchedDatalogFilename? PrimaryPreview,
     int MatchedSampleCount,
     int TotalSampleCount,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    MatchedDatalogFilename? RetestPreview = null,
+    IReadOnlyList<FilenameStageMapping>? SuggestedStageMappings = null,
+    bool RequiresStageMappingConfirmation = false,
+    int RequiredSchemaVersion = ImportProfile.SchemaVersionV1);
 
 public sealed record FilenameCandidateGenerationResult(
     bool IsSuccess,
