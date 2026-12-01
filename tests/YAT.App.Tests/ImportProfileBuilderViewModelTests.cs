@@ -1455,6 +1455,264 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task VisualMapping_CrossDelimiterOverlappingClearReplaceIncomplete_CandidateInvalidationAndApplication()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-fte01c-vm-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "A00-0005_EQ0001-FT1-RT1-7D001.csv");
+            File.WriteAllLines(path, [
+                "UNIT,BIN,V1",
+                "1,1,1.0",
+                "2,1,1.1"
+            ]);
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "FTE01C_GroupB";
+            vm.SetOriginalSampleFile(path);
+            await vm.Preview.CurrentRefreshTask;
+
+            var initialTask = vm.Preview.CurrentRefreshTask;
+            var tableRevBefore = vm.Preview.TableRevision;
+            var originalLotFieldBefore = vm.LotIdField.ToModel();
+
+            // Incomplete selection (cross-delimiter span without TestStage) -> visual assignment does NOT inspect or change applied rule
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.LotId;
+            vm.VisualMapping.UpdateTextSelection(0, 15); // "A00-0005_EQ0001" (crosses '_')
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            Assert.True(vm.VisualMapping.HasPendingVisualChanges);
+            Assert.Same(initialTask, vm.Preview.CurrentRefreshTask);
+            Assert.Equal(tableRevBefore, vm.Preview.TableRevision);
+
+            // Explicit generation with incomplete roles fails & preserves applied rule
+            vm.VisualMapping.GenerateCandidatesCommand.Execute(null);
+            Assert.False(vm.VisualMapping.HasCandidates);
+            Assert.False(vm.VisualMapping.ApplySelectedCandidateCommand.CanExecute(null));
+            Assert.Equal(originalLotFieldBefore, vm.LotIdField.ToModel());
+
+            // Replace LotId with "A00-0005", clear & assign TestStage + overlapping RetestRole / RetestRound
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.LotId;
+            vm.VisualMapping.UpdateTextSelection(0, 8); // "A00-0005"
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.TestStage;
+            vm.VisualMapping.UpdateTextSelection(16, 19); // "FT1"
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.ClearVisualRoleCommand.Execute(VisualFilenameRole.TestStage);
+            Assert.False(vm.VisualMapping.RoleAssignments.First(a => a.Role == VisualFilenameRole.TestStage).IsAssigned);
+
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.TestStage;
+            vm.VisualMapping.UpdateTextSelection(16, 19); // "FT1"
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.RetestRole;
+            vm.VisualMapping.UpdateTextSelection(20, 23); // "RT1"
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.RetestRound;
+            vm.VisualMapping.UpdateTextSelection(22, 23); // "1" overlapping RT1
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+
+            // Generate candidates explicitly
+            vm.VisualMapping.GenerateCandidatesCommand.Execute(null);
+            Assert.True(vm.VisualMapping.HasCandidates);
+            Assert.NotNull(vm.VisualMapping.SelectedCandidate);
+            Assert.True(vm.VisualMapping.HasPendingVisualChanges); // not yet applied
+
+            // Changing generation option invalidates candidates immediately
+            vm.VisualMapping.AllowOptionalPrefix = false;
+            Assert.False(vm.VisualMapping.HasCandidates);
+            Assert.False(vm.VisualMapping.ApplySelectedCandidateCommand.CanExecute(null));
+
+            // Regenerate and apply BoundaryRegex candidate
+            vm.VisualMapping.AllowOptionalPrefix = true;
+            vm.VisualMapping.GenerateCandidatesCommand.Execute(null);
+            var boundary = vm.VisualMapping.Candidates.First(c => c.Kind == FilenameRuleCandidateKind.BoundaryRegex);
+            vm.VisualMapping.SelectedCandidate = boundary;
+            vm.VisualMapping.ApplySelectedCandidateCommand.Execute(null);
+
+            Assert.False(vm.VisualMapping.HasPendingVisualChanges);
+            Assert.Equal(FilenameRuleMode.Regex, vm.FilenameMode);
+            Assert.Equal("A00-0005", vm.OriginalIdentification.LotId);
+            Assert.Equal("FT1", vm.OriginalIdentification.TestStage);
+            Assert.Equal("Retest", vm.OriginalIdentification.Role);
+            Assert.Equal("1", vm.OriginalIdentification.RetestRound);
+
+            // Filename-only application must NOT trigger datalog Inspect or TableRevision increment
+            Assert.Same(initialTask, vm.Preview.CurrentRefreshTask);
+            Assert.Equal(tableRevBefore, vm.Preview.TableRevision);
+
+            // Manual rule change invalidates outdated candidates while preserving FT-B01 routing
+            vm.SegmentDelimitersText = "_";
+            Assert.False(vm.VisualMapping.HasCandidates);
+            Assert.False(vm.VisualMapping.ApplySelectedCandidateCommand.CanExecute(null));
+            Assert.Same(initialTask, vm.Preview.CurrentRefreshTask);
+            Assert.Equal(tableRevBefore, vm.Preview.TableRevision);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task VisualMapping_PendingWarningOnLeaveOrSave_DoesNotSilentlyApplyPendingCandidates_AndPreservesExistingProfiles()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-fte01c-pend-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "LOTA_F1_1.csv");
+            File.WriteAllLines(path, [
+                "UNIT,BIN,V1",
+                "1,1,1.0"
+            ]);
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "Pending_Test";
+            vm.SetOriginalSampleFile(path);
+            await vm.Preview.CurrentRefreshTask;
+
+            // Configure valid applied Structured rule first
+            vm.LotIdField.SegmentPosition = 1;
+            vm.TestStageField.SegmentPosition = 2;
+            vm.RetestRoleField.IsEnabled = true;
+            vm.RetestRoleField.SegmentPosition = 2;
+            vm.RetestMarker = "R";
+            vm.GoToStepCommand.Execute(ProfileBuilderStep.FilenameIdentification);
+
+            // Make pending visual selection & generate candidate WITHOUT applying
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.LotId;
+            vm.VisualMapping.UpdateTextSelection(0, 4);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.TestStage;
+            vm.VisualMapping.UpdateTextSelection(5, 7);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.GenerateCandidatesCommand.Execute(null);
+            var regexCand = vm.VisualMapping.Candidates.First(c => c.Kind == FilenameRuleCandidateKind.BoundaryRegex);
+            vm.VisualMapping.SelectedCandidate = regexCand;
+
+            // Leaving Step 2 retains pending warning and does NOT silently apply
+            vm.NextCommand.Execute(null);
+            Assert.True(vm.VisualMapping.HasPendingVisualChanges);
+            Assert.NotEmpty(vm.VisualMapping.PendingVisualChangesWarning);
+            Assert.Equal(FilenameRuleMode.Structured, vm.FilenameMode);
+
+            // Saving keeps ONLY the applied rule
+            Assert.True(vm.TrySave());
+            Assert.NotNull(vm.SavedProfile);
+            Assert.Equal(FilenameRuleMode.Structured, vm.SavedProfile!.FilenameRules.Mode);
+            Assert.Equal(ImportProfile.CurrentSchemaVersion, vm.SavedProfile.SchemaVersion);
+
+            // Edit mode without sample preserves existing Regex profile untouched
+            var existingRegexProfile = vm.SavedProfile with
+            {
+                FilenameRules = regexCand.RuleSet
+            };
+            using var editVm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Edit, existingRegexProfile));
+            Assert.Equal(FilenameRuleMode.Regex, editVm.FilenameMode);
+            Assert.Equal(regexCand.RuleSet.AdvancedRegexPattern, editVm.AdvancedRegexPattern);
+            Assert.False(editVm.VisualMapping.HasPendingVisualChanges);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task VisualMapping_BatchValidation_PasteRemoveClearExpectedValues_AndCancellationStaleSafety()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-fte01c-batch-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "E320BD-262.20261123111219.XXX123.1-6846_WHP123.00-3318_F1_1_20261122171516_20261123110911.Reg.zip");
+            File.WriteAllLines(path, ["UNIT,BIN,V1", "1,1,1.0"]);
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "GroupA_Batch";
+            vm.AcceptedExtensions.Add(".Reg.zip");
+            vm.AcceptedExtensions.Add(".Reg");
+            vm.SetOriginalSampleFile(path);
+            await vm.Preview.CurrentRefreshTask;
+
+            // Group A visual selection (stem excludes .Reg.zip)
+            var stem = vm.VisualMapping.SampleStem;
+            Assert.EndsWith("_20261123110911", stem, StringComparison.Ordinal);
+
+            var lotIdx = stem.IndexOf("WHP123.00-3318", StringComparison.Ordinal);
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.LotId;
+            vm.VisualMapping.UpdateTextSelection(lotIdx, lotIdx + "WHP123.00-3318".Length);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+
+            var stageIdx = stem.IndexOf("_F1_", StringComparison.Ordinal) + 1;
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.TestStage;
+            vm.VisualMapping.UpdateTextSelection(stageIdx, stageIdx + 2);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+
+            var partIdx = stem.IndexOf("_F1_1_", StringComparison.Ordinal) + 4;
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.FilePart;
+            vm.VisualMapping.UpdateTextSelection(partIdx, partIdx + 1);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+
+            vm.VisualMapping.PreferredDelimitersText = "_";
+            vm.VisualMapping.GenerationRetestMarker = "R";
+            vm.VisualMapping.GenerateCandidatesCommand.Execute(null);
+            Assert.True(vm.VisualMapping.HasCandidates);
+            vm.VisualMapping.SelectedCandidate = vm.VisualMapping.Candidates.First(c => c.Kind == FilenameRuleCandidateKind.BoundaryRegex);
+            Assert.Contains("Selected Candidate", vm.VisualMapping.BatchRuleSourceText, StringComparison.Ordinal);
+
+            // Paste multiple Group A filenames + extra row to remove
+            vm.VisualMapping.BatchPasteText = string.Join(Environment.NewLine,
+                "E320BD-262.20261123111219.XXX123.1-6846_TQB01RXAA1_F1_1_20261122171516_20261123110911.Reg.zip",
+                "WHP123.00-3318_F1R_2_20261122171516_20261123110911.Reg",
+                "BAD_UNMATCHED.txt",
+                "REMOVE_ME.csv");
+            vm.VisualMapping.AddBatchLinesCommand.Execute(null);
+            Assert.Equal(4, vm.VisualMapping.BatchInputItems.Count);
+            vm.VisualMapping.RemoveBatchInputItemCommand.Execute(vm.VisualMapping.BatchInputItems[3]);
+            Assert.Equal(3, vm.VisualMapping.BatchInputItems.Count);
+
+            // Expected values on row 0 (match) and row 1 (mismatch on stage)
+            vm.VisualMapping.BatchInputItems[0].ExpectedLotId = "TQB01RXAA1";
+            vm.VisualMapping.BatchInputItems[0].ExpectedTestStage = "F1";
+            vm.VisualMapping.BatchInputItems[0].ExpectedRetestRole = "Original";
+            vm.VisualMapping.BatchInputItems[0].ExpectedFilePart = "1";
+
+            vm.VisualMapping.BatchInputItems[1].ExpectedLotId = "WHP123.00-3318";
+            vm.VisualMapping.BatchInputItems[1].ExpectedTestStage = "WRONG_STAGE";
+
+            vm.VisualMapping.ValidateBatchCommand.Execute(null);
+            for (var i = 0; i < 40 && vm.VisualMapping.IsBatchValidating; i++)
+            {
+                await Task.Delay(25, TestContext.Current.CancellationToken);
+            }
+
+            Assert.Equal(3, vm.VisualMapping.BatchResults.Count);
+            Assert.True(vm.VisualMapping.BatchResults[0].ExtractionSucceeded);
+            Assert.Equal("Matched", vm.VisualMapping.BatchResults[0].ExpectedStatusText);
+            Assert.True(vm.VisualMapping.BatchResults[1].ExtractionSucceeded);
+            Assert.Equal("Mismatched", vm.VisualMapping.BatchResults[1].ExpectedStatusText);
+            Assert.False(vm.VisualMapping.BatchResults[2].ExtractionSucceeded);
+
+            // Clear list clears inputs & results
+            vm.VisualMapping.ClearBatchInputCommand.Execute(null);
+            Assert.Empty(vm.VisualMapping.BatchInputItems);
+            Assert.Empty(vm.VisualMapping.BatchResults);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
     private sealed class StubClipboard : YAT.app.Clipboard.IClipboardTextReader, YAT.app.Clipboard.IClipboardTextWriter
     {
         public Task<string?> ReadTextAsync(CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);

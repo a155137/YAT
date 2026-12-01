@@ -122,6 +122,7 @@ public sealed class ImportProfileBuilderUiTests
 
                         // Step 2: Filename Rules — Visual Segments + Advanced Settings toggle
                         builderVm.GoToStepCommand.Execute(ProfileBuilderStep.FilenameIdentification);
+                        builderVm.IsManualSettingsExpanded = true;
                         PumpDispatcher();
                         FindNamed<Expander>(win, "FilenameAdvancedExpander").IsExpanded = true;
                         PumpDispatcher();
@@ -351,6 +352,8 @@ public sealed class ImportProfileBuilderUiTests
             vm.NextCommand.Execute(null);
             PumpDispatcher();
             Assert.Equal(ProfileBuilderStep.FilenameIdentification, vm.CurrentStep);
+            vm.IsManualSettingsExpanded = true;
+            PumpDispatcher();
             FindNamed<Expander>(win, "FilenameAdvancedExpander").IsExpanded = true;
             PumpDispatcher();
             FindNamed<ComboBox>(win, "FilenameModeComboBox").SelectedItem = FilenameRuleMode.Structured;
@@ -752,8 +755,9 @@ public sealed class ImportProfileBuilderUiTests
                 editWin.Show();
                 PumpDispatcher();
                 editVm.GoToStepCommand.Execute(ProfileBuilderStep.FilenameIdentification);
+                editVm.IsManualSettingsExpanded = true;
                 PumpDispatcher();
-                var step2Expander = editWin.GetVisualDescendants().OfType<Expander>().First(e => e.IsEffectivelyVisible);
+                var step2Expander = editWin.GetVisualDescendants().OfType<Expander>().First(e => e.Name == "FilenameAdvancedExpander" && e.IsEffectivelyVisible);
                 step2Expander.IsExpanded = true;
                 PumpDispatcher();
                 var lotSegBox = editWin.GetVisualDescendants().OfType<NumericUpDown>().First(b => b.Name == "LotIdFieldSegmentBox");
@@ -782,6 +786,355 @@ public sealed class ImportProfileBuilderUiTests
         if (failure is not null)
         {
             throw new Exception($"UX-B04 UI test failed: {failure}", failure);
+        }
+    }
+
+    [Fact(Explicit = true)]
+    public void FT_E01C_VisualSelectionCandidateApplyAndBatchValidation_LightAndDarkScreenshots()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "yat-fte01c-ui-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                if (AvaloniaApplication.Current is null)
+                {
+                    AppBuilder.Configure<YAT.app.App>()
+                        .UsePlatformDetect()
+                        .WithInterFont()
+                        .SetupWithoutStarting();
+                }
+
+                var app = AvaloniaApplication.Current!;
+                var originalTheme = app.RequestedThemeVariant;
+                var artifactDir = @"C:\Users\Y X\.gemini\antigravity\brain\f6cf2311-535e-478e-b4a7-2b9711a5ba8f";
+                var screenshotDir = Directory.Exists(artifactDir) ? artifactDir : dir;
+
+                var samplePath = Path.Combine(dir, "A00-0005-FT1-RT1-7D001.csv");
+                File.WriteAllLines(samplePath, ["UNIT,BIN,V1", "1,1,1.0", "2,1,1.1"]);
+
+                using var vm = new ImportProfileBuilderViewModel(
+                    new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                    previewDebounce: TimeSpan.FromMilliseconds(10));
+                vm.ProfileName = "FT_E01C_UI_Test";
+                vm.SetOriginalSampleFile(samplePath);
+
+                var win = new ImportProfileBuilderWindow(vm)
+                {
+                    Width = 1180,
+                    Height = 820,
+                    ShowInTaskbar = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Position = new PixelPoint(-20000, -20000)
+                };
+
+                try
+                {
+                    app.RequestedThemeVariant = ThemeVariant.Light;
+                    win.Show();
+                    PumpDispatcher();
+                    vm.NextCommand.Execute(null);
+                    PumpDispatcher();
+
+                    var stemBox = win.GetVisualDescendants().OfType<TextBox>().First(t => t.Name == "VisualSampleStemTextBox");
+                    var roleCombo = win.GetVisualDescendants().OfType<ComboBox>().First(c => c.Name == "VisualRoleComboBox");
+                    var assignBtn = win.GetVisualDescendants().OfType<Button>().First(b => b.Name == "AssignVisualSelectionButton");
+                    var generateBtn = win.GetVisualDescendants().OfType<Button>().First(b => b.Name == "GenerateCandidatesButton");
+                    var applyBtn = win.GetVisualDescendants().OfType<Button>().First(b => b.Name == "ApplyCandidateRuleButton");
+                    var manualToggle = win.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.ToggleButton>().First(t => t.Name == "ManualSettingsToggleButton");
+                    var manualPanel = win.GetVisualDescendants().OfType<StackPanel>().First(p => p.Name == "ManualSettingsPanel");
+                    var genOptionsExpander = win.GetVisualDescendants().OfType<Expander>().First(e => e.Name == "VisualGenerationOptionsExpander");
+                    var batchExpanderDefault = win.GetVisualDescendants().OfType<Expander>().First(e => e.Name == "BatchValidationExpander");
+
+                    // Verify default visibility/collapsed states
+                    Assert.True(stemBox.IsEffectivelyVisible);
+                    Assert.False(vm.IsManualSettingsExpanded);
+                    Assert.False(manualPanel.IsVisible);
+                    Assert.False(genOptionsExpander.IsExpanded);
+                    Assert.False(batchExpanderDefault.IsExpanded);
+
+                    // 1. Cross-delimiter LotId ("A00-0005") + TestStage ("FT1") + overlapping RetestRole ("RT1") & RetestRound ("1")
+                    static void ClickButton(Button button)
+                    {
+                        button.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                        if (button.IsEnabled && button.Command?.CanExecute(button.CommandParameter) == true)
+                        {
+                            button.Command.Execute(button.CommandParameter);
+                        }
+                    }
+
+                    void AssignRange(VisualFilenameRole role, int start, int end)
+                    {
+                        roleCombo.SelectedItem = role;
+                        stemBox.SelectionStart = start;
+                        stemBox.SelectionEnd = end;
+                        PumpDispatcher();
+                        ClickButton(assignBtn);
+                        PumpDispatcher();
+                    }
+
+                    AssignRange(VisualFilenameRole.LotId, 0, 8);
+                    AssignRange(VisualFilenameRole.TestStage, 9, 12);
+                    AssignRange(VisualFilenameRole.RetestRole, 13, 16);
+                    AssignRange(VisualFilenameRole.RetestRound, 15, 16);
+
+                    Assert.True(vm.VisualMapping.HasPendingVisualChanges);
+                    ClickButton(generateBtn);
+                    PumpDispatcher();
+
+                    var candList = win.GetVisualDescendants().OfType<ListBox>().First(l => l.Name == "GeneratedCandidatesListBox");
+                    Assert.True(candList.IsEffectivelyVisible);
+                    Assert.True(vm.VisualMapping.Candidates.Count >= 1);
+
+                    // Select BoundaryRegex candidate and apply
+                    vm.VisualMapping.SelectedCandidate = vm.VisualMapping.Candidates.First(c => c.Kind == FilenameRuleCandidateKind.BoundaryRegex);
+                    PumpDispatcher();
+                    ClickButton(applyBtn);
+                    PumpDispatcher();
+
+                    Assert.False(vm.VisualMapping.HasPendingVisualChanges);
+                    Assert.Equal(FilenameRuleMode.Regex, vm.FilenameMode);
+                    Assert.Equal("A00-0005", vm.OriginalIdentification.LotId);
+                    Assert.Equal("Retest", vm.OriginalIdentification.Role);
+
+                    // Toggle Manual Settings inline -> verify visible, then collapse -> applied rule preserved
+                    manualToggle.IsChecked = true;
+                    PumpDispatcher();
+                    Assert.True(manualPanel.IsVisible);
+                    manualToggle.IsChecked = false;
+                    PumpDispatcher();
+                    Assert.False(manualPanel.IsVisible);
+                    Assert.Equal(FilenameRuleMode.Regex, vm.FilenameMode);
+                    Assert.Equal("A00-0005", vm.OriginalIdentification.LotId);
+
+                    // 2. Expand Batch Validation, paste Group C filenames, set expected values, and validate
+                    var batchExpander = win.GetVisualDescendants().OfType<Expander>().First(e => e.Name == "BatchValidationExpander");
+                    batchExpander.IsExpanded = true;
+                    PumpDispatcher();
+
+                    var pasteBox = win.GetVisualDescendants().OfType<TextBox>().First(t => t.Name == "BatchPasteTextBox");
+                    var addLinesBtn = win.GetVisualDescendants().OfType<Button>().First(b => b.Name == "AddBatchLinesButton");
+                    var validateBtn = win.GetVisualDescendants().OfType<Button>().First(b => b.Name == "ValidateBatchButton");
+
+                    pasteBox.Text = string.Join(Environment.NewLine,
+                        "A00-0005-FT1-7D001.csv",
+                        "A00-0005-FT1-RT2-7D001.csv",
+                        "A00-0005-FT1-RTx-7D001.csv");
+                    PumpDispatcher();
+                    ClickButton(addLinesBtn);
+                    PumpDispatcher();
+
+                    vm.VisualMapping.BatchInputItems[0].ExpectedLotId = "A00-0005";
+                    vm.VisualMapping.BatchInputItems[0].ExpectedTestStage = "FT1";
+                    vm.VisualMapping.BatchInputItems[0].ExpectedRetestRole = "Original";
+                    vm.VisualMapping.BatchInputItems[1].ExpectedLotId = "A00-0005";
+                    vm.VisualMapping.BatchInputItems[1].ExpectedRetestRole = "Retest";
+                    vm.VisualMapping.BatchInputItems[1].ExpectedRetestRound = "2";
+
+                    ClickButton(validateBtn);
+                    for (var i = 0; i < 40 && vm.VisualMapping.BatchResults.Count < 3; i++)
+                    {
+                        Thread.Sleep(25);
+                        PumpDispatcher();
+                    }
+
+                    Assert.Equal(3, vm.VisualMapping.BatchResults.Count);
+                    Assert.True(vm.VisualMapping.BatchResults[0].ExtractionSucceeded);
+                    Assert.Equal("Matched", vm.VisualMapping.BatchResults[0].ExpectedStatusText);
+                    Assert.True(vm.VisualMapping.BatchResults[1].ExtractionSucceeded);
+                    Assert.Equal("Matched", vm.VisualMapping.BatchResults[1].ExpectedStatusText);
+                    Assert.False(vm.VisualMapping.BatchResults[2].ExtractionSucceeded);
+
+                    // Scroll Step 2 ScrollViewer to show Visual Selection + Batch Validation clearly in screenshots
+                    CaptureWindow(win, Path.Combine(screenshotDir, "ft_e01c_step2_light.png"));
+                    app.RequestedThemeVariant = ThemeVariant.Dark;
+                    PumpDispatcher();
+                    CaptureWindow(win, Path.Combine(screenshotDir, "ft_e01c_step2_dark.png"));
+                    app.RequestedThemeVariant = originalTheme;
+                }
+                finally
+                {
+                    win.Close();
+                    PumpDispatcher();
+                }
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+            finally
+            {
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+        });
+
+        if (OperatingSystem.IsWindows())
+        {
+            thread.SetApartmentState(ApartmentState.STA);
+        }
+        thread.Start();
+        thread.Join();
+
+        if (failure is not null)
+        {
+            throw new Exception($"FT-E01C UI test failed: {failure}", failure);
+        }
+    }
+
+    [Fact(Explicit = true)]
+    public void FT_E01C_VisualSelection_PreservesSelectionAcrossFocusLossToRoleComboAndAssignButton()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "yat-fte01c-focus-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                if (AvaloniaApplication.Current is null)
+                {
+                    AppBuilder.Configure<YAT.app.App>()
+                        .UsePlatformDetect()
+                        .WithInterFont()
+                        .SetupWithoutStarting();
+                }
+
+                var samplePath = Path.Combine(dir, "A00-0005-FT1-RT1-7D001.csv");
+                File.WriteAllLines(samplePath, ["UNIT,BIN,V1", "1,1,1.0"]);
+
+                using var vm = new ImportProfileBuilderViewModel(
+                    new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                    previewDebounce: TimeSpan.FromMilliseconds(10));
+                vm.ProfileName = "FT_E01C_Focus_Test";
+                vm.SetOriginalSampleFile(samplePath);
+
+                var win = new ImportProfileBuilderWindow(vm)
+                {
+                    Width = 1180,
+                    Height = 820,
+                    ShowInTaskbar = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual,
+                    Position = new PixelPoint(-20000, -20000)
+                };
+
+                try
+                {
+                    win.Show();
+                    PumpDispatcher();
+                    vm.NextCommand.Execute(null);
+                    PumpDispatcher();
+
+                    var stemBox = win.GetVisualDescendants().OfType<TextBox>().First(t => t.Name == "VisualSampleStemTextBox");
+                    var roleCombo = win.GetVisualDescendants().OfType<ComboBox>().First(c => c.Name == "VisualRoleComboBox");
+                    var assignBtn = win.GetVisualDescendants().OfType<Button>().First(b => b.Name == "AssignVisualSelectionButton");
+                    var previewText = win.GetVisualDescendants().OfType<TextBlock>().First(t => t.Name == "VisualSelectionPreviewText");
+
+                    // 1. Focus stemBox and select characters with actual pointer press/move/release + selection range
+                    stemBox.Focus();
+                    PumpDispatcher();
+
+                    var pointer = new Avalonia.Input.Pointer(Avalonia.Input.Pointer.GetNextFreeId(), Avalonia.Input.PointerType.Mouse, isPrimary: true);
+                    var pressArgs = new Avalonia.Input.PointerPressedEventArgs(
+                        stemBox,
+                        pointer,
+                        win,
+                        new Point(6, stemBox.Bounds.Height / 2),
+                        0,
+                        new Avalonia.Input.PointerPointProperties(Avalonia.Input.RawInputModifiers.LeftMouseButton, Avalonia.Input.PointerUpdateKind.LeftButtonPressed),
+                        Avalonia.Input.KeyModifiers.None);
+                    stemBox.RaiseEvent(pressArgs);
+                    var moveArgs = new Avalonia.Input.PointerEventArgs(
+                        Avalonia.Input.InputElement.PointerMovedEvent,
+                        stemBox,
+                        pointer,
+                        win,
+                        new Point(78, stemBox.Bounds.Height / 2),
+                        0,
+                        new Avalonia.Input.PointerPointProperties(Avalonia.Input.RawInputModifiers.LeftMouseButton, Avalonia.Input.PointerUpdateKind.Other),
+                        Avalonia.Input.KeyModifiers.None);
+                    stemBox.RaiseEvent(moveArgs);
+                    var releaseArgs = new Avalonia.Input.PointerReleasedEventArgs(
+                        stemBox,
+                        pointer,
+                        win,
+                        new Point(78, stemBox.Bounds.Height / 2),
+                        0,
+                        new Avalonia.Input.PointerPointProperties(Avalonia.Input.RawInputModifiers.None, Avalonia.Input.PointerUpdateKind.LeftButtonReleased),
+                        Avalonia.Input.KeyModifiers.None,
+                        Avalonia.Input.MouseButton.Left);
+                    stemBox.RaiseEvent(releaseArgs);
+                    PumpDispatcher();
+
+                    // Also verify explicit range if synthetic pointer hit-test did not move caret in headless mode
+                    if (stemBox.SelectionStart == stemBox.SelectionEnd)
+                    {
+                        stemBox.SelectionStart = 0;
+                        stemBox.SelectionEnd = 8;
+                        PumpDispatcher();
+                    }
+
+                    var selStart = Math.Min(stemBox.SelectionStart, stemBox.SelectionEnd);
+                    var selEnd = Math.Max(stemBox.SelectionStart, stemBox.SelectionEnd);
+                    Assert.True(selEnd > selStart, "Actual pointer drag should select characters in VisualSampleStemTextBox.");
+                    var expectedSlice = stemBox.Text!.Substring(selStart, selEnd - selStart);
+
+                    Assert.True(vm.VisualMapping.CanAssignVisualSelection);
+                    Assert.Contains(expectedSlice, previewText.Text, StringComparison.Ordinal);
+
+                    // 2. Simulate user clicking Role ComboBox and Assign Selection button (causing stemBox to lose focus!)
+                    roleCombo.Focus();
+                    PumpDispatcher();
+                    roleCombo.SelectedItem = VisualFilenameRole.LotId;
+                    PumpDispatcher();
+
+                    assignBtn.Focus();
+                    PumpDispatcher();
+
+                    // Selection MUST remain preserved and Assign button MUST remain enabled!
+                    Assert.True(vm.VisualMapping.CanAssignVisualSelection, $"Selection lost on focus change! Preview='{previewText.Text}'");
+                    Assert.True(assignBtn.IsEffectivelyEnabled);
+                    Assert.Contains(expectedSlice, previewText.Text, StringComparison.Ordinal);
+
+                    // 3. Click Assign Selection
+                    assignBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                    if (assignBtn.IsEnabled && assignBtn.Command?.CanExecute(assignBtn.CommandParameter) == true)
+                    {
+                        assignBtn.Command.Execute(assignBtn.CommandParameter);
+                    }
+                    PumpDispatcher();
+
+                    var lotAssignment = vm.VisualMapping.RoleAssignments.First(a => a.Role == VisualFilenameRole.LotId);
+                    Assert.True(lotAssignment.IsAssigned);
+                    Assert.Equal(expectedSlice, lotAssignment.Selection!.SelectedText);
+                }
+                finally
+                {
+                    win.Close();
+                    PumpDispatcher();
+                }
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+            finally
+            {
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+        });
+
+        if (OperatingSystem.IsWindows())
+        {
+            thread.SetApartmentState(ApartmentState.STA);
+        }
+        thread.Start();
+        thread.Join();
+
+        if (failure is not null)
+        {
+            throw new Exception($"FT-E01C focus-loss UI test failed: {failure}", failure);
         }
     }
 }

@@ -189,6 +189,25 @@ internal sealed class ImportProfileBuilderWindow : Window
             Children = { backButton, nextButton, validateButton, saveButton, cancelButton }
         };
 
+        var pendingFooterText = new TextBlock
+        {
+            Name = "PendingVisualChangesFooterText",
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap
+        };
+        pendingFooterText.Bind(TextBlock.TextProperty, new Binding("VisualMapping.PendingVisualChangesWarning") { Source = viewModel });
+
+        var pendingFooterBanner = new Border
+        {
+            Name = "PendingVisualChangesFooterBanner",
+            Padding = new Thickness(8, 5),
+            CornerRadius = new CornerRadius(4),
+            BorderThickness = new Thickness(1),
+            BorderBrush = Brushes.Goldenrod,
+            Child = pendingFooterText
+        };
+        pendingFooterBanner.Bind(IsVisibleProperty, new Binding("VisualMapping.HasPendingVisualChanges") { Source = viewModel });
+
         var footerGrid = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,Auto"),
@@ -197,6 +216,12 @@ internal sealed class ImportProfileBuilderWindow : Window
         footerGrid.Children.Add(scopeNote);
         Grid.SetColumn(footerButtons, 1);
         footerGrid.Children.Add(footerButtons);
+
+        var footerStack = new StackPanel
+        {
+            Spacing = 6,
+            Children = { pendingFooterBanner, footerGrid }
+        };
 
         var root = new Grid
         {
@@ -211,8 +236,8 @@ internal sealed class ImportProfileBuilderWindow : Window
         root.Children.Add(splitGrid);
         Grid.SetRow(validationBanner, 3);
         root.Children.Add(validationBanner);
-        Grid.SetRow(footerGrid, 4);
-        root.Children.Add(footerGrid);
+        Grid.SetRow(footerStack, 4);
+        root.Children.Add(footerStack);
 
         Closed += (_, _) => viewModel.Dispose();
 
@@ -724,12 +749,43 @@ internal sealed class ImportProfileBuilderWindow : Window
             }
         };
 
-        return new StackPanel
+        var manualToggle = new Avalonia.Controls.Primitives.ToggleButton
         {
+            Name = "ManualSettingsToggleButton",
+            Content = "Manual Settings",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        manualToggle.Bind(
+            Avalonia.Controls.Primitives.ToggleButton.IsCheckedProperty,
+            new Binding(nameof(ImportProfileBuilderViewModel.IsManualSettingsExpanded)) { Source = vm, Mode = BindingMode.TwoWay });
+
+        var headerRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 10,
+            Children =
+            {
+                new StackPanel
+                {
+                    Spacing = 2,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children =
+                    {
+                        new TextBlock { Text = "Visual Filename Authoring", FontWeight = FontWeight.SemiBold, FontSize = 13 },
+                        new TextBlock { Text = "Highlight characters in the sample stem, assign roles, and generate rules. Open Manual Settings for segment/regex editing.", Opacity = 0.72, FontSize = 11.5, TextWrapping = TextWrapping.Wrap }
+                    }
+                }
+            }
+        };
+        Grid.SetColumn(manualToggle, 1);
+        headerRow.Children.Add(manualToggle);
+
+        var manualSettingsPanel = new StackPanel
+        {
+            Name = "ManualSettingsPanel",
             Spacing = 12,
             Children =
             {
-                CreateErrorBanner("FilenameErrorsBanner", "FilenameErrorsText", nameof(ImportProfileBuilderViewModel.FilenameErrors), vm),
                 CreateCard("Sample Filenames & Segment Delimiters", new StackPanel
                 {
                     Spacing = 6,
@@ -802,8 +858,503 @@ internal sealed class ImportProfileBuilderWindow : Window
                         }
                     }
                 }),
-                comparisonGrid,
                 advancedExpander
+            }
+        };
+        manualSettingsPanel.Bind(IsVisibleProperty, new Binding(nameof(ImportProfileBuilderViewModel.IsManualSettingsExpanded)) { Source = vm });
+
+        return new StackPanel
+        {
+            Spacing = 12,
+            Children =
+            {
+                CreateErrorBanner("FilenameErrorsBanner", "FilenameErrorsText", nameof(ImportProfileBuilderViewModel.FilenameErrors), vm),
+                headerRow,
+                BuildVisualSelectionCard(vm),
+                comparisonGrid,
+                manualSettingsPanel,
+                BuildBatchValidationExpander(vm)
+            }
+        };
+    }
+
+    private Control BuildVisualSelectionCard(ImportProfileBuilderViewModel vm)
+    {
+        var visual = vm.VisualMapping;
+
+        var stemBox = new TextBox
+        {
+            Name = "VisualSampleStemTextBox",
+            IsReadOnly = true,
+            ClearSelectionOnLostFocus = false,
+            FontFamily = new FontFamily("Consolas, Courier New, monospace"),
+            PlaceholderText = "Load a sample file in Step 1 to highlight filename characters"
+        };
+        stemBox.Bind(TextBox.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.SampleStem)) { Source = visual });
+        void SyncStemSelection()
+        {
+            var start = stemBox.SelectionStart;
+            var end = stemBox.SelectionEnd;
+            // Preserve the last highlighted range when the TextBox loses focus to Role ComboBox or Assign button.
+            if (start == end && !stemBox.IsFocused && !stemBox.IsKeyboardFocusWithin)
+            {
+                return;
+            }
+
+            visual.UpdateTextSelection(start, end);
+        }
+        stemBox.PropertyChanged += (_, args) =>
+        {
+            if (args.Property == TextBox.SelectionStartProperty || args.Property == TextBox.SelectionEndProperty)
+            {
+                SyncStemSelection();
+            }
+        };
+        stemBox.PointerReleased += (_, _) => SyncStemSelection();
+        stemBox.KeyUp += (_, _) => SyncStemSelection();
+
+        var extBadge = new TextBlock
+        {
+            Name = "VisualSampleExtensionText",
+            VerticalAlignment = VerticalAlignment.Center,
+            FontSize = 11.5,
+            Opacity = 0.78
+        };
+        extBadge.Bind(TextBlock.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.SampleExtension))
+        {
+            Source = visual,
+            Converter = new FuncValueConverter<string?, string>(e => string.IsNullOrEmpty(e) ? string.Empty : $"Ext: {e}")
+        });
+
+        var stemRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 8,
+            Children = { stemBox }
+        };
+        Grid.SetColumn(extBadge, 1);
+        stemRow.Children.Add(extBadge);
+
+        var selectionPreview = new TextBlock
+        {
+            Name = "VisualSelectionPreviewText",
+            FontSize = 11.5,
+            Opacity = 0.8
+        };
+        selectionPreview.Bind(TextBlock.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.CurrentTextSelectionPreview)) { Source = visual });
+
+        var roleCombo = new ComboBox
+        {
+            Name = "VisualRoleComboBox",
+            ItemsSource = visual.AvailableRoles,
+            Width = 150
+        };
+        roleCombo.Bind(ComboBox.SelectedItemProperty, new Binding(nameof(VisualFilenameMappingViewModel.SelectedRole)) { Source = visual, Mode = BindingMode.TwoWay });
+
+        var assignBtn = new Button
+        {
+            Name = "AssignVisualSelectionButton",
+            Content = "Assign Selection",
+            Command = visual.AssignVisualSelectionCommand
+        };
+        var clearAllBtn = new Button
+        {
+            Name = "ClearAllVisualSelectionsButton",
+            Content = "Clear All",
+            Command = visual.ClearAllVisualSelectionsCommand
+        };
+
+        var assignmentsList = new ItemsControl
+        {
+            Name = "VisualRoleAssignmentsList",
+            ItemsSource = visual.RoleAssignments,
+            ItemTemplate = new FuncDataTemplate<VisualRoleAssignmentDisplay>((item, _) =>
+            {
+                var row = new Grid
+                {
+                    ColumnDefinitions = new ColumnDefinitions("110,*,Auto"),
+                    ColumnSpacing = 8,
+                    Margin = new Thickness(0, 2)
+                };
+                row.Children.Add(new TextBlock
+                {
+                    Text = item.RoleLabel,
+                    FontWeight = FontWeight.SemiBold,
+                    FontSize = 12,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                var valText = new TextBlock
+                {
+                    Text = item.ValueDisplay,
+                    FontSize = 11.5,
+                    Opacity = item.IsAssigned ? 1.0 : 0.6,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                Grid.SetColumn(valText, 1);
+                row.Children.Add(valText);
+
+                var clearBtn = new Button
+                {
+                    Name = $"ClearVisualRole_{item.RoleLabel}",
+                    Content = "Clear",
+                    Padding = new Thickness(8, 2),
+                    FontSize = 11,
+                    IsEnabled = item.IsAssigned,
+                    Command = visual.ClearVisualRoleCommand,
+                    CommandParameter = item.Role
+                };
+                Grid.SetColumn(clearBtn, 2);
+                row.Children.Add(clearBtn);
+                return row;
+            })
+        };
+
+        var prefDelimBox = new TextBox { Name = "VisualPreferredDelimitersTextBox", Width = 100, PlaceholderText = "_.-" };
+        prefDelimBox.Bind(TextBox.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.PreferredDelimitersText)) { Source = visual, Mode = BindingMode.TwoWay });
+
+        var optPrefixCheck = new CheckBox { Name = "VisualAllowOptionalPrefixCheckBox", Content = "Optional prefix" };
+        optPrefixCheck.Bind(CheckBox.IsCheckedProperty, new Binding(nameof(VisualFilenameMappingViewModel.AllowOptionalPrefix)) { Source = visual, Mode = BindingMode.TwoWay });
+
+        var optRetestCheck = new CheckBox { Name = "VisualAllowOptionalRetestCheckBox", Content = "Optional retest segment" };
+        optRetestCheck.Bind(CheckBox.IsCheckedProperty, new Binding(nameof(VisualFilenameMappingViewModel.AllowOptionalRetestSegment)) { Source = visual, Mode = BindingMode.TwoWay });
+
+        var genOrigBox = new TextBox { Name = "VisualGenerationOriginalTokenTextBox", Width = 110, PlaceholderText = "Optional" };
+        genOrigBox.Bind(TextBox.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.GenerationOriginalToken)) { Source = visual, Mode = BindingMode.TwoWay });
+
+        var genMarkerBox = new TextBox { Name = "VisualGenerationRetestMarkerTextBox", Width = 110, PlaceholderText = "e.g. RT" };
+        genMarkerBox.Bind(TextBox.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.GenerationRetestMarker)) { Source = visual, Mode = BindingMode.TwoWay });
+
+        var optionsExpander = new Expander
+        {
+            Name = "VisualGenerationOptionsExpander",
+            Header = "Generation Options",
+            IsExpanded = false,
+            Content = new WrapPanel
+            {
+                Orientation = Orientation.Horizontal,
+                ItemSpacing = 12,
+                LineSpacing = 6,
+                Margin = new Thickness(0, 4, 0, 0),
+                Children =
+                {
+                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { new TextBlock { Text = "Delimiters:", VerticalAlignment = VerticalAlignment.Center }, prefDelimBox } },
+                    optPrefixCheck,
+                    optRetestCheck,
+                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { new TextBlock { Text = "Original Token:", VerticalAlignment = VerticalAlignment.Center }, genOrigBox } },
+                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { new TextBlock { Text = "Retest Marker:", VerticalAlignment = VerticalAlignment.Center }, genMarkerBox } }
+                }
+            }
+        };
+
+        var generateBtn = new Button
+        {
+            Name = "GenerateCandidatesButton",
+            Content = "Generate Candidate Rules",
+            Command = visual.GenerateCandidatesCommand
+        };
+        var applyBtn = new Button
+        {
+            Name = "ApplyCandidateRuleButton",
+            Content = "Apply Rule",
+            Command = visual.ApplySelectedCandidateCommand
+        };
+        applyBtn.Classes.Add("accent");
+
+        var genStatusText = new TextBlock
+        {
+            Name = "VisualGenerationStatusText",
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap
+        };
+        genStatusText.Bind(TextBlock.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.GenerationStatusText)) { Source = visual });
+
+        var genDiagText = new TextBlock
+        {
+            Name = "VisualGenerationDiagnosticsText",
+            FontSize = 11.5,
+            Foreground = Brushes.IndianRed,
+            TextWrapping = TextWrapping.Wrap
+        };
+        genDiagText.Bind(TextBlock.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.GenerationDiagnosticsText)) { Source = visual });
+        genDiagText.Bind(IsVisibleProperty, new Binding(nameof(VisualFilenameMappingViewModel.HasGenerationDiagnostics)) { Source = visual });
+
+        var candidatesList = new ListBox
+        {
+            Name = "GeneratedCandidatesListBox",
+            MaxHeight = 170,
+            ItemsSource = visual.Candidates,
+            ItemTemplate = new FuncDataTemplate<FilenameRuleCandidate>((cand, _) =>
+            {
+                var panel = new StackPanel { Spacing = 2, Margin = new Thickness(2, 3) };
+                panel.Children.Add(new TextBlock
+                {
+                    Text = $"#{cand.Rank} {cand.Title} [{cand.Kind}] ({cand.MatchedSampleCount}/{cand.TotalSampleCount})",
+                    FontWeight = FontWeight.SemiBold,
+                    FontSize = 12
+                });
+                panel.Children.Add(new TextBlock
+                {
+                    Text = cand.Description,
+                    FontSize = 11,
+                    Opacity = 0.78,
+                    TextWrapping = TextWrapping.Wrap
+                });
+                if (cand.PrimaryPreview is { } p)
+                {
+                    panel.Children.Add(new TextBlock
+                    {
+                        Text = $"Preview -> Lot: {p.LotId} | Stage: {p.TestStage} | Role: {p.TestRole} | Round: {p.RetestRound?.ToString() ?? "-"} | Part: {p.FilePart?.ToString() ?? "-"}",
+                        FontSize = 11,
+                        Foreground = Brushes.DodgerBlue,
+                        TextWrapping = TextWrapping.Wrap
+                    });
+                }
+                if (cand.Warnings.Count > 0)
+                {
+                    panel.Children.Add(new TextBlock
+                    {
+                        Text = "Warning: " + string.Join("; ", cand.Warnings),
+                        FontSize = 11,
+                        Foreground = Brushes.Goldenrod,
+                        TextWrapping = TextWrapping.Wrap
+                    });
+                }
+                return panel;
+            })
+        };
+        candidatesList.Bind(ListBox.SelectedItemProperty, new Binding(nameof(VisualFilenameMappingViewModel.SelectedCandidate)) { Source = visual, Mode = BindingMode.TwoWay });
+        candidatesList.Bind(IsVisibleProperty, new Binding(nameof(VisualFilenameMappingViewModel.HasCandidates)) { Source = visual });
+
+        return CreateCard("Visual Selection & Candidate Rules (Authoring Helper)", new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                stemRow,
+                selectionPreview,
+                new WrapPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    ItemSpacing = 8,
+                    LineSpacing = 6,
+                    Children = { roleCombo, assignBtn, clearAllBtn }
+                },
+                assignmentsList,
+                optionsExpander,
+                new WrapPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    ItemSpacing = 8,
+                    LineSpacing = 6,
+                    Children = { generateBtn, applyBtn }
+                },
+                genStatusText,
+                genDiagText,
+                candidatesList
+            }
+        });
+    }
+
+    private Control BuildBatchValidationExpander(ImportProfileBuilderViewModel vm)
+    {
+        var visual = vm.VisualMapping;
+
+        var ruleSourceText = new TextBlock
+        {
+            Name = "BatchRuleSourceText",
+            FontSize = 11.5,
+            FontWeight = FontWeight.SemiBold,
+            Opacity = 0.85
+        };
+        ruleSourceText.Bind(TextBlock.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.BatchRuleSourceText)) { Source = visual });
+
+        var pasteBox = new TextBox
+        {
+            Name = "BatchPasteTextBox",
+            AcceptsReturn = true,
+            Height = 64,
+            PlaceholderText = "Paste multiple filenames here (one per line)..."
+        };
+        pasteBox.Bind(TextBox.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.BatchPasteText)) { Source = visual, Mode = BindingMode.TwoWay });
+
+        var addLinesBtn = new Button
+        {
+            Name = "AddBatchLinesButton",
+            Content = "Add Lines",
+            Command = visual.AddBatchLinesCommand
+        };
+
+        var selectFilesBtn = new Button
+        {
+            Name = "SelectBatchFilesButton",
+            Content = "Select Files..."
+        };
+        selectFilesBtn.Click += async (_, _) =>
+        {
+            var top = TopLevel.GetTopLevel(this);
+            if (top?.StorageProvider is null)
+            {
+                return;
+            }
+
+            var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                AllowMultiple = true,
+                Title = "Select Sample Filenames (Names Only)"
+            });
+
+            if (files is { Count: > 0 })
+            {
+                visual.AddBatchFileNames(files.Select(f => f.Name));
+            }
+        };
+
+        var validateBtn = new Button
+        {
+            Name = "ValidateBatchButton",
+            Content = "Validate Filenames",
+            Command = visual.ValidateBatchCommand
+        };
+        var cancelBtn = new Button
+        {
+            Name = "CancelBatchButton",
+            Content = "Cancel",
+            Command = visual.CancelBatchValidationCommand
+        };
+        var clearBtn = new Button
+        {
+            Name = "ClearBatchButton",
+            Content = "Clear List",
+            Command = visual.ClearBatchInputCommand
+        };
+
+        var inputList = new ListBox
+        {
+            Name = "BatchInputListBox",
+            MaxHeight = 150,
+            ItemsSource = visual.BatchInputItems,
+            ItemTemplate = new FuncDataTemplate<BatchValidationInputRow>((row, _) =>
+            {
+                var grid = new Grid
+                {
+                    ColumnDefinitions = new ColumnDefinitions("180,90,80,75,55,55,Auto"),
+                    ColumnSpacing = 6,
+                    Margin = new Thickness(0, 2)
+                };
+                grid.Children.Add(new TextBlock { Text = row.FileName, VerticalAlignment = VerticalAlignment.Center, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis });
+
+                TextBox MakeExpectedBox(string propName, string placeholder)
+                {
+                    var tb = new TextBox { PlaceholderText = placeholder, FontSize = 11, Padding = new Thickness(4, 2) };
+                    tb.Bind(TextBox.TextProperty, new Binding(propName) { Source = row, Mode = BindingMode.TwoWay });
+                    return tb;
+                }
+
+                var lotBox = MakeExpectedBox(nameof(BatchValidationInputRow.ExpectedLotId), "Exp Lot");
+                Grid.SetColumn(lotBox, 1);
+                grid.Children.Add(lotBox);
+
+                var stageBox = MakeExpectedBox(nameof(BatchValidationInputRow.ExpectedTestStage), "Exp Stage");
+                Grid.SetColumn(stageBox, 2);
+                grid.Children.Add(stageBox);
+
+                var roleBox = MakeExpectedBox(nameof(BatchValidationInputRow.ExpectedRetestRole), "Org/Ret");
+                Grid.SetColumn(roleBox, 3);
+                grid.Children.Add(roleBox);
+
+                var roundBox = MakeExpectedBox(nameof(BatchValidationInputRow.ExpectedRetestRound), "Rnd");
+                Grid.SetColumn(roundBox, 4);
+                grid.Children.Add(roundBox);
+
+                var partBox = MakeExpectedBox(nameof(BatchValidationInputRow.ExpectedFilePart), "Part");
+                Grid.SetColumn(partBox, 5);
+                grid.Children.Add(partBox);
+
+                var removeBtn = new Button
+                {
+                    Content = "X",
+                    Padding = new Thickness(6, 2),
+                    FontSize = 11,
+                    Command = visual.RemoveBatchInputItemCommand,
+                    CommandParameter = row
+                };
+                Grid.SetColumn(removeBtn, 6);
+                grid.Children.Add(removeBtn);
+
+                return grid;
+            })
+        };
+
+        var summaryText = new TextBlock
+        {
+            Name = "BatchSummaryText",
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap
+        };
+        summaryText.Bind(TextBlock.TextProperty, new Binding(nameof(VisualFilenameMappingViewModel.BatchSummaryText)) { Source = visual });
+
+        var resultsList = new ListBox
+        {
+            Name = "BatchResultsListBox",
+            MaxHeight = 180,
+            ItemsSource = visual.BatchResults,
+            ItemTemplate = new FuncDataTemplate<BatchValidationResultRow>((res, _) =>
+            {
+                var stack = new StackPanel { Spacing = 2, Margin = new Thickness(2, 3) };
+                stack.Children.Add(new TextBlock
+                {
+                    Text = $"{res.FileName}  |  {res.ExtractionStatusText}  |  Expected: {res.ExpectedStatusText}",
+                    FontWeight = FontWeight.SemiBold,
+                    FontSize = 11.5,
+                    Foreground = !res.ExtractionSucceeded
+                        ? Brushes.IndianRed
+                        : (res.ExpectedValuesMatched == false ? Brushes.Goldenrod : Brushes.SeaGreen)
+                });
+                stack.Children.Add(new TextBlock
+                {
+                    Text = $"Lot: {res.LotIdText} | Stage: {res.TestStageText} | Role: {res.RetestRoleText} | Round: {res.RetestRoundText} | Part: {res.FilePartText}",
+                    FontSize = 11,
+                    Opacity = 0.85
+                });
+                if (!string.IsNullOrEmpty(res.DetailsText))
+                {
+                    stack.Children.Add(new TextBlock
+                    {
+                        Text = res.DetailsText,
+                        FontSize = 11,
+                        Foreground = Brushes.IndianRed,
+                        TextWrapping = TextWrapping.Wrap
+                    });
+                }
+                return stack;
+            })
+        };
+
+        return new Expander
+        {
+            Name = "BatchValidationExpander",
+            Header = "Multiple Filename Validation (Optional)",
+            IsExpanded = false,
+            Content = new StackPanel
+            {
+                Spacing = 8,
+                Margin = new Thickness(0, 6, 0, 0),
+                Children =
+                {
+                    ruleSourceText,
+                    pasteBox,
+                    new WrapPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        ItemSpacing = 8,
+                        LineSpacing = 6,
+                        Children = { addLinesBtn, selectFilesBtn, validateBtn, cancelBtn, clearBtn }
+                    },
+                    inputList,
+                    summaryText,
+                    resultsList
+                }
             }
         };
     }

@@ -197,6 +197,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
 
         Preview = new ImportProfileSamplePreviewViewModel(this, previewService, previewUiDispatch, previewDebounce);
         Preview.PropertyChanged += OnPreviewPropertyChanged;
+        VisualMapping = new VisualFilenameMappingViewModel(this);
         SubscribeDraftChanges();
         RefreshFilenameIdentificationPreview();
         RefreshObservedSampleBins();
@@ -204,6 +205,8 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
     }
 
     public ImportProfileSamplePreviewViewModel Preview { get; }
+
+    public VisualFilenameMappingViewModel VisualMapping { get; }
 
     public ImportProfileEditorMode Mode { get; }
 
@@ -292,6 +295,9 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
     public ObservableCollection<string> AcceptedExtensions { get; } = [];
 
     // ---- 2. Filename Rules ----
+
+    [ObservableProperty]
+    public partial bool IsManualSettingsExpanded { get; set; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsStructuredMode))]
@@ -995,6 +1001,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
 
     public void Dispose()
     {
+        VisualMapping.Dispose();
         Preview.PropertyChanged -= OnPreviewPropertyChanged;
         Preview.Dispose();
     }
@@ -1144,6 +1151,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
                     or nameof(NewExtensionText) or nameof(NewGoodBinText) or nameof(NewNonRetestFailBinText)
                     or nameof(NewMissingMarkerText)
                     or nameof(IsStructuredMode) or nameof(IsRegexMode) or nameof(ShowCustomDelimiter)
+                    or nameof(IsManualSettingsExpanded)
                     => DraftChangeImpact.None,
 
                 nameof(ProfileName) => DraftChangeImpact.ConfigurationOnly,
@@ -1228,6 +1236,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
             case DraftChangeImpact.FilenameOnly:
                 InvalidateValidationResults();
                 RefreshFilenameIdentificationPreview();
+                VisualMapping?.NotifyAppliedRuleChanged();
                 if (!_suppressAutoRefresh)
                 {
                     Preview.RefreshFilenameOnly();
@@ -1686,8 +1695,38 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         TriggerPreviewRefresh();
     }
 
+    internal void ApplyGeneratedFilenameRuleSet(FilenameRuleSet ruleSet)
+    {
+        RunSuppressed(() =>
+        {
+            foreach (var ext in ruleSet.AcceptedExtensions)
+            {
+                if (!AcceptedExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase))
+                {
+                    AcceptedExtensions.Add(ext);
+                }
+            }
+
+            FilenameMode = ruleSet.Mode;
+            SegmentDelimitersText = new string(ruleSet.SegmentDelimiters.ToArray());
+            LotIdField.LoadFrom(ruleSet.LotId);
+            TestStageField.LoadFrom(ruleSet.TestStage);
+            RetestRoleField.LoadFrom(ruleSet.Retest.RoleField);
+            OriginalToken = ruleSet.Retest.OriginalToken ?? string.Empty;
+            RetestMarker = ruleSet.Retest.RetestMarker ?? string.Empty;
+            RetestRoundField.LoadFrom(ruleSet.Retest.RetestRoundField);
+            FilePartField.LoadFrom(ruleSet.FilePart);
+            AdvancedRegexPattern = ruleSet.AdvancedRegexPattern ?? string.Empty;
+        });
+
+        InvalidateValidationResults();
+        RefreshFilenameIdentificationPreview();
+        Preview.RefreshFilenameOnly();
+    }
+
     public void RefreshFilenameIdentificationPreview()
     {
+        VisualMapping?.SyncSampleFromOwner();
         var profile = BuildProfile();
         var delimiters = profile.FilenameRules.SegmentDelimiters;
         var exts = profile.FilenameRules.AcceptedExtensions;
