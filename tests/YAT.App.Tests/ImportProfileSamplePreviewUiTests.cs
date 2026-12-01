@@ -11,6 +11,7 @@ using YAT.Application.ImportProfiles;
 using YAT.app.ImportProfiles;
 using YAT.app.ViewModels;
 using YAT.app.Views;
+using YAT.app.Views.ImportProfilePreview;
 using AvaloniaApplication = Avalonia.Application;
 
 namespace YAT.App.Tests;
@@ -157,53 +158,52 @@ public sealed class ImportProfileSamplePreviewUiTests : IDisposable
                         Assert.True(vm.Preview.IsTableView);
 
                         // 3. Row-role context menu + execute Set as Header Row (row 2), Unit (row 3), Data Start (row 4)
-                        var row2Btn = FindNamed<Button>(win, "PreviewRowHeader_2");
-                        row2Btn.ContextMenu!.Open(row2Btn);
+                        var tableControl = FindNamed<SamplePreviewTableControl>(win, "TablePreviewContainer");
+                        var row2Menu = tableControl.OpenRowContextMenuForSourceRow(2)!;
                         PumpDispatcher();
                         CaptureWindow(win, Path.Combine(screenshotDir, "ft02_3_3_row_context_menu.png"));
-                        row2Btn.ContextMenu.Close();
+                        row2Menu.Close();
 
-                        ClickMenuItem(row2Btn.ContextMenu, "SetHeaderRow_2");
+                        ClickMenuItem(tableControl.OpenRowContextMenuForSourceRow(2)!, "SetHeaderRow_2");
                         WaitRefresh(vm);
                         PumpDispatcher();
                         Assert.Equal(2, vm.HeaderRow.RowNumber);
 
-                        ClickMenuItem(FindNamed<Button>(win, "PreviewRowHeader_3").ContextMenu!, "SetUnitRow_3");
+                        ClickMenuItem(tableControl.OpenRowContextMenuForSourceRow(3)!, "SetUnitRow_3");
                         WaitRefresh(vm);
                         PumpDispatcher();
                         Assert.True(vm.UnitRow.IsEnabled);
                         Assert.Equal(3, vm.UnitRow.RowNumber);
 
-                        ClickMenuItem(FindNamed<Button>(win, "PreviewRowHeader_4").ContextMenu!, "SetDataStartRow_4");
+                        ClickMenuItem(tableControl.OpenRowContextMenuForSourceRow(4)!, "SetDataStartRow_4");
                         WaitRefresh(vm);
                         PumpDispatcher();
                         Assert.Equal(4, vm.DataStartRow.RowNumber);
 
                         // 4. Column-role context menu + execute Set as Bin (HARD_BIN), Set as Site (SITE_NUM), Add Ignore (TEST_TIME)
-                        var col1Btn = FindNamed<Button>(win, "PreviewColHeader_1");
-                        col1Btn.ContextMenu!.Open(col1Btn);
+                        var col1Menu = tableControl.OpenColumnContextMenuForIndex(1)!;
                         PumpDispatcher();
                         CaptureWindow(win, Path.Combine(screenshotDir, "ft02_3_4_column_context_menu.png"));
-                        col1Btn.ContextMenu.Close();
+                        col1Menu.Close();
 
-                        ClickMenuItem(col1Btn.ContextMenu, "SetBinCol_1");
+                        ClickMenuItem(tableControl.OpenColumnContextMenuForIndex(1)!, "SetBinCol_1");
                         WaitRefresh(vm);
                         PumpDispatcher();
                         Assert.Equal(ColumnSelectorKind.Index, vm.BinColumn.Kind);
                         Assert.Equal(2, vm.BinColumn.ColumnPosition);
                         Assert.True(vm.Preview.IsStructureResolved);
 
-                        ClickMenuItem(FindNamed<Button>(win, "PreviewColHeader_2").ContextMenu!, "SetSiteCol_2");
+                        ClickMenuItem(tableControl.OpenColumnContextMenuForIndex(2)!, "SetSiteCol_2");
                         WaitRefresh(vm);
                         PumpDispatcher();
                         Assert.Equal(ColumnSelectorKind.HeaderName, vm.SiteColumn.Kind);
                         Assert.Equal("SITE_NUM", vm.SiteColumn.HeaderName);
 
-                        ClickMenuItem(FindNamed<Button>(win, "PreviewColHeader_0").ContextMenu!, "AddIgnoreCol_0");
+                        ClickMenuItem(tableControl.OpenColumnContextMenuForIndex(0)!, "AddIgnoreCol_0");
                         WaitRefresh(vm);
                         PumpDispatcher();
 
-                        ClickMenuItem(FindNamed<Button>(win, "PreviewColHeader_3").ContextMenu!, "AddIgnoreCol_3");
+                        ClickMenuItem(tableControl.OpenColumnContextMenuForIndex(3)!, "AddIgnoreCol_3");
                         WaitRefresh(vm);
                         PumpDispatcher();
                         Assert.Equal(2, vm.IgnoredColumns.Count);
@@ -253,12 +253,53 @@ public sealed class ImportProfileSamplePreviewUiTests : IDisposable
                         Assert.Equal(512, vm.Preview.PreviewColumns.Count);
                         Assert.Equal(50, vm.Preview.PreviewTableRows.Count);
                         Assert.True(swWide.ElapsedMilliseconds < 5_000, $"Wide 512x50 UI render took {swWide.ElapsedMilliseconds}ms.");
+                        Assert.Equal(3, tableControl.Children.Count);
+                        Assert.True(tableControl.GetVisualDescendants().Count() < 100);
 
-                        var headerScroll = FindNamed<ScrollViewer>(win, "TableHeaderHorizontalScroller");
-                        var bodyScroll = FindNamed<ScrollViewer>(win, "TableHorizontalScroller");
-                        bodyScroll.Offset = new Vector(240, 0);
+                        tableControl.SetScroll(240, 52);
                         PumpDispatcher();
-                        Assert.Equal(bodyScroll.Offset.X, headerScroll.Offset.X, 1.0);
+                        Assert.Equal(240, tableControl.ScrollX, 1.0);
+                        Assert.Equal(52, tableControl.ScrollY, 1.0);
+                        var scrolledHit = tableControl.HitTest(new Point(SamplePreviewTableRenderer.RowHeaderWidth + 10, 10));
+                        Assert.Equal(SamplePreviewHitArea.ColumnHeader, scrolledHit.Area);
+                        Assert.Equal(2, scrolledHit.ColumnIndex);
+
+                        // Real pointer right-click routing on scrolled column header (col 2) & row header (row 3)
+                        var canvas = tableControl.Children[0];
+                        var pointer = new Avalonia.Input.Pointer(Avalonia.Input.Pointer.GetNextFreeId(), Avalonia.Input.PointerType.Mouse, true);
+                        var colRootPt = canvas.TranslatePoint(new Point(SamplePreviewTableRenderer.RowHeaderWidth + 10, 12), win)!.Value;
+                        var rightColArgs = new Avalonia.Input.PointerPressedEventArgs(
+                            canvas,
+                            pointer,
+                            win,
+                            colRootPt,
+                            0,
+                            new Avalonia.Input.PointerPointProperties(Avalonia.Input.RawInputModifiers.RightMouseButton, Avalonia.Input.PointerUpdateKind.RightButtonPressed),
+                            Avalonia.Input.KeyModifiers.None);
+                        canvas.RaiseEvent(rightColArgs);
+                        PumpDispatcher();
+                        Assert.True(rightColArgs.Handled);
+                        Assert.NotNull(canvas.ContextMenu);
+                        Assert.Contains(canvas.ContextMenu.Items.OfType<MenuItem>(), m => m.Name == "SetBinCol_2");
+                        canvas.ContextMenu.Close();
+                        PumpDispatcher();
+
+                        var rowRootPt = canvas.TranslatePoint(new Point(20, SamplePreviewTableRenderer.HeaderHeight + 10), win)!.Value;
+                        var rightRowArgs = new Avalonia.Input.PointerPressedEventArgs(
+                            canvas,
+                            pointer,
+                            win,
+                            rowRootPt,
+                            0,
+                            new Avalonia.Input.PointerPointProperties(Avalonia.Input.RawInputModifiers.RightMouseButton, Avalonia.Input.PointerUpdateKind.RightButtonPressed),
+                            Avalonia.Input.KeyModifiers.None);
+                        canvas.RaiseEvent(rightRowArgs);
+                        PumpDispatcher();
+                        Assert.True(rightRowArgs.Handled);
+                        Assert.NotNull(canvas.ContextMenu);
+                        Assert.Contains(canvas.ContextMenu.Items.OfType<MenuItem>(), m => m.Name == "SetHeaderRow_3");
+                        canvas.ContextMenu.Close();
+                        PumpDispatcher();
 
                         vm.Preview.AssignColumnRole(vm.Preview.PreviewColumns[3], PreviewColumnAction.AddToIgnored);
                         WaitRefresh(vm);

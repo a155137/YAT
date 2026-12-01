@@ -8,15 +8,12 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using YAT.app.ViewModels;
+using YAT.app.Views.ImportProfilePreview;
 
 namespace YAT.app.Views;
 
 internal sealed class ImportProfileSamplePreviewPane
 {
-    private const double RowHeaderWidth = 92;
-    private const double CellWidth = 116;
-    private const double RowHeight = 26;
-
     private static readonly FilePickerFileType SampleDatalogFileType = new("FT Datalog Files")
     {
         Patterns = ["*.zip", "*.csv", "*.txt", "*.dat", "*.log", "*.*"]
@@ -24,14 +21,18 @@ internal sealed class ImportProfileSamplePreviewPane
 
     private readonly Window _owner;
     private readonly ImportProfileSamplePreviewViewModel _preview;
-    private readonly StackPanel _headerRowPanel = new() { Orientation = Orientation.Horizontal };
-    private readonly StackPanel _rowHeadersPanel = new();
-    private readonly StackPanel _cellRowsPanel = new();
+    private readonly SamplePreviewTableControl _tableControl;
+    private string? _lastSamplePath;
 
     public ImportProfileSamplePreviewPane(Window owner, ImportProfileSamplePreviewViewModel preview)
     {
         _owner = owner;
         _preview = preview;
+        _tableControl = new SamplePreviewTableControl(BuildRowContextMenu, BuildColumnContextMenu)
+        {
+            Name = "TablePreviewContainer"
+        };
+        _owner.Closed += (_, _) => _tableControl.Dispose();
         _preview.PropertyChanged += (_, e) =>
         {
             if (string.Equals(e.PropertyName, nameof(ImportProfileSamplePreviewViewModel.TableRevision), StringComparison.Ordinal))
@@ -221,78 +222,7 @@ internal sealed class ImportProfileSamplePreviewPane
         return layout;
     }
 
-    private Control BuildTableView()
-    {
-        var corner = new Border
-        {
-            Width = RowHeaderWidth,
-            Height = 32,
-            BorderThickness = new Thickness(0, 0, 1, 1),
-            Padding = new Thickness(6, 0),
-            Child = new TextBlock
-            {
-                Text = "Row",
-                FontWeight = FontWeight.SemiBold,
-                FontSize = 12,
-                VerticalAlignment = VerticalAlignment.Center
-            }
-        };
-        corner.Bind(Border.BorderBrushProperty, _owner.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
-
-        var headerScroller = new ScrollViewer
-        {
-            Name = "TableHeaderHorizontalScroller",
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Content = _headerRowPanel
-        };
-
-        var headerRow = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions($"{RowHeaderWidth},*")
-        };
-        headerRow.Children.Add(corner);
-        Grid.SetColumn(headerScroller, 1);
-        headerRow.Children.Add(headerScroller);
-
-        var bodyScroller = new ScrollViewer
-        {
-            Name = "TableHorizontalScroller",
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Content = _cellRowsPanel
-        };
-        bodyScroller.ScrollChanged += (_, _) =>
-        {
-            headerScroller.Offset = new Vector(bodyScroller.Offset.X, 0);
-        };
-
-        var bodyGrid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions($"{RowHeaderWidth},*")
-        };
-        bodyGrid.Children.Add(_rowHeadersPanel);
-        Grid.SetColumn(bodyScroller, 1);
-        bodyGrid.Children.Add(bodyScroller);
-
-        var verticalScroller = new ScrollViewer
-        {
-            Name = "TableVerticalScroller",
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Content = bodyGrid
-        };
-
-        var tableGrid = new Grid
-        {
-            Name = "TablePreviewContainer",
-            RowDefinitions = new RowDefinitions("Auto,*")
-        };
-        tableGrid.Children.Add(headerRow);
-        Grid.SetRow(verticalScroller, 1);
-        tableGrid.Children.Add(verticalScroller);
-        return tableGrid;
-    }
+    private Control BuildTableView() => _tableControl;
 
     private Control BuildRawView()
     {
@@ -364,106 +294,9 @@ internal sealed class ImportProfileSamplePreviewPane
 
     private void RebuildTableVisuals()
     {
-        _headerRowPanel.Children.Clear();
-        _rowHeadersPanel.Children.Clear();
-        _cellRowsPanel.Children.Clear();
-
-        var gridBrush = _owner.FindResource("SystemControlForegroundBaseLowBrush") as IBrush ?? Brushes.Gray;
-        var columns = _preview.PreviewColumns;
-        var rows = _preview.PreviewTableRows;
-
-        foreach (var col in columns)
-        {
-            var headerLabel = string.IsNullOrEmpty(col.RoleBadgeText)
-                ? col.DisplayHeader
-                : $"{col.DisplayHeader} {col.RoleBadgeText}";
-
-            var headerBtn = new Button
-            {
-                Name = $"PreviewColHeader_{col.Index}",
-                Width = CellWidth,
-                Height = 32,
-                Padding = new Thickness(6, 2),
-                CornerRadius = new CornerRadius(0),
-                BorderThickness = new Thickness(0, 0, 1, 1),
-                HorizontalContentAlignment = HorizontalAlignment.Left,
-                VerticalContentAlignment = VerticalAlignment.Center,
-                Background = GetColumnRoleBrush(col.AssignedRole),
-                Content = new TextBlock
-                {
-                    Text = headerLabel,
-                    FontSize = 11.5,
-                    FontWeight = col.AssignedRole != PreviewColumnRole.None ? FontWeight.SemiBold : FontWeight.Medium,
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                },
-                ContextMenu = BuildColumnContextMenu(col)
-            };
-            headerBtn.Bind(Button.BorderBrushProperty, _owner.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
-            _headerRowPanel.Children.Add(headerBtn);
-        }
-
-        foreach (var row in rows)
-        {
-            var rowLabel = string.IsNullOrEmpty(row.RoleBadgeText)
-                ? $"{row.SourceRowNumber}"
-                : $"{row.SourceRowNumber} [{row.RoleBadgeText}]";
-
-            var rowBtn = new Button
-            {
-                Name = $"PreviewRowHeader_{row.SourceRowNumber}",
-                Width = RowHeaderWidth,
-                Height = RowHeight,
-                Padding = new Thickness(6, 0),
-                CornerRadius = new CornerRadius(0),
-                BorderThickness = new Thickness(0, 0, 1, 1),
-                HorizontalContentAlignment = HorizontalAlignment.Left,
-                VerticalContentAlignment = VerticalAlignment.Center,
-                Background = GetRowRoleBrush(row.AssignedRole),
-                Content = new TextBlock
-                {
-                    Text = rowLabel,
-                    FontSize = 11.5,
-                    FontWeight = row.AssignedRole != PreviewRowRole.None ? FontWeight.SemiBold : FontWeight.Normal,
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                },
-                ContextMenu = BuildRowContextMenu(row.SourceRowNumber)
-            };
-            rowBtn.Bind(Button.BorderBrushProperty, _owner.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
-            _rowHeadersPanel.Children.Add(rowBtn);
-
-            var cellsRow = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Height = RowHeight,
-                Background = GetRowRoleBrush(row.AssignedRole)
-            };
-
-            var count = Math.Max(columns.Count, row.Cells.Count);
-            for (var c = 0; c < count; c++)
-            {
-                var cellText = c < row.Cells.Count ? row.Cells[c] : string.Empty;
-                var colBg = c < columns.Count ? GetColumnRoleBrush(columns[c].AssignedRole) : Brushes.Transparent;
-                var cellBorder = new Border
-                {
-                    Width = CellWidth,
-                    Height = RowHeight,
-                    Padding = new Thickness(6, 0),
-                    BorderThickness = new Thickness(0, 0, 1, 1),
-                    BorderBrush = gridBrush,
-                    Background = row.AssignedRole != PreviewRowRole.None ? Brushes.Transparent : colBg,
-                    Child = new TextBlock
-                    {
-                        Text = cellText,
-                        FontSize = 11.5,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        TextTrimming = TextTrimming.CharacterEllipsis
-                    }
-                };
-                cellsRow.Children.Add(cellBorder);
-            }
-
-            _cellRowsPanel.Children.Add(cellsRow);
-        }
+        var resetScroll = !string.Equals(_lastSamplePath, _preview.SampleFilePath, StringComparison.Ordinal);
+        _lastSamplePath = _preview.SampleFilePath;
+        _tableControl.UpdateSnapshot(_preview.PreviewColumns, _preview.PreviewTableRows, resetScroll);
     }
 
     private ContextMenu BuildRowContextMenu(int sourceRowNumber)
@@ -530,22 +363,4 @@ internal sealed class ImportProfileSamplePreviewPane
             }
         };
     }
-
-    private static IBrush GetRowRoleBrush(PreviewRowRole role) => role switch
-    {
-        PreviewRowRole.Header => new SolidColorBrush(Color.FromArgb(0x28, 0x00, 0x78, 0xD4)),
-        PreviewRowRole.DataStart => new SolidColorBrush(Color.FromArgb(0x26, 0x10, 0x7C, 0x10)),
-        PreviewRowRole.Unit or PreviewRowRole.Target or PreviewRowRole.Lsl or PreviewRowRole.Usl =>
-            new SolidColorBrush(Color.FromArgb(0x24, 0xC6, 0x7E, 0x00)),
-        _ => Brushes.Transparent
-    };
-
-    private static IBrush GetColumnRoleBrush(PreviewColumnRole role) => role switch
-    {
-        PreviewColumnRole.Bin => new SolidColorBrush(Color.FromArgb(0x24, 0x10, 0x7C, 0x10)),
-        PreviewColumnRole.Site => new SolidColorBrush(Color.FromArgb(0x24, 0x00, 0x78, 0xD4)),
-        PreviewColumnRole.Ignored => new SolidColorBrush(Color.FromArgb(0x22, 0x80, 0x80, 0x80)),
-        PreviewColumnRole.Conflict => new SolidColorBrush(Color.FromArgb(0x30, 0xD1, 0x34, 0x38)),
-        _ => Brushes.Transparent
-    };
 }
