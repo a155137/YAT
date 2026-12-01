@@ -181,12 +181,42 @@ public sealed class FtSchemaPreparationService
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(selectionModel);
-        return PrepareImportPlan(selectionModel.UnionSchema, selectionModel.GetSelectedHeaders(), cancellationToken);
+        return PrepareImportPlan(
+            selectionModel.UnionSchema,
+            selectionModel.GetSelectedHeaders(),
+            externalHeaderMapping: null,
+            cancellationToken);
+    }
+
+    public FtPreparedImportPlanResult PrepareImportPlan(
+        FtTestItemSelectionModel selectionModel,
+        ExternalHeaderMappingOptions? externalHeaderMapping,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(selectionModel);
+        return PrepareImportPlan(
+            selectionModel.UnionSchema,
+            selectionModel.GetSelectedHeaders(),
+            externalHeaderMapping,
+            cancellationToken);
     }
 
     public FtPreparedImportPlanResult PrepareImportPlan(
         FtUnionSchema unionSchema,
         IReadOnlyList<string> selectedMeasurementHeaders,
+        CancellationToken cancellationToken = default)
+    {
+        return PrepareImportPlan(
+            unionSchema,
+            selectedMeasurementHeaders,
+            externalHeaderMapping: null,
+            cancellationToken);
+    }
+
+    public FtPreparedImportPlanResult PrepareImportPlan(
+        FtUnionSchema unionSchema,
+        IReadOnlyList<string> selectedMeasurementHeaders,
+        ExternalHeaderMappingOptions? externalHeaderMapping,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(unionSchema);
@@ -294,8 +324,31 @@ public sealed class FtSchemaPreparationService
         }
 
         var orderedSelectedReadOnly = Array.AsReadOnly(orderedSelected);
+        var externalMode = externalHeaderMapping?.Mode ?? ExternalHeaderMappingMode.Disabled;
+        var protectedNames = externalMode == ExternalHeaderMappingMode.Disabled
+            ? null
+            : ExternalHeaderMappingResolver.BuildProtectedColumnNameSet(profileSnapshot, unionSchema.ScannedFiles);
+        var resolution = externalMode == ExternalHeaderMappingMode.Disabled
+            ? ExternalHeaderMappingResolver.Resolve(
+                orderedSelectedReadOnly,
+                unionHeaderSet,
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                externalHeaderMapping)
+            : ExternalHeaderMappingResolver.Resolve(
+                orderedSelectedReadOnly,
+                unionHeaderSet,
+                protectedNames!,
+                externalHeaderMapping);
+
+        warnings.AddRange(resolution.Warnings);
+        if (!resolution.IsValid)
+        {
+            errors.AddRange(resolution.Errors);
+            return BuildPrepareFailure(errors, warnings, resolution.PreviewRows);
+        }
 
         // Build final ordered Worksheet column definitions: Lot_ID, Bin, Site, Test_Role, followed by Numeric measurements.
+        var finalMeasurementNames = resolution.FinalHeaders;
         var outputColumns = new WorksheetColumnDefinition[FtOutputSchemaColumns.MetadataColumns.Count + orderedSelected.Length];
         for (var i = 0; i < FtOutputSchemaColumns.MetadataColumns.Count; i++)
         {
@@ -305,7 +358,7 @@ public sealed class FtSchemaPreparationService
         for (var i = 0; i < orderedSelected.Length; i++)
         {
             outputColumns[FtOutputSchemaColumns.MetadataColumns.Count + i] = new WorksheetColumnDefinition(
-                Name: orderedSelected[i],
+                Name: finalMeasurementNames[i],
                 DataType: WorksheetDataType.Numeric,
                 SemanticType: ColumnSemanticType.TestParameter);
         }
@@ -390,7 +443,7 @@ public sealed class FtSchemaPreparationService
 
         if (errors.Count > 0)
         {
-            return BuildPrepareFailure(errors, warnings);
+            return BuildPrepareFailure(errors, warnings, resolution.PreviewRows);
         }
 
         var warningSnapshot = Array.AsReadOnly(warnings.ToArray());
@@ -401,14 +454,17 @@ public sealed class FtSchemaPreparationService
             SelectedMeasurementHeaders: orderedSelectedReadOnly,
             OutputColumns: Array.AsReadOnly(outputColumns),
             Sources: Array.AsReadOnly(preparedSources.ToArray()),
-            Diagnostics: warningSnapshot);
+            Diagnostics: warningSnapshot,
+            ExternalHeaderMode: externalMode,
+            HeaderMappings: resolution.PreviewRows);
 
         return new FtPreparedImportPlanResult(
             IsValid: true,
             Plan: preparedPlan,
             Errors: Array.AsReadOnly(Array.Empty<FtImportDiagnostic>()),
             Warnings: warningSnapshot,
-            AllDiagnostics: warningSnapshot);
+            AllDiagnostics: warningSnapshot,
+            HeaderMappings: resolution.PreviewRows);
     }
 
     private void ValidateProfile(ImportProfile profile, List<FtImportDiagnostic> errors)
@@ -647,7 +703,8 @@ public sealed class FtSchemaPreparationService
 
     private static FtPreparedImportPlanResult BuildPrepareFailure(
         List<FtImportDiagnostic> errors,
-        List<FtImportDiagnostic> warnings)
+        List<FtImportDiagnostic> warnings,
+        IReadOnlyList<ExternalHeaderPreviewRow>? headerMappings = null)
     {
         var errArr = Array.AsReadOnly(errors.ToArray());
         var warnArr = Array.AsReadOnly(warnings.ToArray());
@@ -659,6 +716,7 @@ public sealed class FtSchemaPreparationService
             Plan: null,
             Errors: errArr,
             Warnings: warnArr,
-            AllDiagnostics: Array.AsReadOnly(all.ToArray()));
+            AllDiagnostics: Array.AsReadOnly(all.ToArray()),
+            HeaderMappings: headerMappings);
     }
 }

@@ -43,7 +43,10 @@ public enum FtImportDiagnosticCode
     RowParseFailed,
     ZeroRetainedRows,
     WorksheetCreationFailed,
-    ProgressObserverFailed
+    ProgressObserverFailed,
+    ExternalHeaderMappingInvalid,
+    DuplicateFinalColumnName,
+    ExternalHeaderUnused
 }
 
 public sealed record FtImportDiagnostic(

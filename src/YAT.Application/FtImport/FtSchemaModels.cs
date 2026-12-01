@@ -29,6 +29,9 @@ public static class FtOutputSchemaColumns
         || string.Equals(header, Bin, StringComparison.Ordinal)
         || string.Equals(header, Site, StringComparison.Ordinal)
         || string.Equals(header, TestRole, StringComparison.Ordinal);
+
+    public static IReadOnlyList<string> FixedExternalMappingProtectedNames { get; } =
+        Array.AsReadOnly([LotId, Bin, Site, TestRole, "NO.", "BIN", "SITE", "MARK"]);
 }
 
 // Best-effort source file metadata captured during structure scanning for FT-03.3 stale-plan detection.
@@ -103,11 +106,14 @@ public sealed record FtPreparedImportPlan(
     IReadOnlyList<string> SelectedMeasurementHeaders,
     IReadOnlyList<WorksheetColumnDefinition> OutputColumns,
     IReadOnlyList<FtPreparedSourceFile> Sources,
-    IReadOnlyList<FtImportDiagnostic> Diagnostics);
+    IReadOnlyList<FtImportDiagnostic> Diagnostics,
+    ExternalHeaderMappingMode ExternalHeaderMode = ExternalHeaderMappingMode.Disabled,
+    IReadOnlyList<ExternalHeaderPreviewRow>? HeaderMappings = null);
 
 public sealed record FtPreparedImportPlanResult(
     bool IsValid,
     FtPreparedImportPlan? Plan,
     IReadOnlyList<FtImportDiagnostic> Errors,
     IReadOnlyList<FtImportDiagnostic> Warnings,
-    IReadOnlyList<FtImportDiagnostic> AllDiagnostics);
+    IReadOnlyList<FtImportDiagnostic> AllDiagnostics,
+    IReadOnlyList<ExternalHeaderPreviewRow>? HeaderMappings = null);
