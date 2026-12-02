@@ -15,10 +15,12 @@ public sealed partial class FilenameRuleCandidateGenerator
             return null;
         }
 
-        // Find longest common non-empty suffix so prefix pairs like F1/R1 generalize to R->F (R1->F1, R2->F2, R3->F3).
+        // Find longest common non-empty numeric suffix so prefix pairs like F1/R1 generalize to R->F (R1->F1, R2->F2, R3->F3),
+        // without over-generalizing purely alphabetic stage names like FT/RT into Prefix R->F.
         var suffixLen = 0;
         var maxCommon = Math.Min(originalStage.Length, retestStage.Length) - 1;
         while (suffixLen < maxCommon
+            && char.IsDigit(originalStage[originalStage.Length - 1 - suffixLen])
             && originalStage[originalStage.Length - 1 - suffixLen] == retestStage[retestStage.Length - 1 - suffixLen])
         {
             suffixLen++;
@@ -334,6 +336,10 @@ public sealed partial class FilenameRuleCandidateGenerator
 
             retestStageOverride = boundedRetestStage;
         }
+        else if (activeStageMapping is not null)
+        {
+            retestStageOverride = BuildAnchoredRetestStageMatchPattern(retestStageText, activeStageMapping);
+        }
 
         // Build Original branch inner pattern (anchored stage prefix/exact if stage mapping or partial stage applies, plus empty (?<retest>)).
         var origStageOverride = BuildAnchoredOriginalStagePattern(origStageText, activeStageMapping);
@@ -603,6 +609,30 @@ public sealed partial class FilenameRuleCandidateGenerator
         if (mapping.Kind == FilenameStageMappingKind.Exact)
         {
             return Regex.Escape(origStageText);
+        }
+
+        return null;
+    }
+
+    private static string? BuildAnchoredRetestStageMatchPattern(string retestStageText, FilenameStageMapping? mapping)
+    {
+        if (mapping is null)
+        {
+            return null;
+        }
+
+        if (mapping.Kind == FilenameStageMappingKind.Prefix
+            && retestStageText.Length > mapping.RetestStage.Length
+            && retestStageText.StartsWith(mapping.RetestStage, StringComparison.Ordinal))
+        {
+            var suffix = retestStageText[mapping.RetestStage.Length..];
+            var suffixPattern = suffix.All(char.IsDigit) ? @"\d+" : "[A-Za-z0-9]+";
+            return Regex.Escape(mapping.RetestStage) + suffixPattern;
+        }
+
+        if (mapping.Kind == FilenameStageMappingKind.Exact)
+        {
+            return Regex.Escape(retestStageText);
         }
 
         return null;

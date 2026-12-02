@@ -548,4 +548,377 @@ public sealed class DualSampleFilenameAuthoringTests
             if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
         }
     }
+
+    [Fact]
+    public void DualSample_FtAndRtWithIndependentRetestRound_GeneratesUnambiguousV2DualBranchRule()
+    {
+        const string origFile = "A00-4872_T69319-Z01_FT_1_20261001040229_20261002000000.Reg.zip";
+        const string origStem = "A00-4872_T69319-Z01_FT_1_20261001040229_20261002000000";
+        const string retestFile = "A00-4872_T69319-Z01_RT_1_20261002135829_20261003000000.Reg.zip";
+        const string retestStem = "A00-4872_T69319-Z01_RT_1_20261002135829_20261003000000";
+
+        var origFilePartIdx = origStem.IndexOf("_1_", StringComparison.Ordinal) + 1;
+        var retestRoundIdx = retestStem.IndexOf("_1_", StringComparison.Ordinal) + 1;
+
+        var origSelections = new VisualRoleSelection[]
+        {
+            Select(VisualFilenameRole.LotId, origStem, "A00-4872"),
+            Select(VisualFilenameRole.TestStage, origStem, "FT"),
+            new(VisualFilenameRole.FilePart, origFilePartIdx, 1, "1")
+        };
+        var retestSelections = new VisualRoleSelection[]
+        {
+            Select(VisualFilenameRole.LotId, retestStem, "A00-4872"),
+            Select(VisualFilenameRole.TestStage, retestStem, "RT"),
+            new(VisualFilenameRole.RetestRound, retestRoundIdx, 1, "1")
+        };
+
+        // 1. Unconfirmed generation must suggest Exact RT -> FT (not Prefix R -> F) and require confirmation.
+        var unconfirmed = _generator.Generate(new FilenameCandidateGenerationRequest
+        {
+            PrimarySampleFileName = origFile,
+            Selections = origSelections,
+            RetestSample = new AnnotatedSampleFilename(retestFile, retestSelections, ExpectedRole: FtTestRole.Retest),
+            PreferredDelimiters = ['_']
+        });
+
+        Assert.True(unconfirmed.IsSuccess, $"{unconfirmed.ErrorMessage} | {string.Join("; ", unconfirmed.Diagnostics)}");
+        var unconfirmedCand = unconfirmed.Candidates[0];
+        Assert.True(unconfirmedCand.RequiresStageMappingConfirmation);
+        Assert.NotNull(unconfirmedCand.SuggestedStageMappings);
+        var suggested = Assert.Single(unconfirmedCand.SuggestedStageMappings!);
+        Assert.Equal(FilenameStageMappingKind.Exact, suggested.Kind);
+        Assert.Equal("RT", suggested.RetestStage);
+        Assert.Equal("FT", suggested.CanonicalStage);
+
+        // 2. Confirmed Exact RT -> FT generation succeeds and produces mutually exclusive branches.
+        var result = _generator.Generate(new FilenameCandidateGenerationRequest
+        {
+            PrimarySampleFileName = origFile,
+            Selections = origSelections,
+            RetestSample = new AnnotatedSampleFilename(retestFile, retestSelections, ExpectedRole: FtTestRole.Retest),
+            ConfirmedStageMappings = [suggested],
+            PreferredDelimiters = ['_']
+        });
+
+        Assert.True(result.IsSuccess, $"{result.ErrorMessage} | {string.Join("; ", result.Diagnostics)}");
+        var cand = result.Candidates[0];
+        Assert.False(cand.RequiresStageMappingConfirmation);
+        Assert.Equal(ImportProfile.SchemaVersionV2, cand.RequiredSchemaVersion);
+        Assert.Contains("(?<test_stage>FT)", cand.RuleSet.AdvancedRegexPattern!, StringComparison.Ordinal);
+        Assert.Contains("(?<test_stage>RT)", cand.RuleSet.AdvancedRegexPattern!, StringComparison.Ordinal);
+
+        var profile = ProfileWithRules(cand.RuleSet, cand.RequiredSchemaVersion);
+
+        // 3. Expected classifications for FT_1, FT_2, RT_1, RT_2, RT_10 and changed LotId/tester/timestamps.
+        var validCases = new[]
+        {
+            ("A00-4872_T69319-Z01_FT_1_20261001040229_20261002000000.Reg.zip", "A00-4872", "FT", FtTestRole.Original, (int?)null, (int?)1),
+            ("A00-4872_T69319-Z01_FT_2_20261001040229_20261002000000.Reg.zip", "A00-4872", "FT", FtTestRole.Original, (int?)null, (int?)2),
+            ("A00-4872_T69319-Z01_RT_1_20261002135829_20261003000000.Reg.zip", "A00-4872", "FT", FtTestRole.Retest, (int?)1, (int?)null),
+            ("A00-4872_T69319-Z01_RT_2_20261002135829_20261003000000.Reg.zip", "A00-4872", "FT", FtTestRole.Retest, (int?)2, (int?)null),
+            ("A00-4872_T69319-Z01_RT_10_20261002135829_20261003000000.Reg.zip", "A00-4872", "FT", FtTestRole.Retest, (int?)10, (int?)null),
+            ("B99-1234_T88888-X02_FT_1_20261115091200_20261116000000.Reg.zip", "B99-1234", "FT", FtTestRole.Original, (int?)null, (int?)1),
+            ("B99-1234_T88888-X02_RT_3_20261115101500_20261116000000.Reg.zip", "B99-1234", "FT", FtTestRole.Retest, (int?)3, (int?)null)
+        };
+
+        foreach (var (file, lot, stage, role, round, part) in validCases)
+        {
+            var m = _matcher.Match(profile, file);
+            Assert.True(m.IsSuccess, $"Expected match for '{file}', got: {m.ErrorMessage}");
+            Assert.Equal(lot, m.Value!.LotId);
+            Assert.Equal(stage, m.Value.TestStage);
+            Assert.Equal(role, m.Value.TestRole);
+            Assert.Equal(round, m.Value.RetestRound);
+            Assert.Equal(part, m.Value.FilePart);
+        }
+
+        // 4. Reject unrelated/unsupported/wrong-case stages and invalid RetestRound values.
+        var invalidCases = new[]
+        {
+            "A00-4872_T69319-Z01_CP_1_20261001040229_20261002000000.Reg.zip",
+            "A00-4872_T69319-Z01_F1_1_20261001040229_20261002000000.Reg.zip",
+            "A00-4872_T69319-Z01_R1_1_20261002135829_20261003000000.Reg.zip",
+            "A00-4872_T69319-Z01_FT1_1_20261001040229_20261002000000.Reg.zip",
+            "A00-4872_T69319-Z01_RT1_1_20261002135829_20261003000000.Reg.zip",
+            "A00-4872_T69319-Z01_ft_1_20261001040229_20261002000000.Reg.zip",
+            "A00-4872_T69319-Z01_rt_1_20261002135829_20261003000000.Reg.zip",
+            "A00-4872_T69319-Z01_RT_0_20261002135829_20261003000000.Reg.zip",
+            "A00-4872_T69319-Z01_RT_-1_20261002135829_20261003000000.Reg.zip",
+            "A00-4872_T69319-Z01_RT_abc_20261002135829_20261003000000.Reg.zip",
+            "A00-4872_T69319-Z01_RT_99999999999999_20261002135829_20261003000000.Reg.zip"
+        };
+
+        foreach (var invalid in invalidCases)
+        {
+            var m = _matcher.Match(profile, invalid);
+            Assert.False(m.IsSuccess, $"Expected rejection for '{invalid}'");
+        }
+
+        // 5. Profile JSON serialization and reload preserves classification.
+        var json = System.Text.Json.JsonSerializer.Serialize(profile);
+        var reloaded = System.Text.Json.JsonSerializer.Deserialize<ImportProfile>(json);
+        Assert.NotNull(reloaded);
+        var reloadedMatch = _matcher.Match(reloaded!, "A00-4872_T69319-Z01_RT_10_20261002135829_20261003000000.Reg.zip");
+        Assert.True(reloadedMatch.IsSuccess, reloadedMatch.ErrorMessage);
+        Assert.Equal("FT", reloadedMatch.Value!.TestStage);
+        Assert.Equal(FtTestRole.Retest, reloadedMatch.Value.TestRole);
+        Assert.Equal(10, reloadedMatch.Value.RetestRound);
+    }
+
+    [Fact]
+    public void DualSample_FtAndRt_IncorrectConfirmedStageMapping_IsRejected()
+    {
+        const string origFile = "A00-4872_T69319-Z01_FT_1_20261001040229_20261002000000.Reg.zip";
+        const string origStem = "A00-4872_T69319-Z01_FT_1_20261001040229_20261002000000";
+        const string retestFile = "A00-4872_T69319-Z01_RT_1_20261002135829_20261003000000.Reg.zip";
+        const string retestStem = "A00-4872_T69319-Z01_RT_1_20261002135829_20261003000000";
+
+        var result = _generator.Generate(new FilenameCandidateGenerationRequest
+        {
+            PrimarySampleFileName = origFile,
+            Selections =
+            [
+                Select(VisualFilenameRole.LotId, origStem, "A00-4872"),
+                Select(VisualFilenameRole.TestStage, origStem, "FT"),
+                new(VisualFilenameRole.FilePart, origStem.IndexOf("_1_", StringComparison.Ordinal) + 1, 1, "1")
+            ],
+            RetestSample = new AnnotatedSampleFilename(
+                retestFile,
+                [
+                    Select(VisualFilenameRole.LotId, retestStem, "A00-4872"),
+                    Select(VisualFilenameRole.TestStage, retestStem, "RT"),
+                    new(VisualFilenameRole.RetestRound, retestStem.IndexOf("_1_", StringComparison.Ordinal) + 1, 1, "1")
+                ],
+                ExpectedRole: FtTestRole.Retest),
+            ConfirmedStageMappings =
+            [
+                new FilenameStageMapping
+                {
+                    Kind = FilenameStageMappingKind.Exact,
+                    RetestStage = "RT",
+                    CanonicalStage = "WRONG"
+                }
+            ],
+            PreferredDelimiters = ['_']
+        });
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains("WRONG", result.ErrorMessage, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DualSample_F1AndR1WithIndependentRetestRound_CompatiblePrefixMapping()
+    {
+        const string origFile = "LOT01_F1_1.Reg.zip";
+        const string origStem = "LOT01_F1_1";
+        const string retestFile = "LOT01_R1_1.Reg.zip";
+        const string retestStem = "LOT01_R1_1";
+
+        var result = _generator.Generate(new FilenameCandidateGenerationRequest
+        {
+            PrimarySampleFileName = origFile,
+            Selections =
+            [
+                Select(VisualFilenameRole.LotId, origStem, "LOT01"),
+                Select(VisualFilenameRole.TestStage, origStem, "F1"),
+                SelectLast(VisualFilenameRole.FilePart, origStem, "1")
+            ],
+            RetestSample = new AnnotatedSampleFilename(
+                retestFile,
+                [
+                    Select(VisualFilenameRole.LotId, retestStem, "LOT01"),
+                    Select(VisualFilenameRole.TestStage, retestStem, "R1"),
+                    SelectLast(VisualFilenameRole.RetestRound, retestStem, "1")
+                ],
+                ExpectedRole: FtTestRole.Retest),
+            PreferredDelimiters = ['_']
+        });
+
+        Assert.True(result.IsSuccess, result.ErrorMessage);
+        var cand = result.Candidates[0];
+        Assert.True(cand.RequiresStageMappingConfirmation);
+        var mapping = Assert.Single(cand.SuggestedStageMappings!);
+        Assert.Equal(FilenameStageMappingKind.Prefix, mapping.Kind);
+        Assert.Equal("R", mapping.RetestStage);
+        Assert.Equal("F", mapping.CanonicalStage);
+
+        var profile = ProfileWithRules(cand.RuleSet, cand.RequiredSchemaVersion);
+        var r1_2 = _matcher.Match(profile, "LOT01_R1_2.Reg.zip");
+        Assert.True(r1_2.IsSuccess, r1_2.ErrorMessage);
+        Assert.Equal("F1", r1_2.Value!.TestStage);
+        Assert.Equal(FtTestRole.Retest, r1_2.Value.TestRole);
+        Assert.Equal(2, r1_2.Value.RetestRound);
+        Assert.Null(r1_2.Value.FilePart);
+
+        var r2_1 = _matcher.Match(profile, "LOT01_R2_1.Reg.zip");
+        Assert.True(r2_1.IsSuccess, r2_1.ErrorMessage);
+        Assert.Equal("F2", r2_1.Value!.TestStage);
+        Assert.Equal(FtTestRole.Retest, r2_1.Value.TestRole);
+        Assert.Equal(1, r2_1.Value.RetestRound);
+    }
+
+    [Fact]
+    public void EndToEndFtDiscovery_FtAndRtWithIndependentRetestRound_GroupsAndRetainsCorrectly()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-fte01f-discovery-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            const string origFile = "A00-4872_T69319-Z01_FT_1_20261001040229_20261002000000.Reg.zip";
+            const string origStem = "A00-4872_T69319-Z01_FT_1_20261001040229_20261002000000";
+            const string retestFile = "A00-4872_T69319-Z01_RT_1_20261002135829_20261003000000.Reg.zip";
+            const string retestStem = "A00-4872_T69319-Z01_RT_1_20261002135829_20261003000000";
+
+            File.WriteAllText(Path.Combine(dir, origFile), "UNIT,BIN,V\n1,1,1.0\n");
+            File.WriteAllText(Path.Combine(dir, "A00-4872_T69319-Z01_FT_2_20261001040229_20261002000000.Reg.zip"), "UNIT,BIN,V\n2,1,1.0\n");
+            File.WriteAllText(Path.Combine(dir, retestFile), "UNIT,BIN,V\n3,1,1.0\n");
+            File.WriteAllText(Path.Combine(dir, "A00-4872_T69319-Z01_RT_2_20261002135829_20261003000000.Reg.zip"), "UNIT,BIN,V\n4,1,1.0\n");
+            File.WriteAllText(Path.Combine(dir, "A00-4872_T69319-Z01_RT_10_20261002135829_20261003000000.Reg.zip"), "UNIT,BIN,V\n5,1,1.0\n");
+
+            var gen = _generator.Generate(new FilenameCandidateGenerationRequest
+            {
+                PrimarySampleFileName = origFile,
+                Selections =
+                [
+                    Select(VisualFilenameRole.LotId, origStem, "A00-4872"),
+                    Select(VisualFilenameRole.TestStage, origStem, "FT"),
+                    new(VisualFilenameRole.FilePart, origStem.IndexOf("_1_", StringComparison.Ordinal) + 1, 1, "1")
+                ],
+                RetestSample = new AnnotatedSampleFilename(
+                    retestFile,
+                    [
+                        Select(VisualFilenameRole.LotId, retestStem, "A00-4872"),
+                        Select(VisualFilenameRole.TestStage, retestStem, "RT"),
+                        new(VisualFilenameRole.RetestRound, retestStem.IndexOf("_1_", StringComparison.Ordinal) + 1, 1, "1")
+                    ],
+                    ExpectedRole: FtTestRole.Retest),
+                ConfirmedStageMappings =
+                [
+                    new FilenameStageMapping
+                    {
+                        Kind = FilenameStageMappingKind.Exact,
+                        RetestStage = "RT",
+                        CanonicalStage = "FT"
+                    }
+                ],
+                PreferredDelimiters = ['_']
+            });
+            Assert.True(gen.IsSuccess, gen.ErrorMessage);
+
+            var profile = ProfileWithRules(gen.Candidates[0].RuleSet, gen.Candidates[0].RequiredSchemaVersion);
+            var discovery = new FtFileDiscoveryService(_matcher, _validator);
+            var res = discovery.DiscoverFolder(profile, dir, TestContext.Current.CancellationToken);
+            var stage = res.LotGroups.Single().Stages.Single(s => s.TestStage == "FT");
+            Assert.Equal([1, 2], stage.OriginalFiles.Select(f => f.Match!.FilePart!.Value).ToArray());
+            Assert.Equal([1, 2, 10], stage.RetestRounds.Select(r => r.RetestRound).ToArray());
+
+            var selModel = new FtImportSelectionModel(res);
+            selModel.SelectAll();
+            var planRes = selModel.BuildImportPlan();
+            Assert.True(planRes.IsValid);
+            var plannedLot = planRes.Plan!.Lots.Single();
+            Assert.Equal(FtLatestRetestKind.NumberedRound, plannedLot.LatestRetestKind);
+            Assert.Equal(10, plannedLot.LatestSelectedRetestRound);
+
+            var retainAll = FtSourceBinRetentionPolicy.CreateRetainAll();
+            var filtered = FtSourceBinRetentionPolicy.CreateFiltered(profile.BinRules);
+            Assert.All(plannedLot.OriginalFiles, f =>
+                Assert.Same(filtered, FtBinRetentionPolicyResolver.ResolveForFile(plannedLot, f, retainAll, filtered)));
+            Assert.Same(filtered, FtBinRetentionPolicyResolver.ResolveForFile(plannedLot, plannedLot.RetestRounds.Single(r => r.RetestRound == 1).Files[0], retainAll, filtered));
+            Assert.Same(filtered, FtBinRetentionPolicyResolver.ResolveForFile(plannedLot, plannedLot.RetestRounds.Single(r => r.RetestRound == 2).Files[0], retainAll, filtered));
+            Assert.Same(retainAll, FtBinRetentionPolicyResolver.ResolveForFile(plannedLot, plannedLot.RetestRounds.Single(r => r.RetestRound == 10).Files[0], retainAll, filtered));
+
+            // Collision check: duplicate FT_1 in a subdirectory still surfaces as collision.
+            var subDir = Path.Combine(dir, "dup");
+            Directory.CreateDirectory(subDir);
+            var dupPath = Path.Combine(subDir, origFile);
+            File.WriteAllText(dupPath, "UNIT,BIN,V\n1,1,1.0\n");
+            var dupRes = discovery.Discover(
+                profile,
+                [Path.Combine(dir, origFile), dupPath],
+                folderPath: null,
+                TestContext.Current.CancellationToken);
+            Assert.NotEmpty(dupRes.Collisions);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("FT", "RT", FilenameStageMappingKind.Exact, "RT", "FT")]
+    [InlineData("F1", "R1", FilenameStageMappingKind.Prefix, "R", "F")]
+    [InlineData("FT1", "RT1", FilenameStageMappingKind.Prefix, "RT", "FT")]
+    [InlineData("F1Q2", "R1Q2", FilenameStageMappingKind.Prefix, "R1Q", "F1Q")]
+    [InlineData("FA", "RA", FilenameStageMappingKind.Exact, "RA", "FA")]
+    public void SuggestStageMapping_NumericCommonSuffixUsesPrefix_AlphabeticUsesExact(
+        string originalStage,
+        string retestStage,
+        FilenameStageMappingKind expectedKind,
+        string expectedRetest,
+        string expectedCanonical)
+    {
+        var mapping = FilenameRuleCandidateGenerator.SuggestStageMapping(originalStage, retestStage);
+
+        Assert.NotNull(mapping);
+        Assert.Equal(expectedKind, mapping!.Kind);
+        Assert.Equal(expectedRetest, mapping.RetestStage);
+        Assert.Equal(expectedCanonical, mapping.CanonicalStage);
+    }
+
+    [Fact]
+    public void DualSample_ExplicitConfirmedNonNumericPrefixMapping_RemainsSupported()
+    {
+        const string origFile = "LOT01_FT_HOT_1.Reg.zip";
+        const string origStem = "LOT01_FT_HOT_1";
+        const string retestFile = "LOT01_RT_HOT_1.Reg.zip";
+        const string retestStem = "LOT01_RT_HOT_1";
+
+        var result = _generator.Generate(new FilenameCandidateGenerationRequest
+        {
+            PrimarySampleFileName = origFile,
+            Selections =
+            [
+                Select(VisualFilenameRole.LotId, origStem, "LOT01"),
+                Select(VisualFilenameRole.TestStage, origStem, "FT_HOT"),
+                SelectLast(VisualFilenameRole.FilePart, origStem, "1")
+            ],
+            RetestSample = new AnnotatedSampleFilename(
+                retestFile,
+                [
+                    Select(VisualFilenameRole.LotId, retestStem, "LOT01"),
+                    Select(VisualFilenameRole.TestStage, retestStem, "RT_HOT"),
+                    SelectLast(VisualFilenameRole.RetestRound, retestStem, "1")
+                ],
+                ExpectedRole: FtTestRole.Retest),
+            ConfirmedStageMappings =
+            [
+                new FilenameStageMapping
+                {
+                    Kind = FilenameStageMappingKind.Prefix,
+                    RetestStage = "RT_",
+                    CanonicalStage = "FT_"
+                }
+            ],
+            PreferredDelimiters = ['_']
+        });
+
+        Assert.True(result.IsSuccess, result.ErrorMessage);
+        var cand = result.Candidates[0];
+        var profile = ProfileWithRules(cand.RuleSet, cand.RequiredSchemaVersion);
+
+        var origCold = _matcher.Match(profile, "LOT01_FT_COLD_2.Reg.zip");
+        Assert.True(origCold.IsSuccess, origCold.ErrorMessage);
+        Assert.Equal("FT_COLD", origCold.Value!.TestStage);
+        Assert.Equal(FtTestRole.Original, origCold.Value.TestRole);
+        Assert.Equal(2, origCold.Value.FilePart);
+
+        var retestCold = _matcher.Match(profile, "LOT01_RT_COLD_2.Reg.zip");
+        Assert.True(retestCold.IsSuccess, retestCold.ErrorMessage);
+        Assert.Equal("FT_COLD", retestCold.Value!.TestStage);
+        Assert.Equal(FtTestRole.Retest, retestCold.Value.TestRole);
+        Assert.Equal(2, retestCold.Value.RetestRound);
+    }
 }

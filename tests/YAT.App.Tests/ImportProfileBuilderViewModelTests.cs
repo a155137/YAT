@@ -1907,6 +1907,139 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task VisualMapping_FtAndRtWithIndependentRetestRound_EndToEndWorkflow()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-fte01f-vm-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var origPath = Path.Combine(dir, "A00-4872_T69319-Z01_FT_1_20261001040229_20261002000000.Reg.zip");
+            var retestPath = Path.Combine(dir, "A00-4872_T69319-Z01_RT_1_20261002135829_20261003000000.Reg.zip");
+            foreach (var zp in new[] { origPath, retestPath })
+            {
+                using var archive = System.IO.Compression.ZipFile.Open(zp, System.IO.Compression.ZipArchiveMode.Create);
+                var entry = archive.CreateEntry("data.csv");
+                using var writer = new StreamWriter(entry.Open());
+                writer.WriteLine("UNIT,BIN,V1");
+                writer.WriteLine("1,1,1.0");
+            }
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "FT_E01F_VM";
+            vm.AcceptedExtensions.Clear();
+            vm.AcceptedExtensions.Add(".Reg.zip");
+            vm.SetOriginalSampleFile(origPath);
+            vm.SetRetestSampleFile(retestPath);
+            await vm.Preview.CurrentRefreshTask;
+
+            // 1. Assign Original selections: LotId=A00-4872, TestStage=FT, FilePart=1
+            var origStem = vm.VisualMapping.SampleStem;
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.LotId;
+            vm.VisualMapping.UpdateTextSelection(0, 8);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.TestStage;
+            var origFtIdx = origStem.IndexOf("_FT_", StringComparison.Ordinal) + 1;
+            vm.VisualMapping.UpdateTextSelection(origFtIdx, origFtIdx + 2);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.FilePart;
+            var origFpIdx = origStem.IndexOf("_1_", StringComparison.Ordinal) + 1;
+            vm.VisualMapping.UpdateTextSelection(origFpIdx, origFpIdx + 1);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+
+            // 2. Assign Retest selections: LotId=A00-4872, TestStage=RT, RetestRound=1
+            var retestStem = vm.VisualMapping.RetestSampleStem;
+            vm.VisualMapping.RetestSelectedRole = VisualFilenameRole.LotId;
+            vm.VisualMapping.UpdateRetestTextSelection(0, 8);
+            vm.VisualMapping.AssignRetestSelectionCommand.Execute(null);
+            vm.VisualMapping.RetestSelectedRole = VisualFilenameRole.TestStage;
+            var retestRtIdx = retestStem.IndexOf("_RT_", StringComparison.Ordinal) + 1;
+            vm.VisualMapping.UpdateRetestTextSelection(retestRtIdx, retestRtIdx + 2);
+            vm.VisualMapping.AssignRetestSelectionCommand.Execute(null);
+            vm.VisualMapping.RetestSelectedRole = VisualFilenameRole.RetestRound;
+            var retestRoundIdx = retestStem.IndexOf("_1_", StringComparison.Ordinal) + 1;
+            vm.VisualMapping.UpdateRetestTextSelection(retestRoundIdx, retestRoundIdx + 1);
+            vm.VisualMapping.AssignRetestSelectionCommand.Execute(null);
+
+            // 3. Suggested Exact RT -> FT mapping requires explicit confirmation
+            Assert.True(vm.VisualMapping.ShowStageMappingSection);
+            Assert.Equal(FilenameStageMappingKind.Exact, vm.VisualMapping.StageMappingKind);
+            Assert.Equal("RT", vm.VisualMapping.MappingRetestStage);
+            Assert.Equal("FT", vm.VisualMapping.MappingCanonicalStage);
+            Assert.False(vm.VisualMapping.IsStageMappingConfirmed);
+
+            // 4. Generate candidates & confirm mapping
+            vm.VisualMapping.PreferredDelimitersText = "_";
+            vm.VisualMapping.GenerateCandidatesCommand.Execute(null);
+            Assert.True(vm.VisualMapping.HasCandidates);
+            Assert.True(vm.VisualMapping.SelectedCandidate!.RequiresStageMappingConfirmation);
+            Assert.False(vm.VisualMapping.CanApplySelectedCandidate);
+
+            vm.VisualMapping.ConfirmStageMappingCommand.Execute(null);
+            Assert.True(vm.VisualMapping.IsStageMappingConfirmed);
+            Assert.True(vm.VisualMapping.CanApplySelectedCandidate);
+
+            // Verify candidate previews (Original + Retest)
+            var cand = vm.VisualMapping.SelectedCandidate!;
+            Assert.NotNull(cand.PrimaryPreview);
+            Assert.Equal("A00-4872", cand.PrimaryPreview!.LotId);
+            Assert.Equal("FT", cand.PrimaryPreview.TestStage);
+            Assert.Equal(FtTestRole.Original, cand.PrimaryPreview.TestRole);
+            Assert.Null(cand.PrimaryPreview.RetestRound);
+            Assert.Equal(1, cand.PrimaryPreview.FilePart);
+
+            Assert.NotNull(cand.RetestPreview);
+            Assert.Equal("A00-4872", cand.RetestPreview!.LotId);
+            Assert.Equal("FT", cand.RetestPreview.TestStage);
+            Assert.Equal(FtTestRole.Retest, cand.RetestPreview.TestRole);
+            Assert.Equal(1, cand.RetestPreview.RetestRound);
+            Assert.Null(cand.RetestPreview.FilePart);
+
+            // 5. Batch validate FT_1, FT_2, RT_1, RT_2, RT_10
+            vm.VisualMapping.BatchPasteText = string.Join(Environment.NewLine,
+                "A00-4872_T69319-Z01_FT_1_20261001040229_20261002000000.Reg.zip",
+                "A00-4872_T69319-Z01_FT_2_20261001040229_20261002000000.Reg.zip",
+                "A00-4872_T69319-Z01_RT_1_20261002135829_20261003000000.Reg.zip",
+                "A00-4872_T69319-Z01_RT_2_20261002135829_20261003000000.Reg.zip",
+                "A00-4872_T69319-Z01_RT_10_20261002135829_20261003000000.Reg.zip");
+            vm.VisualMapping.AddBatchLinesCommand.Execute(null);
+            vm.VisualMapping.ValidateBatchCommand.Execute(null);
+            for (var i = 0; i < 40 && vm.VisualMapping.IsBatchValidating; i++)
+            {
+                await Task.Delay(25, TestContext.Current.CancellationToken);
+            }
+            Assert.Equal(5, vm.VisualMapping.BatchResults.Count);
+            Assert.All(vm.VisualMapping.BatchResults, r => Assert.True(r.ExtractionSucceeded));
+            Assert.Equal(["1", "2", "-", "-", "-"], vm.VisualMapping.BatchResults.Select(r => r.FilePartText).ToArray());
+            Assert.Equal(["-", "-", "1", "2", "10"], vm.VisualMapping.BatchResults.Select(r => r.RetestRoundText).ToArray());
+
+            // 6. Apply Rule, Save & Reload Profile via JsonImportProfileStore in temp directory
+            vm.VisualMapping.ApplySelectedCandidateCommand.Execute(null);
+            Assert.Equal(ImportProfile.SchemaVersionV2, vm.SchemaVersion);
+            Assert.True(vm.TrySave());
+            var saved = vm.SavedProfile!;
+
+            var store = new YAT.Infrastructure.ImportProfiles.JsonImportProfileStore(Path.Combine(dir, "profiles"));
+            store.Create(saved);
+            var reloaded = store.Load(saved.Id);
+            Assert.NotNull(reloaded);
+
+            var matcher = new YAT.Application.FtImport.FilenameRuleMatcher();
+            var m10 = matcher.Match(reloaded!, "A00-4872_T69319-Z01_RT_10_20261002135829_20261003000000.Reg.zip");
+            Assert.True(m10.IsSuccess, m10.ErrorMessage);
+            Assert.Equal("FT", m10.Value!.TestStage);
+            Assert.Equal(FtTestRole.Retest, m10.Value.TestRole);
+            Assert.Equal(10, m10.Value.RetestRound);
+            Assert.Null(m10.Value.FilePart);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
     private sealed class StubClipboard : YAT.app.Clipboard.IClipboardTextReader, YAT.app.Clipboard.IClipboardTextWriter
     {
         public Task<string?> ReadTextAsync(CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
