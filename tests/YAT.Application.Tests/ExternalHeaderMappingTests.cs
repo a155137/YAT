@@ -414,6 +414,75 @@ public sealed class ExternalHeaderMappingTests : IDisposable
     }
 
     [Fact]
+    public void Uat03_ProtectedOriginalHeaderMappings_AreAutomaticallyIgnoredWithoutErrorOrWarning()
+    {
+        var profile = CreateProfile();
+        // Profile leaves NO. and MARK as selectable measurement items (not in IgnoredColumns).
+        var (union, selection) = ScanFiles(profile,
+            (RepresentativeName("LOT1", "FT1"), ["UNIT_ID,SOFT_BIN,SITE_NUM,NO.,MARK,PARM001", "U1,1,1,1,0,1.5"]));
+
+        // External header file includes full test report header: NO., BIN, SITE, MARK, Lot_ID, Test_Role, SOFT_BIN, SITE_NUM, UNIT_ID, PARM001
+        var parse = _parser.ParseCsv(
+            "Idx,BinRenamed,SiteRenamed,MarkRenamed,LotRenamed,RoleRenamed,SoftBinRenamed,SiteNumRenamed,UnitRenamed,Dark Current\n" +
+            "NO.,BIN,SITE,MARK,Lot_ID,Test_Role,SOFT_BIN,SITE_NUM,UNIT_ID,PARM001\n");
+        Assert.True(parse.IsSuccess);
+
+        var result = _schemaService.PrepareImportPlan(
+            selection,
+            new ExternalHeaderMappingOptions(ExternalHeaderMappingMode.Replace, parse.Spec),
+            Token);
+
+        Assert.True(result.IsValid, string.Join("; ", result.Errors.Select(e => e.Message)));
+        // None of the ignored protected mappings produce an unused-mapping warning.
+        Assert.DoesNotContain(result.Warnings, w => w.Code == FtImportDiagnosticCode.ExternalHeaderUnused);
+        // NO. and MARK remain selectable and preserve their original names; PARM001 is renamed to Dark Current.
+        Assert.Equal(["Lot_ID", "Bin", "Site", "Test_Role", "NO.", "MARK", "Dark Current"],
+            result.Plan!.OutputColumns.Select(c => c.Name).ToArray());
+    }
+
+    [Fact]
+    public void Uat04_And_Uat05_Reg352ToLotId_ValidInCombine_AndValidatedOnlyWhenSelectedInReplace()
+    {
+        var profile = CreateProfile();
+        var (union, _) = ScanFiles(profile,
+            (RepresentativeName("LOT1", "FT1"), ["UNIT_ID,SOFT_BIN,SITE_NUM,Reg352,PARM001", "U1,1,1,1.5,2.5"]));
+
+        var parse = _parser.ParseCsv("lot_ID,Dark Current\nReg352,PARM001\n");
+        Assert.True(parse.IsSuccess);
+
+        // Combine: Reg352 + lot_ID -> Reg352_lot_ID (valid!)
+        var combineResult = _schemaService.PrepareImportPlan(
+            union,
+            ["Reg352", "PARM001"],
+            new ExternalHeaderMappingOptions(ExternalHeaderMappingMode.Combine, parse.Spec),
+            Token);
+        Assert.True(combineResult.IsValid);
+        Assert.Equal(["Lot_ID", "Bin", "Site", "Test_Role", "Reg352_lot_ID", "PARM001_Dark Current"],
+            combineResult.Plan!.OutputColumns.Select(c => c.Name).ToArray());
+
+        // Replace with Reg352 selected -> blocking conflict
+        var replaceSelected = _schemaService.PrepareImportPlan(
+            union,
+            ["Reg352", "PARM001"],
+            new ExternalHeaderMappingOptions(ExternalHeaderMappingMode.Replace, parse.Spec),
+            Token);
+        Assert.False(replaceSelected.IsValid);
+        Assert.Contains(replaceSelected.Errors, e => e.Code == FtImportDiagnosticCode.ReservedColumnNameConflict);
+        Assert.Equal(ExternalHeaderPreviewStatus.Conflict, replaceSelected.HeaderMappings![0].Status);
+
+        // Replace with Reg352 unselected -> PARM001 imports cleanly, no unused warning for valid unselected Reg352
+        var replaceUnselected = _schemaService.PrepareImportPlan(
+            union,
+            ["PARM001"],
+            new ExternalHeaderMappingOptions(ExternalHeaderMappingMode.Replace, parse.Spec),
+            Token);
+        Assert.True(replaceUnselected.IsValid);
+        Assert.Empty(replaceUnselected.Warnings);
+        Assert.Equal(["Lot_ID", "Bin", "Site", "Test_Role", "Dark Current"],
+            replaceUnselected.Plan!.OutputColumns.Select(c => c.Name).ToArray());
+    }
+
+    [Fact]
     public void CaseI_J_K_And_CaseSensitiveOriginalAndCompositeHeaders_PreserveSemantics()
     {
         var profile = CreateProfile(compositeFields:

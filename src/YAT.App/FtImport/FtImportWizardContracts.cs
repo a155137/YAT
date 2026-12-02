@@ -10,6 +10,10 @@ public interface IFtImportWizardDialogs
     Task<IReadOnlyList<string>> PickDatalogFilesAsync(IReadOnlyList<string>? acceptedExtensions = null);
 
     Task<string?> PickDatalogFolderAsync();
+
+    Task<string?> PickExternalHeaderCsvAsync();
+
+    Task<string?> ReadClipboardTextAsync();
 }
 
 public interface IFtImportWizardPresenter

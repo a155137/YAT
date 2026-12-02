@@ -279,19 +279,133 @@ internal sealed class FtImportWizardWindow : Window
         };
         filesHost.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
 
+        var externalHeaderSection = CreateExternalHeaderStep1Section(viewModel);
+
         var diagnosticsPanel = CreateDiagnosticsList("Step1DiagnosticsList", viewModel.Step1Diagnostics, nameof(FtImportWizardViewModel.HasStep1Diagnostics), viewModel);
 
         var grid = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,*,Auto"),
+            RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto"),
             RowSpacing = 10
         };
         grid.Children.Add(controlsBar);
         Grid.SetRow(filesHost, 1);
         grid.Children.Add(filesHost);
-        Grid.SetRow(diagnosticsPanel, 2);
+        Grid.SetRow(externalHeaderSection, 2);
+        grid.Children.Add(externalHeaderSection);
+        Grid.SetRow(diagnosticsPanel, 3);
         grid.Children.Add(diagnosticsPanel);
         return grid;
+    }
+
+    private Control CreateExternalHeaderStep1Section(FtImportWizardViewModel viewModel)
+    {
+        var label = new TextBlock
+        {
+            Text = "External Header Mapping:",
+            FontWeight = FontWeight.Medium,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var disabledRadio = new RadioButton
+        {
+            Name = "ExternalHeaderDisabledRadio",
+            Content = "Disabled",
+            GroupName = "ExternalHeaderModeGroup",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        disabledRadio.Bind(RadioButton.IsCheckedProperty, new Binding(nameof(FtImportWizardViewModel.IsExternalHeaderDisabled))
+        {
+            Source = viewModel,
+            Mode = BindingMode.TwoWay
+        });
+
+        var replaceRadio = new RadioButton
+        {
+            Name = "ExternalHeaderReplaceRadio",
+            Content = "Replace",
+            GroupName = "ExternalHeaderModeGroup",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        replaceRadio.Bind(RadioButton.IsCheckedProperty, new Binding(nameof(FtImportWizardViewModel.IsExternalHeaderReplace))
+        {
+            Source = viewModel,
+            Mode = BindingMode.TwoWay
+        });
+
+        var combineRadio = new RadioButton
+        {
+            Name = "ExternalHeaderCombineRadio",
+            Content = "Combine",
+            GroupName = "ExternalHeaderModeGroup",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        combineRadio.Bind(RadioButton.IsCheckedProperty, new Binding(nameof(FtImportWizardViewModel.IsExternalHeaderCombine))
+        {
+            Source = viewModel,
+            Mode = BindingMode.TwoWay
+        });
+
+        var loadCsvBtn = new Button
+        {
+            Name = "LoadExternalHeaderCsvButton",
+            Content = "Load CSV...",
+            Command = viewModel.LoadExternalHeaderCsvCommand
+        };
+        var pasteBtn = new Button
+        {
+            Name = "PasteExternalHeaderButton",
+            Content = "Paste Header",
+            Command = viewModel.PasteExternalHeaderCommand
+        };
+        var clearBtn = new Button
+        {
+            Name = "ClearExternalHeaderButton",
+            Content = "Clear",
+            Command = viewModel.ClearExternalHeaderCommand
+        };
+
+        var topRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            Children = { label, disabledRadio, replaceRadio, combineRadio, loadCsvBtn, pasteBtn, clearBtn }
+        };
+
+        var summaryText = new TextBlock
+        {
+            Name = "ExternalHeaderSummaryText",
+            FontSize = 12,
+            Opacity = 0.85,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        summaryText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.ExternalHeaderSummaryText)) { Source = viewModel });
+
+        var errorText = new TextBlock
+        {
+            Name = "ExternalHeaderErrorText",
+            FontSize = 12,
+            Foreground = new SolidColorBrush(Color.FromRgb(0xD1, 0x34, 0x38)),
+            TextWrapping = TextWrapping.Wrap
+        };
+        errorText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.ExternalHeaderError)) { Source = viewModel });
+        errorText.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.HasExternalHeaderError)) { Source = viewModel });
+
+        var border = new Border
+        {
+            Name = "ExternalHeaderSection",
+            Padding = new Thickness(10, 8),
+            CornerRadius = new CornerRadius(4),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel
+            {
+                Spacing = 4,
+                Children = { topRow, summaryText, errorText }
+            }
+        };
+        border.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
+        border.Bind(Border.BackgroundProperty, this.GetResourceObservable("SystemControlBackgroundChromeMediumLowBrush"));
+        return border;
     }
 
     private Control CreateStep2View(FtImportWizardViewModel viewModel)
@@ -318,8 +432,9 @@ internal sealed class FtImportWizardWindow : Window
         {
             Name = "AvailableItemsList",
             SelectionMode = SelectionMode.Multiple,
-            ItemsSource = viewModel.FilteredAvailableHeaders
+            ItemTemplate = CreateTestItemTemplate()
         };
+        availList.Bind(ItemsControl.ItemsSourceProperty, new Binding(nameof(FtImportWizardViewModel.FilteredAvailableDisplayItems)) { Source = viewModel });
         availList.SelectionChanged += (_, _) =>
         {
             viewModel.SelectedAvailableHighlights.Clear();
@@ -327,9 +442,9 @@ internal sealed class FtImportWizardWindow : Window
             {
                 foreach (var item in availList.SelectedItems)
                 {
-                    if (item is string header)
+                    if (item is FtTestItemDisplay display)
                     {
-                        viewModel.SelectedAvailableHighlights.Add(header);
+                        viewModel.SelectedAvailableHighlights.Add(display.OriginalHeader);
                     }
                 }
             }
@@ -388,8 +503,9 @@ internal sealed class FtImportWizardWindow : Window
         {
             Name = "SelectedItemsList",
             SelectionMode = SelectionMode.Multiple,
-            ItemsSource = viewModel.FilteredSelectedHeaders
+            ItemTemplate = CreateTestItemTemplate()
         };
+        selList.Bind(ItemsControl.ItemsSourceProperty, new Binding(nameof(FtImportWizardViewModel.FilteredSelectedDisplayItems)) { Source = viewModel });
         selList.SelectionChanged += (_, _) =>
         {
             viewModel.SelectedChosenHighlights.Clear();
@@ -397,9 +513,9 @@ internal sealed class FtImportWizardWindow : Window
             {
                 foreach (var item in selList.SelectedItems)
                 {
-                    if (item is string header)
+                    if (item is FtTestItemDisplay display)
                     {
-                        viewModel.SelectedChosenHighlights.Add(header);
+                        viewModel.SelectedChosenHighlights.Add(display.OriginalHeader);
                     }
                 }
             }
@@ -433,14 +549,156 @@ internal sealed class FtImportWizardWindow : Window
         Grid.SetColumn(rightGrid, 2);
         dualGrid.Children.Add(rightGrid);
 
+        var previewExpander = CreateExternalHeaderStep2Preview(viewModel);
+
         var diagnosticsPanel = CreateDiagnosticsList("Step2DiagnosticsList", viewModel.Step2Diagnostics, nameof(FtImportWizardViewModel.HasStep2Diagnostics), viewModel);
 
-        var root = new Grid { RowDefinitions = new RowDefinitions("*,Auto"), RowSpacing = 10 };
+        var root = new Grid { RowDefinitions = new RowDefinitions("*,Auto,Auto"), RowSpacing = 10 };
         root.Children.Add(dualGrid);
-        Grid.SetRow(diagnosticsPanel, 1);
+        Grid.SetRow(previewExpander, 1);
+        root.Children.Add(previewExpander);
+        Grid.SetRow(diagnosticsPanel, 2);
         root.Children.Add(diagnosticsPanel);
         return root;
     }
+
+    private Control CreateExternalHeaderStep2Preview(FtImportWizardViewModel viewModel)
+    {
+        var summaryHeader = new TextBlock
+        {
+            Name = "ExternalHeaderPreviewSummaryText",
+            FontWeight = FontWeight.Medium,
+            FontSize = 12,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        summaryHeader.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.ExternalHeaderPreviewSummaryText)) { Source = viewModel });
+
+        var columnHeader = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,*,*,150"),
+            ColumnSpacing = 8,
+            Margin = new Thickness(8, 4, 8, 4),
+            Children =
+            {
+                new TextBlock { Text = "Original Header", FontWeight = FontWeight.SemiBold, FontSize = 11 },
+            }
+        };
+        var h2 = new TextBlock { Text = "External Header", FontWeight = FontWeight.SemiBold, FontSize = 11 };
+        Grid.SetColumn(h2, 1);
+        columnHeader.Children.Add(h2);
+        var h3 = new TextBlock { Text = "Final Header", FontWeight = FontWeight.SemiBold, FontSize = 11 };
+        Grid.SetColumn(h3, 2);
+        columnHeader.Children.Add(h3);
+        var h4 = new TextBlock { Text = "Mapping Status", FontWeight = FontWeight.SemiBold, FontSize = 11 };
+        Grid.SetColumn(h4, 3);
+        columnHeader.Children.Add(h4);
+
+        var previewList = new ListBox
+        {
+            Name = "ExternalHeaderPreviewList",
+            MaxHeight = 160,
+            SelectionMode = SelectionMode.Single,
+            ItemTemplate = new FuncDataTemplate<ExternalHeaderPreviewRow>((row, _) =>
+            {
+                if (row is null)
+                {
+                    return new Border();
+                }
+
+                var isConflict = row.Status == ExternalHeaderPreviewStatus.Conflict;
+                var orig = new TextBlock { Text = row.OriginalHeader, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
+                var ext = new TextBlock { Text = row.ExternalHeader ?? "—", FontSize = 12, Opacity = row.ExternalHeader is null ? 0.55 : 1.0, TextTrimming = TextTrimming.CharacterEllipsis };
+                var fin = new TextBlock { Text = row.FinalHeader, FontSize = 12, FontWeight = isConflict ? FontWeight.SemiBold : FontWeight.Normal, TextTrimming = TextTrimming.CharacterEllipsis };
+                var status = new TextBlock
+                {
+                    Text = FormatPreviewStatus(row.Status),
+                    FontSize = 11,
+                    FontWeight = isConflict ? FontWeight.SemiBold : FontWeight.Normal,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+
+                if (isConflict)
+                {
+                    var errBrush = new SolidColorBrush(Color.FromRgb(0xD1, 0x34, 0x38));
+                    fin.Foreground = errBrush;
+                    status.Foreground = errBrush;
+                }
+
+                var rowGrid = new Grid
+                {
+                    ColumnDefinitions = new ColumnDefinitions("*,*,*,150"),
+                    ColumnSpacing = 8
+                };
+                rowGrid.Children.Add(orig);
+                Grid.SetColumn(ext, 1);
+                rowGrid.Children.Add(ext);
+                Grid.SetColumn(fin, 2);
+                rowGrid.Children.Add(fin);
+                Grid.SetColumn(status, 3);
+                rowGrid.Children.Add(status);
+
+                if (!string.IsNullOrEmpty(row.DiagnosticMessage))
+                {
+                    ToolTip.SetTip(rowGrid, row.DiagnosticMessage);
+                }
+
+                return rowGrid;
+            })
+        };
+        previewList.Bind(ItemsControl.ItemsSourceProperty, new Binding(nameof(FtImportWizardViewModel.ExternalHeaderPreviewItems)) { Source = viewModel });
+
+        var listBorder = new Border
+        {
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(4),
+            Child = new StackPanel
+            {
+                Children = { columnHeader, previewList }
+            }
+        };
+        listBorder.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
+
+        var expander = new Expander
+        {
+            Name = "ExternalHeaderPreviewExpander",
+            Header = summaryHeader,
+            Content = listBorder,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        expander.Bind(Expander.IsExpandedProperty, new Binding(nameof(FtImportWizardViewModel.IsExternalHeaderPreviewExpanded))
+        {
+            Source = viewModel,
+            Mode = BindingMode.TwoWay
+        });
+        return expander;
+    }
+
+    private static FuncDataTemplate<FtTestItemDisplay> CreateTestItemTemplate() =>
+        new((item, _) =>
+        {
+            if (item is null)
+            {
+                return new TextBlock();
+            }
+
+            var tb = new TextBlock
+            {
+                Text = item.FinalHeader,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            ToolTip.SetTip(tb, item.TooltipText);
+            return tb;
+        });
+
+    private static string FormatPreviewStatus(ExternalHeaderPreviewStatus status) => status switch
+    {
+        ExternalHeaderPreviewStatus.Mapped => "Mapped",
+        ExternalHeaderPreviewStatus.PreservedEmptyNewHeader => "Preserved (Empty New)",
+        ExternalHeaderPreviewStatus.PreservedIdentical => "Preserved (Identical)",
+        ExternalHeaderPreviewStatus.Unmapped => "Unmapped",
+        ExternalHeaderPreviewStatus.Conflict => "Conflict",
+        _ => status.ToString()
+    };
 
     private Control CreateStep3View(FtImportWizardViewModel viewModel)
     {

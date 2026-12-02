@@ -69,6 +69,8 @@ public sealed class FtImportWizardViewModelTests : IDisposable
     {
         public IReadOnlyList<string> FilesToReturn { get; set; } = [];
         public string? FolderToReturn { get; set; }
+        public string? ExternalHeaderCsvToReturn { get; set; }
+        public string? ClipboardTextToReturn { get; set; }
         public IReadOnlyList<string>? LastAcceptedExtensions { get; private set; }
         public Task<IReadOnlyList<string>> PickDatalogFilesAsync(IReadOnlyList<string>? acceptedExtensions = null)
         {
@@ -76,6 +78,8 @@ public sealed class FtImportWizardViewModelTests : IDisposable
             return Task.FromResult(FilesToReturn);
         }
         public Task<string?> PickDatalogFolderAsync() => Task.FromResult(FolderToReturn);
+        public Task<string?> PickExternalHeaderCsvAsync() => Task.FromResult(ExternalHeaderCsvToReturn);
+        public Task<string?> ReadClipboardTextAsync() => Task.FromResult(ClipboardTextToReturn);
     }
 
     private sealed class StubProfileStore(params ImportProfile[] profiles) : IImportProfileStore

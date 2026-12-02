@@ -66,6 +66,8 @@ public sealed class FtImportWizardUiTests : IDisposable
         public Task<IReadOnlyList<string>> PickDatalogFilesAsync(IReadOnlyList<string>? acceptedExtensions = null) =>
             Task.FromResult<IReadOnlyList<string>>([]);
         public Task<string?> PickDatalogFolderAsync() => Task.FromResult<string?>(null);
+        public Task<string?> PickExternalHeaderCsvAsync() => Task.FromResult<string?>(null);
+        public Task<string?> ReadClipboardTextAsync() => Task.FromResult<string?>(null);
     }
 
     private sealed class StubProfileStore(params ImportProfile[] profiles) : IImportProfileStore

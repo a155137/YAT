@@ -135,6 +135,13 @@ public sealed partial class FtWizardLotGroupItem : ObservableObject
     }
 }
 
+public sealed record FtTestItemDisplay(
+    string OriginalHeader,
+    string? ExternalHeader,
+    string FinalHeader,
+    ExternalHeaderPreviewStatus Status,
+    string TooltipText);
+
 public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 {
     private readonly IImportProfileStore _profileStore;
@@ -143,6 +150,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     private readonly IReadOnlyList<string> _existingWorksheetNames;
     private readonly FtFileDiscoveryService _discoveryService;
     private readonly FtSchemaPreparationService _schemaService;
+    private readonly ExternalHeaderTableParser _externalHeaderParser = new();
 
     private readonly List<string> _explicitFilePaths = [];
     private readonly List<string> _folderPaths = [];
@@ -154,12 +162,17 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     private FtUnionSchema? _unionSchema;
     private FtTestItemSelectionModel? _testItemSelectionModel;
     private FtPreparedImportPlanResult? _preparedPlanResult;
+    private ExternalHeaderMappingSpec? _externalHeaderSpec;
+    private readonly Dictionary<string, FtTestItemDisplay> _displayItemByOriginal = new(StringComparer.Ordinal);
+    private HashSet<string>? _protectedColumnNames;
 
     private CancellationTokenSource? _backgroundCts;
+    private CancellationTokenSource? _externalHeaderCts;
     private CancellationTokenSource? _importCts;
     private Task _currentDiscoveryTask = Task.CompletedTask;
     private long _discoveryGeneration;
     private long _scanGeneration;
+    private long _externalHeaderGeneration;
     private bool _suppressStageCallback;
     private bool _suppressProfileCallback;
     private bool _disposed;
@@ -206,6 +219,56 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
     public ObservableCollection<FtImportDiagnostic> Step3Diagnostics { get; } = [];
 
+    public ObservableCollection<ExternalHeaderParseDiagnostic> ExternalHeaderDiagnostics { get; } = [];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsExternalHeaderEnabled))]
+    [NotifyPropertyChangedFor(nameof(IsExternalHeaderDisabled))]
+    [NotifyPropertyChangedFor(nameof(IsExternalHeaderReplace))]
+    [NotifyPropertyChangedFor(nameof(IsExternalHeaderCombine))]
+    [NotifyPropertyChangedFor(nameof(CanEditExternalHeaderControls))]
+    [NotifyPropertyChangedFor(nameof(ExternalHeaderSummaryText))]
+    [NotifyPropertyChangedFor(nameof(CanGoNext))]
+    [NotifyCanExecuteChangedFor(nameof(LoadExternalHeaderCsvCommand))]
+    [NotifyCanExecuteChangedFor(nameof(PasteExternalHeaderCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ClearExternalHeaderCommand))]
+    [NotifyCanExecuteChangedFor(nameof(NextCommand))]
+    private ExternalHeaderMappingMode _externalHeaderMode = ExternalHeaderMappingMode.Disabled;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ExternalHeaderSummaryText))]
+    private string _externalHeaderSourceLabel = "None";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ExternalHeaderSummaryText))]
+    private int _externalHeaderLoadedCount;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasExternalHeaderError))]
+    [NotifyPropertyChangedFor(nameof(HasExternalHeaderContent))]
+    [NotifyPropertyChangedFor(nameof(ExternalHeaderSummaryText))]
+    [NotifyPropertyChangedFor(nameof(CanClearExternalHeader))]
+    [NotifyPropertyChangedFor(nameof(CanGoNext))]
+    [NotifyCanExecuteChangedFor(nameof(ClearExternalHeaderCommand))]
+    [NotifyCanExecuteChangedFor(nameof(NextCommand))]
+    private string? _externalHeaderError;
+
+    [ObservableProperty]
+    private bool _isExternalHeaderPreviewExpanded;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ExternalHeaderPreviewSummaryText))]
+    private IReadOnlyList<ExternalHeaderPreviewRow> _externalHeaderPreviewItems =
+        Array.AsReadOnly(Array.Empty<ExternalHeaderPreviewRow>());
+
+    [ObservableProperty]
+    private IReadOnlyList<FtTestItemDisplay> _filteredAvailableDisplayItems =
+        Array.AsReadOnly(Array.Empty<FtTestItemDisplay>());
+
+    [ObservableProperty]
+    private IReadOnlyList<FtTestItemDisplay> _filteredSelectedDisplayItems =
+        Array.AsReadOnly(Array.Empty<FtTestItemDisplay>());
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsStep1))]
     [NotifyPropertyChangedFor(nameof(IsStep2))]
@@ -239,6 +302,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     private int _availableCount;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ExternalHeaderPreviewSummaryText))]
     private int _selectedCount;
 
     [ObservableProperty]
@@ -277,6 +341,11 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     [NotifyCanExecuteChangedFor(nameof(NextCommand))]
     [NotifyCanExecuteChangedFor(nameof(RescanSchemaCommand))]
     [NotifyCanExecuteChangedFor(nameof(StartImportCommand))]
+    [NotifyPropertyChangedFor(nameof(CanEditExternalHeaderControls))]
+    [NotifyPropertyChangedFor(nameof(CanClearExternalHeader))]
+    [NotifyCanExecuteChangedFor(nameof(LoadExternalHeaderCsvCommand))]
+    [NotifyCanExecuteChangedFor(nameof(PasteExternalHeaderCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ClearExternalHeaderCommand))]
     private bool _isBusy;
 
     [ObservableProperty]
@@ -319,10 +388,122 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
     public bool CanGoNext => CommittedResult is null && CurrentStep switch
     {
-        FtImportWizardStep.ProfileAndFiles => !IsBusy && _currentPlanResult is { IsValid: true, Plan: not null },
+        FtImportWizardStep.ProfileAndFiles => !IsBusy
+            && _currentPlanResult is { IsValid: true, Plan: not null }
+            && (!IsExternalHeaderEnabled || (_externalHeaderSpec is not null && string.IsNullOrEmpty(ExternalHeaderError))),
         FtImportWizardStep.TestItems => !IsBusy && !IsScanning && _preparedPlanResult is { IsValid: true, Plan: not null },
         _ => false
     };
+
+    public bool IsExternalHeaderEnabled => ExternalHeaderMode != ExternalHeaderMappingMode.Disabled;
+
+    public bool IsExternalHeaderDisabled
+    {
+        get => ExternalHeaderMode == ExternalHeaderMappingMode.Disabled;
+        set { if (value) ExternalHeaderMode = ExternalHeaderMappingMode.Disabled; }
+    }
+
+    public bool IsExternalHeaderReplace
+    {
+        get => ExternalHeaderMode == ExternalHeaderMappingMode.Replace;
+        set { if (value) ExternalHeaderMode = ExternalHeaderMappingMode.Replace; }
+    }
+
+    public bool IsExternalHeaderCombine
+    {
+        get => ExternalHeaderMode == ExternalHeaderMappingMode.Combine;
+        set { if (value) ExternalHeaderMode = ExternalHeaderMappingMode.Combine; }
+    }
+
+    public bool HasExternalHeaderError => !string.IsNullOrEmpty(ExternalHeaderError);
+
+    public bool HasExternalHeaderContent =>
+        _externalHeaderSpec is not null
+        || !string.IsNullOrEmpty(ExternalHeaderError)
+        || ExternalHeaderDiagnostics.Count > 0;
+
+    public bool CanEditExternalHeaderControls => !IsBusy && !IsImporting && IsExternalHeaderEnabled;
+
+    public bool CanClearExternalHeader => !IsBusy && !IsImporting && HasExternalHeaderContent;
+
+    public string ExternalHeaderSummaryText
+    {
+        get
+        {
+            if (ExternalHeaderMode == ExternalHeaderMappingMode.Disabled)
+            {
+                return _externalHeaderSpec is null
+                    ? "Disabled (uses original datalog measurement names)."
+                    : $"Disabled (loaded mapping retained: {ExternalHeaderLoadedCount} from {ExternalHeaderSourceLabel}).";
+            }
+
+            if (!string.IsNullOrEmpty(ExternalHeaderError))
+            {
+                return $"Invalid mapping ({ExternalHeaderSourceLabel}): {ExternalHeaderError}";
+            }
+
+            if (_externalHeaderSpec is null)
+            {
+                return $"{ExternalHeaderMode} mode enabled — load a CSV file or paste TSV header text.";
+            }
+
+            return $"{ExternalHeaderMode}: {ExternalHeaderLoadedCount} mapping(s) loaded from {ExternalHeaderSourceLabel}.";
+        }
+    }
+
+    public string ExternalHeaderPreviewSummaryText
+    {
+        get
+        {
+            var rows = ExternalHeaderPreviewItems;
+            var mapped = 0;
+            var preserved = 0;
+            var unmapped = 0;
+            var conflicts = 0;
+            for (var i = 0; i < rows.Count; i++)
+            {
+                switch (rows[i].Status)
+                {
+                    case ExternalHeaderPreviewStatus.Mapped:
+                        mapped++;
+                        break;
+                    case ExternalHeaderPreviewStatus.PreservedEmptyNewHeader:
+                    case ExternalHeaderPreviewStatus.PreservedIdentical:
+                        preserved++;
+                        break;
+                    case ExternalHeaderPreviewStatus.Unmapped:
+                        unmapped++;
+                        break;
+                    case ExternalHeaderPreviewStatus.Conflict:
+                        conflicts++;
+                        break;
+                }
+            }
+
+            var blockingMappingErrors = 0;
+            if (_preparedPlanResult is { IsValid: false, Errors: { } planErrors })
+            {
+                for (var i = 0; i < planErrors.Count; i++)
+                {
+                    if (planErrors[i].Code is FtImportDiagnosticCode.ExternalHeaderMappingInvalid
+                        or FtImportDiagnosticCode.ReservedColumnNameConflict
+                        or FtImportDiagnosticCode.DuplicateFinalColumnName)
+                    {
+                        blockingMappingErrors++;
+                    }
+                }
+            }
+
+            var effectiveConflicts = Math.Max(conflicts, blockingMappingErrors);
+            var warnings = Step2Diagnostics.Count(d => d.Severity == FtImportDiagnosticSeverity.Warning);
+            if (!IsExternalHeaderEnabled)
+            {
+                return $"External Header Preview (Disabled) — Selected: {SelectedCount}";
+            }
+
+            return $"External Header Preview ({ExternalHeaderMode}) — Selected: {rows.Count}, Mapped: {mapped}, Preserved: {preserved}, Unmapped: {unmapped}, Warnings: {warnings}, Conflicts: {effectiveConflicts}";
+        }
+    }
 
     public string StepTitle => CurrentStep switch
     {
@@ -431,6 +612,214 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         ValidateWorksheetName();
         StartImportCommand.NotifyCanExecuteChanged();
     }
+
+    partial void OnExternalHeaderModeChanged(ExternalHeaderMappingMode value)
+    {
+        // Changing mapping settings alone must NOT trigger another datalog scan.
+        // Invalidate outdated prepared plan and rebuild against existing _unionSchema if present.
+        _preparedPlanResult = null;
+        if (_unionSchema is not null && _testItemSelectionModel is not null)
+        {
+            RebuildDisplayItems();
+            RebuildPreparedPlan();
+            RefreshTestItemLists();
+        }
+        else
+        {
+            ExternalHeaderPreviewItems = Array.AsReadOnly(Array.Empty<ExternalHeaderPreviewRow>());
+            OnPropertyChanged(nameof(ExternalHeaderPreviewSummaryText));
+            NotifyStepStateChanged();
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanEditExternalHeaderControls))]
+    private async Task LoadExternalHeaderCsvAsync()
+    {
+        var path = await _dialogs.PickExternalHeaderCsvAsync();
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            await LoadExternalHeaderCsvFromPathAsync(path);
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanEditExternalHeaderControls))]
+    private async Task PasteExternalHeaderAsync()
+    {
+        var text = await _dialogs.ReadClipboardTextAsync();
+        await ApplyExternalHeaderTsvAsync(text);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanClearExternalHeader))]
+    private void ClearExternalHeader()
+    {
+        CancelExternalHeaderOperations();
+        _externalHeaderGeneration++;
+        _externalHeaderSpec = null;
+        ExternalHeaderSourceLabel = "None";
+        ExternalHeaderLoadedCount = 0;
+        ExternalHeaderError = null;
+        ExternalHeaderDiagnostics.Clear();
+        OnPropertyChanged(nameof(HasExternalHeaderContent));
+        ClearExternalHeaderCommand.NotifyCanExecuteChanged();
+
+        _preparedPlanResult = null;
+        if (_unionSchema is not null && _testItemSelectionModel is not null)
+        {
+            RebuildDisplayItems();
+            RebuildPreparedPlan();
+            RefreshTestItemLists();
+        }
+        else
+        {
+            ExternalHeaderPreviewItems = Array.AsReadOnly(Array.Empty<ExternalHeaderPreviewRow>());
+            OnPropertyChanged(nameof(ExternalHeaderPreviewSummaryText));
+            NotifyStepStateChanged();
+        }
+    }
+
+    internal async Task LoadExternalHeaderCsvFromPathAsync(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        CancelExternalHeaderOperations();
+        var generation = ++_externalHeaderGeneration;
+        var cts = new CancellationTokenSource();
+        _externalHeaderCts = cts;
+        var fileName = Path.GetFileName(path);
+
+        try
+        {
+            var parseResult = await Task.Run(() =>
+            {
+                cts.Token.ThrowIfCancellationRequested();
+                using var stream = File.OpenRead(path);
+                return _externalHeaderParser.ParseCsv(stream, fileName);
+            }, cts.Token);
+
+            if (_disposed || generation != _externalHeaderGeneration || cts.IsCancellationRequested)
+            {
+                return;
+            }
+
+            ApplyExternalHeaderParseResult(parseResult, fileName);
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by newer load, paste, clear, or disposal.
+        }
+        catch (Exception ex)
+        {
+            if (_disposed || generation != _externalHeaderGeneration)
+            {
+                return;
+            }
+
+            ApplyExternalHeaderLoadFailure(fileName, "FileAccessError", $"Failed to read '{fileName}': {ex.Message}");
+        }
+    }
+
+    internal async Task ApplyExternalHeaderTsvAsync(string? text)
+    {
+        CancelExternalHeaderOperations();
+        var generation = ++_externalHeaderGeneration;
+        var cts = new CancellationTokenSource();
+        _externalHeaderCts = cts;
+        const string label = "Clipboard (TSV)";
+
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            ApplyExternalHeaderLoadFailure(label, "EmptyClipboard", "Clipboard does not contain TSV header text.");
+            return;
+        }
+
+        try
+        {
+            var parseResult = await Task.Run(() =>
+            {
+                cts.Token.ThrowIfCancellationRequested();
+                return _externalHeaderParser.ParseTsv(text, label);
+            }, cts.Token);
+
+            if (_disposed || generation != _externalHeaderGeneration || cts.IsCancellationRequested)
+            {
+                return;
+            }
+
+            ApplyExternalHeaderParseResult(parseResult, label);
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by newer load, paste, clear, or disposal.
+        }
+    }
+
+    private void ApplyExternalHeaderParseResult(ExternalHeaderParseResult result, string sourceLabel)
+    {
+        ExternalHeaderDiagnostics.Clear();
+        if (!result.IsSuccess || result.Spec is null)
+        {
+            var firstError = result.Diagnostics.FirstOrDefault(d => d.IsError)?.Message ?? "Failed to parse external header mapping.";
+            foreach (var diag in result.Diagnostics)
+            {
+                ExternalHeaderDiagnostics.Add(diag);
+            }
+
+            // Never silently continue with an older mapping when replacement fails.
+            _externalHeaderSpec = null;
+            ExternalHeaderLoadedCount = 0;
+            ExternalHeaderSourceLabel = sourceLabel;
+            ExternalHeaderError = firstError;
+        }
+        else
+        {
+            _externalHeaderSpec = result.Spec;
+            ExternalHeaderSourceLabel = sourceLabel;
+            ExternalHeaderLoadedCount = result.Spec.Entries.Count;
+            ExternalHeaderError = null;
+        }
+
+        OnPropertyChanged(nameof(HasExternalHeaderContent));
+        ClearExternalHeaderCommand.NotifyCanExecuteChanged();
+
+        _preparedPlanResult = null;
+        if (_unionSchema is not null && _testItemSelectionModel is not null)
+        {
+            RebuildDisplayItems();
+            RebuildPreparedPlan();
+            RefreshTestItemLists();
+        }
+        else
+        {
+            NotifyStepStateChanged();
+        }
+    }
+
+    private void ApplyExternalHeaderLoadFailure(string sourceLabel, string code, string message)
+    {
+        ExternalHeaderDiagnostics.Clear();
+        ExternalHeaderDiagnostics.Add(new ExternalHeaderParseDiagnostic(true, code, message));
+        _externalHeaderSpec = null;
+        ExternalHeaderLoadedCount = 0;
+        ExternalHeaderSourceLabel = sourceLabel;
+        ExternalHeaderError = message;
+        OnPropertyChanged(nameof(HasExternalHeaderContent));
+        ClearExternalHeaderCommand.NotifyCanExecuteChanged();
+        _preparedPlanResult = null;
+        if (_unionSchema is not null && _testItemSelectionModel is not null)
+        {
+            RebuildDisplayItems();
+            RebuildPreparedPlan();
+            RefreshTestItemLists();
+        }
+        else
+        {
+            NotifyStepStateChanged();
+        }
+    }
+
+    private ExternalHeaderMappingOptions BuildExternalHeaderOptions() =>
+        ExternalHeaderMode == ExternalHeaderMappingMode.Disabled
+            ? ExternalHeaderMappingOptions.Disabled
+            : new ExternalHeaderMappingOptions(ExternalHeaderMode, _externalHeaderSpec);
 
     [RelayCommand(CanExecute = nameof(CanEditStep1Sources))]
     private async Task AddFilesAsync()
@@ -875,6 +1264,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
         _disposed = true;
         CancelBackgroundOperations();
+        CancelExternalHeaderOperations();
         _importCts?.Cancel();
         _importCts?.Dispose();
         _importCts = null;
@@ -1024,7 +1414,11 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
             }
 
             _unionSchema = scanResult.UnionSchema;
+            _protectedColumnNames = ExternalHeaderMappingResolver.BuildProtectedColumnNameSet(
+                _unionSchema.ProfileSnapshot,
+                _unionSchema.ScannedFiles);
             _testItemSelectionModel = new FtTestItemSelectionModel(_unionSchema, selectAllByDefault: false);
+            RebuildDisplayItems();
             RebuildPreparedPlan();
             RefreshTestItemLists();
             StatusMessage = $"Found {_unionSchema.UnionMeasurementHeaders.Count} measurement header(s) across {_unionSchema.ScannedFiles.Count} source file(s).";
@@ -1145,23 +1539,79 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         NotifyStepStateChanged();
     }
 
+    private void RebuildDisplayItems()
+    {
+        _displayItemByOriginal.Clear();
+        if (_unionSchema is null)
+        {
+            return;
+        }
+
+        var protectedSet = _protectedColumnNames
+            ?? ExternalHeaderMappingResolver.BuildProtectedColumnNameSet(_unionSchema.ProfileSnapshot, _unionSchema.ScannedFiles);
+        var resolved = ExternalHeaderMappingResolver.ResolveDisplayItems(
+            _unionSchema.UnionMeasurementHeaders,
+            protectedSet,
+            BuildExternalHeaderOptions());
+
+        for (var i = 0; i < resolved.Count; i++)
+        {
+            var r = resolved[i];
+            var tooltip = $"Original: {r.OriginalHeader}\nExternal: {r.ExternalHeader ?? "—"}\nFinal: {r.FinalHeader}";
+            _displayItemByOriginal[r.OriginalHeader] = new FtTestItemDisplay(
+                r.OriginalHeader,
+                r.ExternalHeader,
+                r.FinalHeader,
+                r.Status,
+                tooltip);
+        }
+    }
+
+    private FtTestItemDisplay GetDisplayItem(string originalHeader) =>
+        _displayItemByOriginal.TryGetValue(originalHeader, out var item)
+            ? item
+            : new FtTestItemDisplay(
+                originalHeader,
+                null,
+                originalHeader,
+                ExternalHeaderPreviewStatus.Unmapped,
+                $"Original: {originalHeader}\nExternal: —\nFinal: {originalHeader}");
+
+    private static bool MatchesDisplaySearch(FtTestItemDisplay item, string filter)
+    {
+        if (filter.Length == 0)
+        {
+            return true;
+        }
+
+        return item.OriginalHeader.Contains(filter, StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrEmpty(item.ExternalHeader) && item.ExternalHeader.Contains(filter, StringComparison.OrdinalIgnoreCase))
+            || item.FinalHeader.Contains(filter, StringComparison.OrdinalIgnoreCase);
+    }
+
     private void RebuildPreparedPlan()
     {
         if (_unionSchema is null || _testItemSelectionModel is null)
         {
             _preparedPlanResult = null;
+            ExternalHeaderPreviewItems = Array.AsReadOnly(Array.Empty<ExternalHeaderPreviewRow>());
+            OnPropertyChanged(nameof(ExternalHeaderPreviewSummaryText));
             NotifyStepStateChanged();
             return;
         }
 
-        _preparedPlanResult = _schemaService.PrepareImportPlan(_testItemSelectionModel);
+        _preparedPlanResult = _schemaService.PrepareImportPlan(_testItemSelectionModel, BuildExternalHeaderOptions());
         Step2Diagnostics.Clear();
         foreach (var diag in _preparedPlanResult.AllDiagnostics)
         {
             Step2Diagnostics.Add(diag);
         }
 
+        ExternalHeaderPreviewItems = _preparedPlanResult.HeaderMappings
+            ?? Array.AsReadOnly(Array.Empty<ExternalHeaderPreviewRow>());
+
         OnPropertyChanged(nameof(HasStep2Diagnostics));
+        OnPropertyChanged(nameof(ExternalHeaderPreviewSummaryText));
         NotifyStepStateChanged();
     }
 
@@ -1172,6 +1622,8 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
         if (_testItemSelectionModel is null)
         {
+            FilteredAvailableDisplayItems = Array.AsReadOnly(Array.Empty<FtTestItemDisplay>());
+            FilteredSelectedDisplayItems = Array.AsReadOnly(Array.Empty<FtTestItemDisplay>());
             AvailableCount = 0;
             SelectedCount = 0;
             TotalUnionCount = 0;
@@ -1187,23 +1639,31 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         SelectedCount = selected.Count;
 
         var availFilter = AvailableSearchText?.Trim() ?? string.Empty;
+        var availDisplay = new List<FtTestItemDisplay>(unselected.Count);
         foreach (var h in unselected)
         {
-            if (availFilter.Length == 0 || h.Contains(availFilter, StringComparison.OrdinalIgnoreCase))
+            var item = GetDisplayItem(h);
+            if (MatchesDisplaySearch(item, availFilter))
             {
                 FilteredAvailableHeaders.Add(h);
+                availDisplay.Add(item);
             }
         }
 
         var selFilter = SelectedSearchText?.Trim() ?? string.Empty;
+        var selDisplay = new List<FtTestItemDisplay>(selected.Count);
         foreach (var h in selected)
         {
-            if (selFilter.Length == 0 || h.Contains(selFilter, StringComparison.OrdinalIgnoreCase))
+            var item = GetDisplayItem(h);
+            if (MatchesDisplaySearch(item, selFilter))
             {
                 FilteredSelectedHeaders.Add(h);
+                selDisplay.Add(item);
             }
         }
 
+        FilteredAvailableDisplayItems = Array.AsReadOnly(availDisplay.ToArray());
+        FilteredSelectedDisplayItems = Array.AsReadOnly(selDisplay.ToArray());
         NotifyTestItemCommands();
     }
 
@@ -1273,14 +1733,20 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     {
         _scanGeneration++;
         _unionSchema = null;
+        _protectedColumnNames = null;
+        _displayItemByOriginal.Clear();
         _testItemSelectionModel = null;
         _preparedPlanResult = null;
         FilteredAvailableHeaders.Clear();
         FilteredSelectedHeaders.Clear();
+        FilteredAvailableDisplayItems = Array.AsReadOnly(Array.Empty<FtTestItemDisplay>());
+        FilteredSelectedDisplayItems = Array.AsReadOnly(Array.Empty<FtTestItemDisplay>());
         SelectedAvailableHighlights.Clear();
         SelectedChosenHighlights.Clear();
         Step2Diagnostics.Clear();
         OnPropertyChanged(nameof(HasStep2Diagnostics));
+        ExternalHeaderPreviewItems = Array.AsReadOnly(Array.Empty<ExternalHeaderPreviewRow>());
+        OnPropertyChanged(nameof(ExternalHeaderPreviewSummaryText));
         AvailableCount = 0;
         SelectedCount = 0;
         TotalUnionCount = 0;
@@ -1295,6 +1761,16 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
             _backgroundCts.Cancel();
             _backgroundCts.Dispose();
             _backgroundCts = null;
+        }
+    }
+
+    private void CancelExternalHeaderOperations()
+    {
+        if (_externalHeaderCts is not null)
+        {
+            _externalHeaderCts.Cancel();
+            _externalHeaderCts.Dispose();
+            _externalHeaderCts = null;
         }
     }
 

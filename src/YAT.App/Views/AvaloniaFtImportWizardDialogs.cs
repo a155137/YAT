@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Input.Platform;
 using Avalonia.Platform.Storage;
 using YAT.Application.FtImport;
 using YAT.app.FtImport;
@@ -111,6 +112,34 @@ internal sealed class AvaloniaFtImportWizardDialogs : IFtImportWizardDialogs
         });
 
         return folders.Count == 0 ? null : folders[0].TryGetLocalPath();
+    }
+
+    public async Task<string?> PickExternalHeaderCsvAsync()
+    {
+        var owner = _ownerProvider();
+        var files = await owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Select External Header CSV",
+            AllowMultiple = false,
+            FileTypeFilter =
+            [
+                new FilePickerFileType("CSV Files") { Patterns = ["*.csv"] },
+                FilePickerFileTypes.All
+            ]
+        });
+
+        return files.Count == 0 ? null : files[0].TryGetLocalPath();
+    }
+
+    public async Task<string?> ReadClipboardTextAsync()
+    {
+        var owner = _ownerProvider();
+        if (TopLevel.GetTopLevel(owner)?.Clipboard is not { } clipboard)
+        {
+            return null;
+        }
+
+        return await clipboard.TryGetTextAsync();
     }
 }
 

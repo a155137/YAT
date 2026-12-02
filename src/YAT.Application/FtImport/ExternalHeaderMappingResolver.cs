@@ -4,7 +4,7 @@ namespace YAT.Application.FtImport;
 
 /// <summary>
 /// Authoritative single-pass resolver and validator for External Header Mapping.
-/// Shared by both plan preparation (actual import) and UI preview metadata.
+/// Shared by both plan preparation (actual import) and UI display/preview metadata.
 /// </summary>
 public static class ExternalHeaderMappingResolver
 {
@@ -50,6 +50,58 @@ public static class ExternalHeaderMappingResolver
         return protectedNames;
     }
 
+    /// <summary>
+    /// Resolves display items for all available union headers once per mapping-state change
+    /// using the exact same authoritative naming logic as <see cref="Resolve"/>.
+    /// </summary>
+    public static IReadOnlyList<ExternalHeaderDisplayItem> ResolveDisplayItems(
+        IReadOnlyList<string> unionHeaders,
+        HashSet<string> protectedColumnNames,
+        ExternalHeaderMappingOptions? options)
+    {
+        ArgumentNullException.ThrowIfNull(unionHeaders);
+        ArgumentNullException.ThrowIfNull(protectedColumnNames);
+
+        var mode = options?.Mode ?? ExternalHeaderMappingMode.Disabled;
+        if (mode == ExternalHeaderMappingMode.Disabled || options?.Spec is not { } spec)
+        {
+            var plain = new ExternalHeaderDisplayItem[unionHeaders.Count];
+            for (var i = 0; i < unionHeaders.Count; i++)
+            {
+                var h = unionHeaders[i];
+                plain[i] = new ExternalHeaderDisplayItem(h, null, h, ExternalHeaderPreviewStatus.Unmapped);
+            }
+
+            return Array.AsReadOnly(plain);
+        }
+
+        var entryByOriginal = new Dictionary<string, ExternalHeaderMappingEntry>(spec.Entries.Count, StringComparer.Ordinal);
+        foreach (var rawEntry in spec.Entries)
+        {
+            if (string.IsNullOrWhiteSpace(rawEntry.OriginalHeader)
+                || protectedColumnNames.Contains(rawEntry.OriginalHeader))
+            {
+                continue;
+            }
+
+            var normalizedNew = rawEntry.NewHeader.Trim();
+            if (ContainsControlChars(normalizedNew))
+            {
+                continue;
+            }
+
+            entryByOriginal.TryAdd(rawEntry.OriginalHeader, rawEntry with { NewHeader = normalizedNew });
+        }
+
+        var items = new ExternalHeaderDisplayItem[unionHeaders.Count];
+        for (var i = 0; i < unionHeaders.Count; i++)
+        {
+            items[i] = ResolveSingleHeader(unionHeaders[i], mode, protectedColumnNames, entryByOriginal);
+        }
+
+        return Array.AsReadOnly(items);
+    }
+
     public static ExternalHeaderResolutionResult Resolve(
         IReadOnlyList<string> orderedSelectedHeaders,
         HashSet<string> unionHeaderSet,
@@ -74,6 +126,7 @@ public static class ExternalHeaderMappingResolver
         var errors = new List<FtImportDiagnostic>();
         var warnings = new List<FtImportDiagnostic>();
         var entryByOriginal = new Dictionary<string, ExternalHeaderMappingEntry>(StringComparer.Ordinal);
+        var ignoredProtectedCount = 0;
 
         if (options?.Spec is not { } spec)
         {
@@ -106,7 +159,6 @@ public static class ExternalHeaderMappingResolver
                 }
 
                 var entry = rawEntry with { NewHeader = normalizedNew };
-
                 if (!entryByOriginal.TryAdd(entry.OriginalHeader, entry))
                 {
                     errors.Add(new FtImportDiagnostic(
@@ -116,25 +168,14 @@ public static class ExternalHeaderMappingResolver
                     continue;
                 }
 
+                // UAT-03: Automatically exclude protected original-header mappings without error or unused warning.
                 if (protectedColumnNames.Contains(entry.OriginalHeader))
                 {
-                    errors.Add(new FtImportDiagnostic(
-                        FtImportDiagnosticSeverity.Error,
-                        FtImportDiagnosticCode.ReservedColumnNameConflict,
-                        $"External header mapping cannot target protected system or structural column '{entry.OriginalHeader}'."));
+                    ignoredProtectedCount++;
                     continue;
                 }
 
-                if (normalizedNew.Length > 0 && protectedColumnNames.Contains(normalizedNew))
-                {
-                    errors.Add(new FtImportDiagnostic(
-                        FtImportDiagnosticSeverity.Error,
-                        FtImportDiagnosticCode.ReservedColumnNameConflict,
-                        $"External header '{normalizedNew}' for '{entry.OriginalHeader}' conflicts with a protected system or structural column name."));
-                    continue;
-                }
-
-                // Distinguish extra mappings (absent from union schema) from valid mappings targeting unselected columns.
+                // UAT-04: Distinguish valid unselected mappings from extra mappings absent from the union schema.
                 if (!unionHeaderSet.Contains(entry.OriginalHeader))
                 {
                     warnings.Add(new FtImportDiagnostic(
@@ -150,51 +191,20 @@ public static class ExternalHeaderMappingResolver
         var statuses = new ExternalHeaderPreviewStatus[count];
         var externalHeaders = new string?[count];
         var rowMessages = new string?[count];
-
-        // Track first-seen and all indices per FinalHeader (OrdinalIgnoreCase) so all colliding rows are flagged.
         var indicesByFinalName = new Dictionary<string, List<int>>(count, StringComparer.OrdinalIgnoreCase);
 
         for (var i = 0; i < count; i++)
         {
-            var original = orderedSelectedHeaders[i];
-            string? externalHeader = null;
-            string finalHeader;
-            ExternalHeaderPreviewStatus status;
+            var resolved = ResolveSingleHeader(orderedSelectedHeaders[i], mode, protectedColumnNames, entryByOriginal);
+            finalHeaders[i] = resolved.FinalHeader;
+            externalHeaders[i] = resolved.ExternalHeader;
+            statuses[i] = resolved.Status;
 
-            if (entryByOriginal.TryGetValue(original, out var entry))
+            // UAT-04 / UAT-05: Validate actual resolved final name ONLY for selected output columns.
+            // Preserve unchanged legacy/protected original identities (Status != Mapped).
+            if (resolved.Status == ExternalHeaderPreviewStatus.Mapped && protectedColumnNames.Contains(resolved.FinalHeader))
             {
-                externalHeader = entry.NewHeader;
-                if (entry.NewHeader.Length == 0)
-                {
-                    finalHeader = original;
-                    status = ExternalHeaderPreviewStatus.PreservedEmptyNewHeader;
-                }
-                else if (string.Equals(original, entry.NewHeader, StringComparison.Ordinal))
-                {
-                    finalHeader = original;
-                    status = ExternalHeaderPreviewStatus.PreservedIdentical;
-                }
-                else
-                {
-                    finalHeader = mode == ExternalHeaderMappingMode.Replace
-                        ? entry.NewHeader
-                        : $"{original}_{entry.NewHeader}";
-                    status = ExternalHeaderPreviewStatus.Mapped;
-                }
-            }
-            else
-            {
-                finalHeader = original;
-                status = ExternalHeaderPreviewStatus.Unmapped;
-            }
-
-            finalHeaders[i] = finalHeader;
-            externalHeaders[i] = externalHeader;
-            statuses[i] = status;
-
-            if (protectedColumnNames.Contains(finalHeader))
-            {
-                var msg = $"Final column name '{finalHeader}' conflicts with a protected system or structural column name.";
+                var msg = $"Final column name '{resolved.FinalHeader}' for '{resolved.OriginalHeader}' conflicts with a protected system or structural column name.";
                 statuses[i] = ExternalHeaderPreviewStatus.Conflict;
                 rowMessages[i] = msg;
                 errors.Add(new FtImportDiagnostic(
@@ -203,10 +213,10 @@ public static class ExternalHeaderMappingResolver
                     msg));
             }
 
-            if (!indicesByFinalName.TryGetValue(finalHeader, out var indexList))
+            if (!indicesByFinalName.TryGetValue(resolved.FinalHeader, out var indexList))
             {
                 indexList = new List<int>(1);
-                indicesByFinalName[finalHeader] = indexList;
+                indicesByFinalName[resolved.FinalHeader] = indexList;
             }
 
             indexList.Add(i);
@@ -249,7 +259,40 @@ public static class ExternalHeaderMappingResolver
             FinalHeaders: Array.AsReadOnly(finalHeaders),
             PreviewRows: Array.AsReadOnly(previewRows),
             Errors: Array.AsReadOnly(errors.ToArray()),
-            Warnings: Array.AsReadOnly(warnings.ToArray()));
+            Warnings: Array.AsReadOnly(warnings.ToArray()),
+            IgnoredProtectedCount: ignoredProtectedCount);
+    }
+
+    private static ExternalHeaderDisplayItem ResolveSingleHeader(
+        string original,
+        ExternalHeaderMappingMode mode,
+        HashSet<string> protectedColumnNames,
+        Dictionary<string, ExternalHeaderMappingEntry> entryByOriginal)
+    {
+        if (protectedColumnNames.Contains(original))
+        {
+            return new ExternalHeaderDisplayItem(original, null, original, ExternalHeaderPreviewStatus.Unmapped);
+        }
+
+        if (!entryByOriginal.TryGetValue(original, out var entry))
+        {
+            return new ExternalHeaderDisplayItem(original, null, original, ExternalHeaderPreviewStatus.Unmapped);
+        }
+
+        if (entry.NewHeader.Length == 0)
+        {
+            return new ExternalHeaderDisplayItem(original, entry.NewHeader, original, ExternalHeaderPreviewStatus.PreservedEmptyNewHeader);
+        }
+
+        if (string.Equals(original, entry.NewHeader, StringComparison.Ordinal))
+        {
+            return new ExternalHeaderDisplayItem(original, entry.NewHeader, original, ExternalHeaderPreviewStatus.PreservedIdentical);
+        }
+
+        var finalHeader = mode == ExternalHeaderMappingMode.Replace
+            ? entry.NewHeader
+            : $"{original}_{entry.NewHeader}";
+        return new ExternalHeaderDisplayItem(original, entry.NewHeader, finalHeader, ExternalHeaderPreviewStatus.Mapped);
     }
 
     private static bool ContainsControlChars(string value)

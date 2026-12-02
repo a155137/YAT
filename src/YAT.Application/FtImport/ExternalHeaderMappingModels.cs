@@ -53,6 +53,12 @@ public sealed record ExternalHeaderParseResult(
     ExternalHeaderMappingSpec? Spec,
     IReadOnlyList<ExternalHeaderParseDiagnostic> Diagnostics);
 
+public sealed record ExternalHeaderDisplayItem(
+    string OriginalHeader,
+    string? ExternalHeader,
+    string FinalHeader,
+    ExternalHeaderPreviewStatus Status);
+
 public sealed record ExternalHeaderPreviewRow(
     string OriginalHeader,
     string? ExternalHeader,
@@ -65,4 +71,5 @@ public sealed record ExternalHeaderResolutionResult(
     IReadOnlyList<string> FinalHeaders,
     IReadOnlyList<ExternalHeaderPreviewRow> PreviewRows,
     IReadOnlyList<FtImportDiagnostic> Errors,
-    IReadOnlyList<FtImportDiagnostic> Warnings);
+    IReadOnlyList<FtImportDiagnostic> Warnings,
+    int IgnoredProtectedCount = 0);
