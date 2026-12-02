@@ -1,0 +1,64 @@
+{
+  "id": "9881609b-507f-4bef-9171-eea76e23d865",
+  "name": "FT_Demo_RegZip_Profile",
+  "schemaVersion": 1,
+  "filenameRules": {
+    "acceptedExtensions": [
+      ".csv",
+      ".Reg.zip"
+    ],
+    "mode": "regex",
+    "segmentDelimiters": [
+      "_",
+      ".",
+      "-"
+    ],
+    "lotId": {
+      "kind": "wholeSegment",
+      "segmentIndex": 0,
+      "markerOccurrence": 1
+    },
+    "testStage": {
+      "kind": "wholeSegment",
+      "segmentIndex": 0,
+      "markerOccurrence": 1
+    },
+    "retest": {
+      "retestMarker": "R1"
+    },
+    "advancedRegexPattern": "^(?:(?\u003Clot_id\u003E[A-Za-z0-9]\u002B)_(?\u003Ctest_stage\u003E[A-Za-z]\u002B\\d\u002B)_\\d\u002B(?\u003Cretest\u003E)|(?\u003Clot_id\u003E[A-Za-z0-9]\u002B)_(?\u003Ctest_stage\u003E[A-Za-z]\u002B\\d\u002B)[A-Za-z0-9]\u002B_(?\u003Cretest_round\u003E\\d\u002B))$"
+  },
+  "structureRules": {
+    "delimiter": ",",
+    "compositeFields": [],
+    "headerRow": {
+      "kind": "fixedRowIndex",
+      "rowNumber": 1,
+      "columnIndex": 0,
+      "matchMode": "exact"
+    },
+    "dataStartRow": {
+      "kind": "fixedRowIndex",
+      "rowNumber": 2,
+      "columnIndex": 0,
+      "matchMode": "exact"
+    },
+    "binColumn": {
+      "kind": "headerName",
+      "headerName": "BIN"
+    },
+    "ignoredColumns": []
+  },
+  "binRules": {
+    "goodBins": [
+      "1"
+    ],
+    "nonRetestFailBins": []
+  },
+  "missingValueRules": {
+    "markers": [
+      ""
+    ],
+    "policy": "useMissing"
+  }
+}
