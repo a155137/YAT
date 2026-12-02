@@ -31,6 +31,7 @@ public enum FtImportDiagnosticCode
     SourceOpenFailed,
     StructureScanFailed,
     DuplicateMeasurementHeader,
+    ReservedHeadersIgnored,
     NoAvailableMeasurementHeaders,
     EmptyMeasurementSelection,
     UnknownSelectedMeasurement,

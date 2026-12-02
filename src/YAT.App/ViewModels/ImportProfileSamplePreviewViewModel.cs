@@ -796,14 +796,14 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
         {
             var resolvedName = hasResolvedHeader ? structure!.AllHeaders[i] : null;
             var isExpanded = expandedIndices.Contains(i);
+            var physIdx = physicalIndexMap.TryGetValue(i, out var mappedPhys) ? mappedPhys : i;
             var display = !string.IsNullOrEmpty(resolvedName) ? resolvedName : $"C{i + 1}";
-            var (role, badge) = ResolveColumnRole(i, resolvedName, structure);
+            var (role, badge) = ResolveColumnRole(i, physIdx, isExpanded, resolvedName, structure);
             if (isExpanded)
             {
                 badge = string.IsNullOrEmpty(badge) ? "[EXP]" : $"{badge} [EXP]";
             }
 
-            var physIdx = physicalIndexMap.TryGetValue(i, out var mappedPhys) ? mappedPhys : i;
             newColumns.Add(new PreviewColumnHeaderModel(i, i + 1, display, resolvedName, isExpanded, role, badge, physIdx));
         }
 
@@ -1001,19 +1001,28 @@ public sealed partial class ImportProfileSamplePreviewViewModel : ObservableObje
         return (PreviewRowRole.None, string.Empty);
     }
 
-    private (PreviewColumnRole Role, string Badge) ResolveColumnRole(int index, string? headerName, DatalogStructureScanResult? structure)
+    private (PreviewColumnRole Role, string Badge) ResolveColumnRole(
+        int expandedIndex,
+        int physicalIndex,
+        bool isExpanded,
+        string? headerName,
+        DatalogStructureScanResult? structure)
     {
         if (structure is { IsSuccess: true })
         {
-            if (structure.BinColumn?.ColumnIndex == index) return (PreviewColumnRole.Bin, "[BIN]");
-            if (structure.SiteColumn?.ColumnIndex == index) return (PreviewColumnRole.Site, "[SITE]");
-            if (structure.IgnoredColumns.Any(c => c.ColumnIndex == index)) return (PreviewColumnRole.Ignored, "[IGN]");
+            if (structure.BinColumn?.ColumnIndex == expandedIndex) return (PreviewColumnRole.Bin, "[BIN]");
+            if (structure.SiteColumn?.ColumnIndex == expandedIndex) return (PreviewColumnRole.Site, "[SITE]");
+            if (structure.IgnoredColumns.Any(c => c.ColumnIndex == expandedIndex)
+                || (!isExpanded && structure.ReservedIgnoredColumns.Any(c => c.ColumnIndex == physicalIndex)))
+            {
+                return (PreviewColumnRole.Ignored, "[IGN]");
+            }
             return (PreviewColumnRole.None, string.Empty);
         }
 
-        var isBin = SelectorMatchesIndexOrName(_builder.BinColumn, index, headerName);
-        var isSite = _builder.SiteColumn.IsEnabled && SelectorMatchesIndexOrName(_builder.SiteColumn, index, headerName);
-        var isIgnored = _builder.IgnoredColumns.Any(c => SelectorMatchesIndexOrName(c, index, headerName));
+        var isBin = SelectorMatchesIndexOrName(_builder.BinColumn, expandedIndex, headerName);
+        var isSite = _builder.SiteColumn.IsEnabled && SelectorMatchesIndexOrName(_builder.SiteColumn, expandedIndex, headerName);
+        var isIgnored = _builder.IgnoredColumns.Any(c => SelectorMatchesIndexOrName(c, expandedIndex, headerName));
         var count = (isBin ? 1 : 0) + (isSite ? 1 : 0) + (isIgnored ? 1 : 0);
         if (count > 1) return (PreviewColumnRole.Conflict, "[CONFLICT]");
         if (isBin) return (PreviewColumnRole.Bin, "[BIN]");

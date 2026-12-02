@@ -26,10 +26,13 @@ public sealed record DatalogStructureScanResult(
     IReadOnlyList<ResolvedHeaderColumn> IgnoredColumns,
     IReadOnlyList<ResolvedHeaderColumn> AvailableTestHeaders,
     long RowsScanned,
-    IReadOnlyList<DatalogDiagnostic> Diagnostics)
+    IReadOnlyList<DatalogDiagnostic> Diagnostics,
+    IReadOnlyList<ResolvedHeaderColumn>? ReservedIgnoredColumns = null)
 {
+    public IReadOnlyList<ResolvedHeaderColumn> ReservedIgnoredColumns { get; } = ReservedIgnoredColumns ?? [];
+
     public static DatalogStructureScanResult Failure(long rowsScanned, params DatalogDiagnostic[] diagnostics) =>
-        new(false, null, [], [], [], null, null, false, [], [], rowsScanned, diagnostics);
+        new(false, null, [], [], [], null, null, false, [], [], rowsScanned, diagnostics, []);
 }
 
 // Streaming datalog structure scanner (FT-01B).
@@ -224,6 +227,24 @@ public sealed class DatalogStructureScanner
 
         var positions = new ResolvedRowPositions(headerNum, unitNum, targetNum, lslNum, uslNum, dataStartNum);
 
+        // Reject CompositeField rules that explicitly target a reserved '-1' physical header.
+        for (var i = 0; i < rules.CompositeFields.Count; i++)
+        {
+            var cf = rules.CompositeFields[i];
+            var targetName = cf.Column.Kind == ColumnSelectorKind.Index && cf.Column.ColumnIndex is { } colIdx && colIdx >= 0 && colIdx < rawHeaderFields!.Length
+                ? rawHeaderFields[colIdx]
+                : cf.Column.HeaderName;
+            if (IsReservedIgnoredHeader(targetName))
+            {
+                return DatalogStructureScanResult.Failure(
+                    rowNumber,
+                    new DatalogDiagnostic(
+                        DatalogScanErrorCode.InvalidCompositeField,
+                        headerNum,
+                        $"CompositeFields[{i}] cannot use reserved ignored header '-1'."));
+            }
+        }
+
         // Expand composite headers if configured.
         if (!DatalogRecordTokenizer.TryExpandCompositeHeaders(
             rawHeaderFields!,
@@ -235,10 +256,49 @@ public sealed class DatalogStructureScanner
             return DatalogStructureScanResult.Failure(rowNumber, compositeError!);
         }
 
-        // Detect duplicate headers verbatim (exact ordinal, no trimming, no splitting, no numeric conversion).
+        // Map expanded allHeaders indices back to physical source column indices and distinguish composite outputs.
+        var isCompositeOutput = new bool[allHeaders.Length];
+        var physicalIndexByExpandedIndex = new int[allHeaders.Length];
+        if (compositePlans.Count == 0)
+        {
+            for (var i = 0; i < allHeaders.Length; i++)
+            {
+                physicalIndexByExpandedIndex[i] = i;
+            }
+        }
+        else
+        {
+            var plansByRawIdx = compositePlans.ToDictionary(p => p.RawColumnIndex);
+            var outCursor = 0;
+            for (var rawIdx = 0; rawIdx < rawHeaderFields!.Length; rawIdx++)
+            {
+                if (plansByRawIdx.TryGetValue(rawIdx, out var plan))
+                {
+                    for (var k = 0; k < plan.OutputNames.Count; k++)
+                    {
+                        isCompositeOutput[outCursor] = true;
+                        physicalIndexByExpandedIndex[outCursor] = rawIdx;
+                        outCursor++;
+                    }
+                }
+                else
+                {
+                    physicalIndexByExpandedIndex[outCursor] = rawIdx;
+                    outCursor++;
+                }
+            }
+        }
+
+        // Detect duplicate headers verbatim (exact ordinal, no trimming, no splitting, no numeric conversion),
+        // excluding reserved '-1' physical source headers (trimmed exact match). Composite outputs are never exempted.
         var seenHeaders = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < allHeaders.Length; i++)
         {
+            if (!isCompositeOutput[i] && IsReservedIgnoredHeader(allHeaders[i]))
+            {
+                continue;
+            }
+
             if (!seenHeaders.Add(allHeaders[i]))
             {
                 return DatalogStructureScanResult.Failure(
@@ -256,6 +316,16 @@ public sealed class DatalogStructureScanner
             return DatalogStructureScanResult.Failure(rowNumber, binError!);
         }
 
+        if (!isCompositeOutput[binColumn!.ColumnIndex] && IsReservedIgnoredHeader(binColumn.Name))
+        {
+            return DatalogStructureScanResult.Failure(
+                rowNumber,
+                new DatalogDiagnostic(
+                    DatalogScanErrorCode.MissingBinColumn,
+                    headerNum,
+                    $"BinColumn at 1-based column {physicalIndexByExpandedIndex[binColumn.ColumnIndex] + 1} cannot target reserved ignored header '-1'."));
+        }
+
         // Resolve optional Site column (explicitly distinguish configured-but-absent vs intentionally not configured).
         var hasConfiguredSite = rules.SiteColumn is not null;
         ResolvedHeaderColumn? siteColumn = null;
@@ -264,6 +334,16 @@ public sealed class DatalogStructureScanner
             if (!TryResolveColumn(allHeaders, rules.SiteColumn, "SiteColumn", DatalogScanErrorCode.MissingSiteColumn, headerNum, out siteColumn, out var siteError))
             {
                 return DatalogStructureScanResult.Failure(rowNumber, siteError!);
+            }
+
+            if (!isCompositeOutput[siteColumn!.ColumnIndex] && IsReservedIgnoredHeader(siteColumn.Name))
+            {
+                return DatalogStructureScanResult.Failure(
+                    rowNumber,
+                    new DatalogDiagnostic(
+                        DatalogScanErrorCode.MissingSiteColumn,
+                        headerNum,
+                        $"SiteColumn at 1-based column {physicalIndexByExpandedIndex[siteColumn.ColumnIndex] + 1} cannot target reserved ignored header '-1'."));
             }
         }
 
@@ -277,7 +357,27 @@ public sealed class DatalogStructureScanner
 
         for (var i = 0; i < rules.IgnoredColumns.Count; i++)
         {
-            if (!TryResolveColumn(allHeaders, rules.IgnoredColumns[i], $"IgnoredColumns[{i}]", DatalogScanErrorCode.MissingIgnoredColumn, headerNum, out var ignoredCol, out var ignoredError))
+            var selector = rules.IgnoredColumns[i];
+            if (selector.Kind == ColumnSelectorKind.HeaderName && IsReservedIgnoredHeader(selector.HeaderName))
+            {
+                var matchedAny = false;
+                for (var colIdx = 0; colIdx < allHeaders.Length; colIdx++)
+                {
+                    if (!isCompositeOutput[colIdx] && IsReservedIgnoredHeader(allHeaders[colIdx]))
+                    {
+                        ignoredColumns.Add(new ResolvedHeaderColumn(colIdx, allHeaders[colIdx]));
+                        excludedIndices.Add(colIdx);
+                        matchedAny = true;
+                    }
+                }
+
+                if (matchedAny)
+                {
+                    continue;
+                }
+            }
+
+            if (!TryResolveColumn(allHeaders, selector, $"IgnoredColumns[{i}]", DatalogScanErrorCode.MissingIgnoredColumn, headerNum, out var ignoredCol, out var ignoredError))
             {
                 return DatalogStructureScanResult.Failure(rowNumber, ignoredError!);
             }
@@ -286,10 +386,19 @@ public sealed class DatalogStructureScanner
             excludedIndices.Add(ignoredCol!.ColumnIndex);
         }
 
-        // Remaining columns in exact source order become AvailableTestHeaders.
+        // Record all reserved '-1' physical source columns (including any also listed in IgnoredColumns) without duplicate counting,
+        // ensure they are excluded, and keep remaining columns as AvailableTestHeaders with original allHeaders indices.
+        var reservedIgnoredColumns = new List<ResolvedHeaderColumn>();
         var availableTests = new List<ResolvedHeaderColumn>();
         for (var i = 0; i < allHeaders.Length; i++)
         {
+            if (!isCompositeOutput[i] && IsReservedIgnoredHeader(allHeaders[i]))
+            {
+                reservedIgnoredColumns.Add(new ResolvedHeaderColumn(physicalIndexByExpandedIndex[i], allHeaders[i]));
+                excludedIndices.Add(i);
+                continue;
+            }
+
             if (!excludedIndices.Contains(i))
             {
                 availableTests.Add(new ResolvedHeaderColumn(i, allHeaders[i]));
@@ -308,7 +417,8 @@ public sealed class DatalogStructureScanner
             IgnoredColumns: ignoredColumns,
             AvailableTestHeaders: availableTests,
             RowsScanned: rowNumber,
-            Diagnostics: []);
+            Diagnostics: [],
+            ReservedIgnoredColumns: reservedIgnoredColumns);
     }
 
     private static bool MatchesRow(RowIdentifier identifier, int rowNumber, string[] fields)
@@ -402,4 +512,7 @@ public sealed class DatalogStructureScanner
         resolved = new ResolvedHeaderColumn(matches[0], headers[matches[0]]);
         return true;
     }
+
+    internal static bool IsReservedIgnoredHeader(string? header) =>
+        header is not null && string.Equals(header.Trim(), "-1", StringComparison.Ordinal);
 }

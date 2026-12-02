@@ -1152,6 +1152,46 @@ public async Task Import_ProgressCountersAreMonotonicThrottledAccurateAndComplet
             cancellationToken);
     }
 
+    [Fact]
+    public async Task ReservedMinusOneHeaders_AreExcludedFromDuckDbAndMeasurementsRemainExact()
+    {
+        var profile = CreateProfile(goodBins: ["01"], nonRetestFailBins: ["99"]);
+        WritePlain("e01g_src", NameOf("LOTA", "F1", 1, ".csv"),
+            "-1,UNIT_ID,SOFT_BIN,SITE_NUM,IDD,-1   ,ALS",
+            "999,1,01,0,11.25,888,21.5",
+            "999,2,05,1,99.0,888,99.0"); // filtered out by RT1
+        WriteZip("e01g_src", NameOf("LOTA", "F1", 2, ".Reg.zip"), "data.csv",
+            "UNIT_ID,SOFT_BIN,SITE_NUM,-1,IDD,ALS,  -1  ",
+            "3,99,2,777,31.25,41.5,666");
+        WriteZip("e01g_src", NameOf("LOTA", "F1R1", 1, ".Reg.zip"), "data.csv",
+            "UNIT_ID,SOFT_BIN,SITE_NUM,IDD,-1,ALS",
+            "2,05,1,51.25,555,61.5");
+
+        var preparedPlan = PreparePlan(profile, "e01g_src");
+        Assert.Equal(["IDD", "ALS"], preparedPlan.SelectedMeasurementHeaders);
+
+        var tp = new FixedTimeProvider(BaseTime);
+        var (db, project, _) = await CreateProjectAsync();
+        using (db)
+        {
+            var creator = new DuckDbAtomicWorksheetCreator(db, tp);
+            var res = await _importer.ImportAsync(creator, project.Id, "E01G_Sheet", preparedPlan, progress: null, Token);
+            Assert.True(res.IsSuccess, string.Join(" | ", res.Errors.Select(e => e.Message)));
+            Assert.Equal(3, res.Worksheet!.RowCount);
+            Assert.Equal(["Lot_ID", "Bin", "Site", "Test_Role", "IDD", "ALS"], res.Columns.Select(c => c.Name).ToArray());
+
+            var queryService = new WorksheetDataQueryService(
+                new DuckDbWorksheetRepository(db),
+                new DuckDbWorksheetColumnRepository(db, tp),
+                new DuckDbWorksheetRawDataStore(db));
+            var window = await ReadWindowAsync(queryService, res.Worksheet.Id, 0, 10, Token);
+            var idd = Assert.IsType<NumericRawDataColumn>(window.Columns[4].Values).Values;
+            var als = Assert.IsType<NumericRawDataColumn>(window.Columns[5].Values).Values;
+            Assert.Equal([11.25, 31.25, 51.25], idd);
+            Assert.Equal([21.5, 41.5, 61.5], als);
+        }
+    }
+
     private sealed class SyncProgress<T>(Action<T> handler) : IProgress<T>
     {
         public void Report(T value) => handler(value);

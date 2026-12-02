@@ -112,6 +112,17 @@ public sealed class FtSchemaPreparationService
                 }
 
                 var frozenStructure = FreezeStructure(scanResult);
+                if (frozenStructure.ReservedIgnoredColumns.Count > 0)
+                {
+                    warnings.Add(new FtImportDiagnostic(
+                        FtImportDiagnosticSeverity.Warning,
+                        FtImportDiagnosticCode.ReservedHeadersIgnored,
+                        BuildReservedHeadersIgnoredWarning(file.FileName, frozenStructure.ReservedIgnoredColumns),
+                        SourcePath: file.SourcePath,
+                        LotId: file.LotId,
+                        TestStage: file.TestStage));
+                }
+
                 var availableHeaders = new string[frozenStructure.AvailableTestHeaders.Count];
                 for (var i = 0; i < frozenStructure.AvailableTestHeaders.Count; i++)
                 {
@@ -650,7 +661,23 @@ public sealed class FtSchemaPreparationService
             IgnoredColumns: Array.AsReadOnly(structure.IgnoredColumns.Select(c => c with { }).ToArray()),
             AvailableTestHeaders: Array.AsReadOnly(structure.AvailableTestHeaders.Select(c => c with { }).ToArray()),
             RowsScanned: structure.RowsScanned,
-            Diagnostics: Array.AsReadOnly(structure.Diagnostics.Select(d => d with { }).ToArray()));
+            Diagnostics: Array.AsReadOnly(structure.Diagnostics.Select(d => d with { }).ToArray()),
+            ReservedIgnoredColumns: Array.AsReadOnly(structure.ReservedIgnoredColumns.Select(c => c with { }).ToArray()));
+    }
+
+    private static string BuildReservedHeadersIgnoredWarning(string fileName, IReadOnlyList<ResolvedHeaderColumn> reservedColumns)
+    {
+        const int maxDisplayedColumns = 10;
+        var count = reservedColumns.Count;
+        var noun = count == 1 ? "column" : "columns";
+        if (count <= maxDisplayedColumns)
+        {
+            var positions = string.Join(", ", reservedColumns.Select(c => c.ColumnIndex + 1));
+            return $"Source '{fileName}': Automatically ignored {count} {noun} named '-1' (1-based {noun} {positions}).";
+        }
+
+        var firstPositions = string.Join(", ", reservedColumns.Take(maxDisplayedColumns).Select(c => c.ColumnIndex + 1));
+        return $"Source '{fileName}': Automatically ignored {count} columns named '-1' (first {maxDisplayedColumns} 1-based columns: {firstPositions}, ...).";
     }
 
     // Defensive deep clone of FtImportPlan so even manually constructed plans with mutable lists cannot mutate snapshots.
