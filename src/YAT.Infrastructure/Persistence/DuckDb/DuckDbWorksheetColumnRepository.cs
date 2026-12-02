@@ -95,7 +95,7 @@ public sealed class DuckDbWorksheetColumnRepository : IWorksheetColumnRepository
         return DuckDbMetadata.RunAsync(_database, connection => DuckDbMetadata.InTransaction(connection, () =>
         {
             var now = DuckDbMetadata.ToStoredTimestamp(_timeProvider.GetUtcNow());
-            InsertColumns(connection, addedCopy, now);
+            InsertColumns(connection, addedCopy, now, _database);
 
             if (updatedCopy.Length == 1)
             {
@@ -103,14 +103,14 @@ public sealed class DuckDbWorksheetColumnRepository : IWorksheetColumnRepository
             }
             else if (updatedCopy.Length > 1)
             {
-                UpdateBatch(connection, updatedCopy, now);
+                UpdateBatch(connection, updatedCopy, now, _database);
             }
 
             return true;
         }), cancellationToken);
     }
 
-    internal static void InsertColumns(DuckDBConnection connection, WorksheetColumn[] columns, DateTimeOffset now)
+    internal static void InsertColumns(DuckDBConnection connection, WorksheetColumn[] columns, DateTimeOffset now, DuckDbProjectDatabase? database = null)
     {
         if (columns.Length == 1)
         {
@@ -118,7 +118,7 @@ public sealed class DuckDbWorksheetColumnRepository : IWorksheetColumnRepository
         }
         else if (columns.Length > 1)
         {
-            AddBatch(connection, columns, now);
+            AddBatch(connection, columns, now, database);
         }
     }
 
@@ -142,7 +142,7 @@ public sealed class DuckDbWorksheetColumnRepository : IWorksheetColumnRepository
         }
     }
 
-    private static void AddBatch(DuckDBConnection connection, WorksheetColumn[] columns, DateTimeOffset now)
+    private static void AddBatch(DuckDBConnection connection, WorksheetColumn[] columns, DateTimeOffset now, DuckDbProjectDatabase? database = null)
     {
         const string stagingTable = "_yat_col_add_stage";
         DuckDbRawCatalog.Execute(connection, $"DROP TABLE IF EXISTS {stagingTable}");
@@ -178,7 +178,7 @@ public sealed class DuckDbWorksheetColumnRepository : IWorksheetColumnRepository
                 }
 
                 row.AppendValue(now).AppendValue(now);
-            });
+            }, database);
 
             DuckDbRawCatalog.Execute(connection,
                 $"INSERT INTO worksheet_column SELECT id, worksheet_id, column_index, name, data_type, semantic_type, unit, created_at, updated_at FROM {stagingTable} " +
@@ -192,7 +192,7 @@ public sealed class DuckDbWorksheetColumnRepository : IWorksheetColumnRepository
         }
     }
 
-    private static void UpdateBatch(DuckDBConnection connection, WorksheetColumn[] columns, DateTimeOffset now)
+    private static void UpdateBatch(DuckDBConnection connection, WorksheetColumn[] columns, DateTimeOffset now, DuckDbProjectDatabase? database = null)
     {
         const string stagingTable = "_yat_col_upd_stage";
         DuckDbRawCatalog.Execute(connection, $"DROP TABLE IF EXISTS {stagingTable}");
@@ -227,7 +227,7 @@ public sealed class DuckDbWorksheetColumnRepository : IWorksheetColumnRepository
                 }
 
                 row.AppendValue(now);
-            });
+            }, database);
 
             var missing = DuckDbRawCatalog.Scalar(connection,
                 $"SELECT s.id FROM {stagingTable} s LEFT JOIN worksheet_column w ON w.id = s.id WHERE w.id IS NULL LIMIT 1");

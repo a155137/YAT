@@ -42,6 +42,8 @@ public sealed class DuckDbProjectDatabase : IProjectDatabase
 
     public bool IsTemporary { get; }
 
+    internal bool IsFaulted => Volatile.Read(ref _faulted);
+
     // Test-only fault injection after a copy has been validated and before it is moved into place (receives the staging
     // file path). Always null in production.
     internal Action<string>? BeforeCopyMoveHook { get; set; }
@@ -49,6 +51,10 @@ public sealed class DuckDbProjectDatabase : IProjectDatabase
     // Test-only fault injection right before File.Replace(staging, destination, backup) (receives staging, backup).
     // Always null in production.
     internal Action<string, string>? BeforeReplaceHook { get; set; }
+
+    // Test-only fault injection right before COPY FROM DATABASE and DETACH yat_copy in CopyInto. Always null in production.
+    internal Action<DuckDBConnection>? BeforeCopyHook { get; set; }
+    internal Action<DuckDBConnection>? BeforeDetachHook { get; set; }
 
     // Creates a new database file with the version 1 YAT schema (metadata and raw catalog) and keeps it open.
     // The file must not exist; a partially created file is removed again when creation fails.
@@ -254,6 +260,10 @@ public sealed class DuckDbProjectDatabase : IProjectDatabase
             finally
             {
                 Volatile.Write(ref _holderThreadId, 0);
+                if (_faulted && _connection is not null)
+                {
+                    DisposeFaultedConnection();
+                }
             }
         }
         finally
@@ -262,11 +272,20 @@ public sealed class DuckDbProjectDatabase : IProjectDatabase
         }
     }
 
-    // Called only while holding _gate when a transaction rollback fails and the connection can no longer be trusted.
+    // Called only while holding _gate when a transaction rollback, appender cleanup, or DETACH fails and the connection can no longer be trusted.
+    // Defers native connection disposal until the active Execute scope finishes unwinding transactions/appenders.
     internal void MarkFaulted(string reason)
     {
         _faulted = true;
-        _faultMessage = reason;
+        _faultMessage ??= reason;
+        if (Volatile.Read(ref _holderThreadId) == 0)
+        {
+            DisposeFaultedConnection();
+        }
+    }
+
+    private void DisposeFaultedConnection()
+    {
         try
         {
             _connection?.Dispose();
@@ -424,7 +443,14 @@ public sealed class DuckDbProjectDatabase : IProjectDatabase
             }
 
             // Any other failure, including a copy that does not validate, is a failed copy.
-            throw exception is ProjectStorageException { Error: ProjectStorageError.DestinationExists or ProjectStorageError.DestinationInUse or ProjectStorageError.DestinationUncertain or ProjectStorageError.DestinationRestoreFailed }
+            throw exception is ProjectStorageException
+                {
+                    Error: ProjectStorageError.DestinationExists
+                        or ProjectStorageError.DestinationInUse
+                        or ProjectStorageError.DestinationUncertain
+                        or ProjectStorageError.DestinationRestoreFailed
+                        or ProjectStorageError.StorageFailure
+                }
                 or ObjectDisposedException
                 or OperationCanceledException
                 ? exception
@@ -516,7 +542,7 @@ public sealed class DuckDbProjectDatabase : IProjectDatabase
     }
 
     // Returns the row counts of the checked tables at the time of the copy.
-    private static Dictionary<string, long> CopyInto(DuckDBConnection connection, string staging)
+    private Dictionary<string, long> CopyInto(DuckDBConnection connection, string staging)
     {
         DuckDbRawCatalog.Execute(connection, "CHECKPOINT");
         var sourceName = Convert.ToString(DuckDbRawCatalog.Scalar(connection, "SELECT current_database()"), CultureInfo.InvariantCulture)!;
@@ -526,6 +552,7 @@ public sealed class DuckDbProjectDatabase : IProjectDatabase
         Exception? failure = null;
         try
         {
+            BeforeCopyHook?.Invoke(connection);
             DuckDbRawCatalog.Execute(connection, $"COPY FROM DATABASE {DuckDbConnections.QuoteIdentifier(sourceName)} TO {CopyAlias}");
         }
         catch (Exception exception)
@@ -533,13 +560,32 @@ public sealed class DuckDbProjectDatabase : IProjectDatabase
             failure = exception;
         }
 
+        Exception? detachFailure = null;
         try
         {
+            BeforeDetachHook?.Invoke(connection);
             DuckDbRawCatalog.Execute(connection, $"DETACH {CopyAlias}");
         }
-        catch (Exception) when (failure is not null)
+        catch (Exception exception)
         {
-            // The copy failure is the one reported.
+            detachFailure = exception;
+        }
+
+        if (detachFailure is not null)
+        {
+            MarkFaulted($"The project database connection is unavailable because DETACH '{CopyAlias}' failed: {detachFailure.Message}");
+            if (failure is not null)
+            {
+                throw new ProjectStorageException(
+                    ProjectStorageError.StorageFailure,
+                    $"Project copy failed and DETACH '{CopyAlias}' also failed ({detachFailure.Message}). Original error: {failure.Message}",
+                    new AggregateException("Project copy failed and DETACH also failed.", failure, detachFailure));
+            }
+
+            throw new ProjectStorageException(
+                ProjectStorageError.StorageFailure,
+                $"Project copy could not cleanly detach the staging database: {detachFailure.Message}",
+                detachFailure);
         }
 
         if (failure is not null)

@@ -16,6 +16,7 @@ internal enum DuckDbAtomicWorksheetPhase
     BeforeAppenderClose,
     AfterAppenderClose,
     BeforeAppenderCleanupOnFailure,
+    BeforeAppenderDispose,
     AfterRawCatalogUpdate,
     AfterWorksheetFinalize,
     BeforeCommit,
@@ -68,8 +69,18 @@ public sealed class DuckDbAtomicWorksheetCreator : IAtomicWorksheetCreator
 
             return Task.FromResult(result);
         }
-        catch (OperationCanceledException) when (!committed && cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException canceledException) when (!committed && cancellationToken.IsCancellationRequested)
         {
+            if (_database.IsFaulted)
+            {
+                var faulted = new ProjectStorageException(
+                    ProjectStorageError.StorageFailure,
+                    "The atomic worksheet creation was canceled, but native cleanup failed and the project database is no longer usable.",
+                    canceledException);
+                DuckDbTransactions.CopyCleanupDiagnostics(canceledException, faulted);
+                return Task.FromException<CreatedWorksheetResult>(faulted);
+            }
+
             return Task.FromCanceled<CreatedWorksheetResult>(cancellationToken);
         }
         catch (Exception exception)
@@ -144,7 +155,7 @@ public sealed class DuckDbAtomicWorksheetCreator : IAtomicWorksheetCreator
                 rawSchema[index] = new RawColumnSchema(column.Id, column.DataType);
             }
 
-            DuckDbWorksheetColumnRepository.InsertColumns(connection, worksheetColumns, createdAt);
+            DuckDbWorksheetColumnRepository.InsertColumns(connection, worksheetColumns, createdAt, _database);
             PhaseHook?.Invoke(DuckDbAtomicWorksheetPhase.AfterColumnMetadataInsert);
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -199,10 +210,12 @@ public sealed class DuckDbAtomicWorksheetCreator : IAtomicWorksheetCreator
             {
                 _database.MarkFaulted(
                     $"The project database is unavailable because transaction rollback failed: {rollbackException.Message}");
-                throw new ProjectStorageException(
+                var storageException = new ProjectStorageException(
                     ProjectStorageError.StorageFailure,
                     $"Atomic worksheet creation failed and rollback could not be confirmed ({rollbackException.Message}). Original error: {primary.Message}",
                     new AggregateException("Atomic worksheet creation failed and rollback also failed.", primary, rollbackException));
+                DuckDbTransactions.CopyCleanupDiagnostics(primary, storageException);
+                throw storageException;
             }
 
             if (primary is DuckDBException duckDbException)
@@ -211,11 +224,7 @@ public sealed class DuckDbAtomicWorksheetCreator : IAtomicWorksheetCreator
                     ProjectStorageError.StorageFailure,
                     $"The atomic worksheet storage operation failed: {duckDbException.Message}",
                     duckDbException);
-                if (duckDbException.Data.Contains(AppenderCleanupExceptionDataKey))
-                {
-                    translated.Data[AppenderCleanupExceptionDataKey] = duckDbException.Data[AppenderCleanupExceptionDataKey];
-                }
-
+                DuckDbTransactions.CopyCleanupDiagnostics(duckDbException, translated);
                 throw translated;
             }
 
@@ -232,6 +241,7 @@ public sealed class DuckDbAtomicWorksheetCreator : IAtomicWorksheetCreator
     {
         DuckDBAppender? appender = null;
         DuckDbRawRowWriter? writer = null;
+        var appenderClosed = false;
         Exception? primaryException = null;
         try
         {
@@ -246,6 +256,7 @@ public sealed class DuckDbAtomicWorksheetCreator : IAtomicWorksheetCreator
             cancellationToken.ThrowIfCancellationRequested();
             PhaseHook?.Invoke(DuckDbAtomicWorksheetPhase.BeforeAppenderClose);
             appender.Close();
+            appenderClosed = true;
             PhaseHook?.Invoke(DuckDbAtomicWorksheetPhase.AfterAppenderClose);
             return writer.RowCount;
         }
@@ -257,33 +268,13 @@ public sealed class DuckDbAtomicWorksheetCreator : IAtomicWorksheetCreator
         finally
         {
             writer?.Detach();
-            if (appender is not null)
-            {
-                try
-                {
-                    if (primaryException is not null)
-                    {
-                        PhaseHook?.Invoke(DuckDbAtomicWorksheetPhase.BeforeAppenderCleanupOnFailure);
-                        // Discard partially written rows/chunks before Dispose() flushes.
-                        appender.Clear();
-                    }
-
-                    appender.Dispose();
-                }
-                catch (Exception cleanupException)
-                {
-                    if (primaryException is not null)
-                    {
-                        // Preserve the primary failure while recording the secondary cleanup failure clearly.
-                        primaryException.Data[AppenderCleanupExceptionDataKey] = cleanupException;
-                    }
-                    else
-                    {
-                        // No prior failure occurred; propagate so the outer transaction rolls back.
-                        throw;
-                    }
-                }
-            }
+            DuckDbAppenders.CleanupOnExit(
+                _database,
+                appender,
+                appenderClosed,
+                primaryException,
+                () => PhaseHook?.Invoke(DuckDbAtomicWorksheetPhase.BeforeAppenderCleanupOnFailure),
+                () => PhaseHook?.Invoke(DuckDbAtomicWorksheetPhase.BeforeAppenderDispose));
         }
     }
 

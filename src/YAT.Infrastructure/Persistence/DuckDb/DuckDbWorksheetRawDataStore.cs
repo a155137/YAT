@@ -39,6 +39,12 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
     // Test-only fault injection between write phases (a column delete raises AfterCleanup). Always null in production.
     internal Action<DuckDbRawWritePhase>? WritePhaseHook { get; set; }
 
+    // Narrow test-only fault injection hooks for rollback and appender cleanup paths. Always null in production.
+    internal Action? BeforeRollbackHook { get; set; }
+    internal Action? BeforeAppenderClearHook { get; set; }
+    internal Action? BeforeAppenderDisposeHook { get; set; }
+    internal Action<int>? BeforeAppendRowHook { get; set; }
+
     public Task WriteColumnsAsync(Guid worksheetId, RawDataBlock block, CancellationToken cancellationToken)
     {
         try
@@ -62,8 +68,18 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
                 cancellationToken), cancellationToken);
             return Task.CompletedTask;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException canceledException) when (cancellationToken.IsCancellationRequested)
         {
+            if (_database is { IsFaulted: true })
+            {
+                var faulted = new ProjectStorageException(
+                    ProjectStorageError.StorageFailure,
+                    "The raw data write was canceled, but native cleanup failed and the project database is no longer usable.",
+                    canceledException);
+                DuckDbTransactions.CopyCleanupDiagnostics(canceledException, faulted);
+                return Task.FromException(faulted);
+            }
+
             return Task.FromCanceled(cancellationToken);
         }
         catch (Exception exception)
@@ -93,8 +109,18 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
                 cancellationToken), cancellationToken);
             return Task.CompletedTask;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException canceledException) when (cancellationToken.IsCancellationRequested)
         {
+            if (_database is { IsFaulted: true })
+            {
+                var faulted = new ProjectStorageException(
+                    ProjectStorageError.StorageFailure,
+                    "The raw data write was canceled, but native cleanup failed and the project database is no longer usable.",
+                    canceledException);
+                DuckDbTransactions.CopyCleanupDiagnostics(canceledException, faulted);
+                return Task.FromException(faulted);
+            }
+
             return Task.FromCanceled(cancellationToken);
         }
         catch (Exception exception)
@@ -219,8 +245,18 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
             Execute(connection => DeleteColumns(connection, worksheetId, columnIds, cancellationToken), cancellationToken);
             return Task.CompletedTask;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException canceledException) when (cancellationToken.IsCancellationRequested)
         {
+            if (_database is { IsFaulted: true })
+            {
+                var faulted = new ProjectStorageException(
+                    ProjectStorageError.StorageFailure,
+                    "The raw data write was canceled, but native cleanup failed and the project database is no longer usable.",
+                    canceledException);
+                DuckDbTransactions.CopyCleanupDiagnostics(canceledException, faulted);
+                return Task.FromException(faulted);
+            }
+
             return Task.FromCanceled(cancellationToken);
         }
         catch (Exception exception)
@@ -286,9 +322,13 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
             cancellationToken.ThrowIfCancellationRequested();
             transaction.Commit();
         }
-        catch
+        catch (Exception primaryException)
         {
-            DuckDbTransactions.RollBack(transaction);
+            DuckDbTransactions.RollBackOrFault(
+                _database,
+                transaction,
+                primaryException,
+                BeforeRollbackHook);
             throw;
         }
     }
@@ -342,9 +382,13 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
             cancellationToken.ThrowIfCancellationRequested();
             transaction.Commit();
         }
-        catch
+        catch (Exception primaryException)
         {
-            DuckDbTransactions.RollBack(transaction);
+            DuckDbTransactions.RollBackOrFault(
+                _database,
+                transaction,
+                primaryException,
+                BeforeRollbackHook);
             throw;
         }
     }
@@ -367,7 +411,7 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
         DuckDbRawCatalog.Execute(connection, sql.ToString());
     }
 
-    private static long AppendStreamingRows(
+    private long AppendStreamingRows(
         DuckDBConnection connection,
         string tableName,
         IReadOnlyList<RawColumnSchema> columns,
@@ -376,6 +420,7 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
     {
         DuckDBAppender? appender = null;
         DuckDbRawRowWriter? writer = null;
+        var appenderClosed = false;
         Exception? primaryException = null;
         try
         {
@@ -389,6 +434,7 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
 
             cancellationToken.ThrowIfCancellationRequested();
             appender.Close();
+            appenderClosed = true;
             return writer.RowCount;
         }
         catch (Exception exception)
@@ -399,52 +445,65 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
         finally
         {
             writer?.Detach();
-            if (appender is not null)
-            {
-                try
-                {
-                    if (primaryException is not null)
-                    {
-                        // Discard any partially-written row/chunk before Dispose() flushes, avoiding native AVs.
-                        appender.Clear();
-                    }
-
-                    appender.Dispose();
-                }
-                catch when (primaryException is not null)
-                {
-                    // Preserve the primary failure so the outer transaction rollback runs and reports it.
-                }
-            }
+            DuckDbAppenders.CleanupOnExit(
+                _database,
+                appender,
+                appenderClosed,
+                primaryException,
+                BeforeAppenderClearHook,
+                BeforeAppenderDisposeHook);
         }
     }
 
-    private static void AppendRows(DuckDBConnection connection, string tableName, RawDataBlock block, CancellationToken cancellationToken)
+    private void AppendRows(DuckDBConnection connection, string tableName, RawDataBlock block, CancellationToken cancellationToken)
     {
-        using var appender = connection.CreateAppender(tableName);
-        for (var rowIndex = 0; rowIndex < block.RowCount; rowIndex++)
+        DuckDBAppender? appender = null;
+        var appenderClosed = false;
+        Exception? primaryException = null;
+        try
         {
-            if (rowIndex % CancellationCheckInterval == 0)
+            appender = connection.CreateAppender(tableName);
+            for (var rowIndex = 0; rowIndex < block.RowCount; rowIndex++)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-            }
-
-            var row = appender.CreateRow().AppendValue((long)rowIndex);
-            foreach (var column in block.Columns)
-            {
-                row = column switch
+                if (rowIndex % CancellationCheckInterval == 0)
                 {
-                    NumericRawDataColumn numeric when numeric.Values[rowIndex] is { } number => row.AppendValue(number),
-                    StringRawDataColumn text when text.Values[rowIndex] is { } value => row.AppendValue(value),
-                    NumericRawDataColumn or StringRawDataColumn => row.AppendNullValue(),
-                    _ => throw new NotSupportedException($"Raw data column type '{column.GetType().Name}' is not supported.")
-                };
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+
+                var row = appender.CreateRow().AppendValue((long)rowIndex);
+                BeforeAppendRowHook?.Invoke(rowIndex);
+                foreach (var column in block.Columns)
+                {
+                    row = column switch
+                    {
+                        NumericRawDataColumn numeric when numeric.Values[rowIndex] is { } number => row.AppendValue(number),
+                        StringRawDataColumn text when text.Values[rowIndex] is { } value => row.AppendValue(value),
+                        NumericRawDataColumn or StringRawDataColumn => row.AppendNullValue(),
+                        _ => throw new NotSupportedException($"Raw data column type '{column.GetType().Name}' is not supported.")
+                    };
+                }
+
+                row.EndRow();
             }
 
-            row.EndRow();
+            appender.Close();
+            appenderClosed = true;
         }
-
-        appender.Close();
+        catch (Exception exception)
+        {
+            primaryException = exception;
+            throw;
+        }
+        finally
+        {
+            DuckDbAppenders.CleanupOnExit(
+                _database,
+                appender,
+                appenderClosed,
+                primaryException,
+                BeforeAppenderClearHook,
+                BeforeAppenderDisposeHook);
+        }
     }
 
     // Replaced columns leave their previous blocks: a block without live columns is dropped, otherwise only

@@ -158,9 +158,11 @@ internal static class DuckDbRawCatalog
         DuckDBConnection connection,
         string tableName,
         IReadOnlyList<T> items,
-        Action<IDuckDBAppenderRow, T> appendRow)
+        Action<IDuckDBAppenderRow, T> appendRow,
+        DuckDbProjectDatabase? database = null)
     {
         DuckDBAppender? appender = null;
+        var appenderClosed = false;
         Exception? primaryException = null;
         try
         {
@@ -173,6 +175,7 @@ internal static class DuckDbRawCatalog
             }
 
             appender.Close();
+            appenderClosed = true;
         }
         catch (Exception exception)
         {
@@ -181,22 +184,7 @@ internal static class DuckDbRawCatalog
         }
         finally
         {
-            if (appender is not null)
-            {
-                try
-                {
-                    if (primaryException is not null)
-                    {
-                        appender.Clear();
-                    }
-
-                    appender.Dispose();
-                }
-                catch when (primaryException is not null)
-                {
-                    // Preserve the primary failure so the outer transaction rollback reports it.
-                }
-            }
+            DuckDbAppenders.CleanupOnExit(database, appender, appenderClosed, primaryException);
         }
     }
 
@@ -253,9 +241,80 @@ internal static class DuckDbRawCatalog
     };
 }
 
+internal static class DuckDbAppenders
+{
+    public static void CleanupOnExit(
+        DuckDbProjectDatabase? database,
+        DuckDBAppender? appender,
+        bool appenderClosed,
+        Exception? primaryException,
+        Action? beforeClear = null,
+        Action? beforeDispose = null)
+    {
+        if (appender is null)
+        {
+            return;
+        }
+
+        Exception? cleanupError = null;
+        var clearFailed = false;
+
+        if (primaryException is not null && !appenderClosed)
+        {
+            try
+            {
+                beforeClear?.Invoke();
+                appender.Clear();
+            }
+            catch (Exception clearException)
+            {
+                clearFailed = true;
+                cleanupError = clearException;
+            }
+        }
+
+        // In DuckDB.NET 1.5.5, DuckDBAppender.Dispose() invokes Close() -> AppendDataChunk().
+        // If Clear() failed on an incomplete row (especially VARCHAR), calling Dispose() can trigger a fatal
+        // native access violation (0xC0000005). Skip Dispose() when Clear() failed; the underlying SafeHandles
+        // release native memory without flushing the dirty DataChunk, and the connection is marked faulted below.
+        if (!clearFailed)
+        {
+            try
+            {
+                beforeDispose?.Invoke();
+                appender.Dispose();
+            }
+            catch (Exception disposeException)
+            {
+                cleanupError = disposeException;
+            }
+        }
+
+        if (cleanupError is null)
+        {
+            return;
+        }
+
+        database?.MarkFaulted(
+            $"The project database connection is unavailable because DuckDB appender cleanup failed: {cleanupError.Message}");
+
+        if (primaryException is not null)
+        {
+            if (!primaryException.Data.Contains(DuckDbAtomicWorksheetCreator.AppenderCleanupExceptionDataKey))
+            {
+                primaryException.Data[DuckDbAtomicWorksheetCreator.AppenderCleanupExceptionDataKey] = cleanupError;
+            }
+
+            return;
+        }
+
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(cleanupError);
+    }
+}
+
 internal static class DuckDbTransactions
 {
-    // Rolls back after a failure. A rollback failure is ignored so the original exception is the one reported.
+    // Rolls back after a failure during database initialization (before an instance is published).
     public static void RollBack(DuckDBTransaction transaction)
     {
         try
@@ -264,7 +323,41 @@ internal static class DuckDbTransactions
         }
         catch (Exception)
         {
-            // Intentionally ignored: the caller rethrows the original failure.
+            // Intentionally ignored during un-published initialization; caller disposes database and rethrows.
+        }
+    }
+
+    // Rolls back an active project database transaction; faults the connection and preserves both exceptions if rollback fails.
+    public static void RollBackOrFault(
+        DuckDbProjectDatabase? database,
+        DuckDBTransaction transaction,
+        Exception primaryException,
+        Action? beforeRollback = null)
+    {
+        try
+        {
+            beforeRollback?.Invoke();
+            transaction.Rollback();
+        }
+        catch (Exception rollbackException)
+        {
+            database?.MarkFaulted(
+                $"The project database is unavailable because transaction rollback failed: {rollbackException.Message}");
+            var storageException = new YAT.Application.Exceptions.ProjectStorageException(
+                YAT.Application.Exceptions.ProjectStorageError.StorageFailure,
+                $"The storage operation failed and rollback could not be confirmed ({rollbackException.Message}). Original error: {primaryException.Message}",
+                new AggregateException("The storage operation failed and rollback also failed.", primaryException, rollbackException));
+            CopyCleanupDiagnostics(primaryException, storageException);
+            throw storageException;
+        }
+    }
+
+    internal static void CopyCleanupDiagnostics(Exception source, Exception target)
+    {
+        if (source.Data.Contains(DuckDbAtomicWorksheetCreator.AppenderCleanupExceptionDataKey))
+        {
+            target.Data[DuckDbAtomicWorksheetCreator.AppenderCleanupExceptionDataKey] =
+                source.Data[DuckDbAtomicWorksheetCreator.AppenderCleanupExceptionDataKey];
         }
     }
 }

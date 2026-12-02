@@ -486,10 +486,12 @@ public sealed class DuckDbAtomicWorksheetCreatorTests : IDisposable
     public async Task SecondaryAppenderCleanupFailurePreservesPrimaryExceptionAndRollsBack()
     {
         var tp = new MutableTimeProvider(BaseTime);
-        var (db, project, _) = await CreateProjectWithSeedWorksheetAsync(timeProvider: tp);
+        var filePath = Path.Combine(_tempRoot, "cleanup-fail.yat");
+        var (db, project, _) = await CreateProjectWithSeedWorksheetAsync(filePath, tp);
+        DatabaseSnapshot before;
         using (db)
         {
-            var before = CaptureSnapshot(db);
+            before = CaptureSnapshot(db);
             var creator = new DuckDbAtomicWorksheetCreator(db, tp)
             {
                 PhaseHook = phase =>
@@ -516,8 +518,15 @@ public sealed class DuckDbAtomicWorksheetCreatorTests : IDisposable
             Assert.Equal("primary-producer-failure", primary.Message);
             var secondary = Assert.IsType<IOException>(primary.Data[DuckDbAtomicWorksheetCreator.AppenderCleanupExceptionDataKey]);
             Assert.Equal("simulated-cleanup-failure", secondary.Message);
-            Assert.Equal(before, CaptureSnapshot(db));
+
+            // Fail-closed: cleanup failure faults the connection even when transaction rollback succeeded.
+            var faultedEx = Assert.Throws<ProjectStorageException>(() => CaptureSnapshot(db));
+            Assert.Equal(ProjectStorageError.StorageFailure, faultedEx.Error);
         }
+
+        // Reopening the database file confirms the transaction rolled back cleanly before faulting.
+        using var reopened = _storage.Open(filePath);
+        Assert.Equal(before, CaptureSnapshot(reopened));
     }
 
     [Fact]
