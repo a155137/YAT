@@ -157,10 +157,12 @@ public sealed partial class FilenameRuleCandidateGenerator
         }
 
         // Prepare effective Retest selections: if RetestRound is selected without explicit RetestRole,
-        // expand RetestRole to its enclosing delimiter-bounded token (e.g., "RT1" around "1").
+        // expand RetestRole to its enclosing delimiter-bounded token ONLY if it contains a non-digit marker (e.g., "RT1" around "1").
         var retestEffectiveSelections = BuildEffectiveRetestSelections(retestStem, retestSample.Selections, delimiters);
         var hasRetestRound = retestEffectiveSelections.Any(s => s.Role == VisualFilenameRole.RetestRound);
         var hasExplicitRetestRole = retestEffectiveSelections.Any(s => s.Role == VisualFilenameRole.RetestRole);
+        var hasPartialRetestStage = HasNonDelimiterNeighbor(retestStem, retestStageSel, delimiters);
+        var hasSeparateRoleAndRound = HasSeparateRetestRoleAndRound(retestEffectiveSelections, retestStem, delimiters);
 
         // Build sample evaluation list: [0] Original, [1] Retest (with canonical TestStage expectation), [2..] AdditionalSamples.
         var canonicalRetestSelections = retestSample.Selections
@@ -188,7 +190,9 @@ public sealed partial class FilenameRuleCandidateGenerator
         var rawCandidates = new List<FilenameRuleCandidate>();
 
         // Strategy 1: Same-structure unified BoundaryRegex with optional retest segment (e.g., Case B: LOT01_FT1 / LOT01_FT1_RT1).
-        if (string.Equals(origStageText, retestStageText, StringComparison.Ordinal)
+        if (!hasPartialRetestStage
+            && !hasSeparateRoleAndRound
+            && string.Equals(origStageText, retestStageText, StringComparison.Ordinal)
             && (hasRetestRound || hasExplicitRetestRole))
         {
             var unifiedPattern = BuildRegexPattern(
@@ -295,8 +299,58 @@ public sealed partial class FilenameRuleCandidateGenerator
             return;
         }
 
-        // Build Original branch inner pattern (anchored stage prefix/exact if stage mapping applies, plus empty (?<retest>)).
+        if (hasRetestRound
+            && !retestSelections.Any(s => s.Role == VisualFilenameRole.RetestRole)
+            && string.IsNullOrWhiteSpace(retestMarker)
+            && activeStageMapping is null)
+        {
+            diagnostics.Add(
+                "dual-branch-regex: Independent numeric RetestRound requires an explicit RetestRole selection, RetestMarker, or TestStage mapping to safely distinguish Retest from Original.");
+            return;
+        }
+
+        var origStageSel = origSelections.First(s => s.Role == VisualFilenameRole.TestStage);
+        var retestStageSel = retestSelections.First(s => s.Role == VisualFilenameRole.TestStage);
+        var retestStagePartial = HasNonDelimiterNeighbor(retestStem, retestStageSel, delimiters);
+        var origStagePartial = HasNonDelimiterNeighbor(origStem, origStageSel, delimiters);
+
+        string? retestStageOverride = null;
+        string? retestMarkerInStage = null;
+        if (!hasRetestRound && !retestSelections.Any(s => s.Role == VisualFilenameRole.RetestRole))
+        {
+            retestStageOverride = BuildAnchoredRetestStagePattern(retestStageText, activeStageMapping, retestMarker!);
+            retestMarkerInStage = retestMarker;
+        }
+        else if (retestStagePartial)
+        {
+            var left = retestStageSel.StartIndex > 0 ? retestStem[retestStageSel.StartIndex - 1] : (char?)null;
+            var rightIdx = retestStageSel.StartIndex + retestStageSel.Length;
+            var right = rightIdx < retestStem.Length ? retestStem[rightIdx] : (char?)null;
+            if (!TryBuildBoundedStageShapePattern(retestStageText, left, right, delimiters, out var boundedRetestStage, out var stageErr))
+            {
+                diagnostics.Add($"dual-branch-regex: {stageErr}");
+                return;
+            }
+
+            retestStageOverride = boundedRetestStage;
+        }
+
+        // Build Original branch inner pattern (anchored stage prefix/exact if stage mapping or partial stage applies, plus empty (?<retest>)).
         var origStageOverride = BuildAnchoredOriginalStagePattern(origStageText, activeStageMapping);
+        if (origStageOverride is null && (retestStagePartial || origStagePartial))
+        {
+            var left = origStageSel.StartIndex > 0 ? origStem[origStageSel.StartIndex - 1] : (char?)null;
+            var rightIdx = origStageSel.StartIndex + origStageSel.Length;
+            var right = rightIdx < origStem.Length ? origStem[rightIdx] : (char?)null;
+            if (!TryBuildBoundedStageShapePattern(origStageText, left, right, delimiters, out var boundedOrigStage, out var origStageErr))
+            {
+                diagnostics.Add($"dual-branch-regex: {origStageErr}");
+                return;
+            }
+
+            origStageOverride = boundedOrigStage;
+        }
+
         var origInner = BuildBranchInnerPattern(
             origStem,
             origSelections,
@@ -305,15 +359,6 @@ public sealed partial class FilenameRuleCandidateGenerator
             stagePatternOverride: origStageOverride,
             retestMarkerInStage: null,
             appendEmptyRetestGroup: true);
-
-        // Build Retest branch inner pattern.
-        string? retestStageOverride = null;
-        string? retestMarkerInStage = null;
-        if (!hasRetestRound && !retestSelections.Any(s => s.Role == VisualFilenameRole.RetestRole))
-        {
-            retestStageOverride = BuildAnchoredRetestStagePattern(retestStageText, activeStageMapping, retestMarker!);
-            retestMarkerInStage = retestMarker;
-        }
 
         var retestInner = BuildBranchInnerPattern(
             retestStem,
@@ -467,12 +512,51 @@ public sealed partial class FilenameRuleCandidateGenerator
         }
 
         var tokenText = stem[start..end];
+        if (tokenText.All(char.IsDigit))
+        {
+            // Standalone pure-numeric round segment (e.g. "_1_") cannot safely serve as an implicit RetestRole marker.
+            return selections;
+        }
+
         var list = new List<VisualRoleSelection>(selections.Count + 1)
         {
             new(VisualFilenameRole.RetestRole, start, end - start, tokenText)
         };
         list.AddRange(selections);
         return list;
+    }
+
+    private static bool HasNonDelimiterNeighbor(string stem, VisualRoleSelection sel, char[] delimiters)
+    {
+        var leftNonDelim = sel.StartIndex > 0 && !delimiters.Contains(stem[sel.StartIndex - 1]);
+        var rightIdx = sel.StartIndex + sel.Length;
+        var rightNonDelim = rightIdx < stem.Length && !delimiters.Contains(stem[rightIdx]);
+        return leftNonDelim || rightNonDelim;
+    }
+
+    private static bool HasSeparateRetestRoleAndRound(
+        IReadOnlyList<VisualRoleSelection> selections,
+        string stem,
+        char[] delimiters)
+    {
+        var role = selections.FirstOrDefault(s => s.Role == VisualFilenameRole.RetestRole);
+        var round = selections.FirstOrDefault(s => s.Role == VisualFilenameRole.RetestRound);
+        if (role is null || round is null)
+        {
+            return false;
+        }
+
+        var minEnd = Math.Min(role.StartIndex + role.Length, round.StartIndex + round.Length);
+        var maxStart = Math.Max(role.StartIndex, round.StartIndex);
+        for (var i = minEnd; i < maxStart; i++)
+        {
+            if (delimiters.Contains(stem[i]))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string? ResolveExplicitRetestMarker(
@@ -580,7 +664,8 @@ public sealed partial class FilenameRuleCandidateGenerator
             var gap = stem[cursor..sel.StartIndex];
             if (gap.Length > 0)
             {
-                var gapPattern = SummarizeGap(gap, delimiters, fixedLengths: false);
+                var isSameSegmentGap = idx > 0 && !gap.Any(c => delimiters.Contains(c));
+                var gapPattern = SummarizeGap(gap, delimiters, fixedLengths: false, nonGreedy: isSameSegmentGap);
                 if (idx == 0 && allowOptionalPrefix)
                 {
                     sb.Append("(?:").Append(gapPattern).Append(")?");

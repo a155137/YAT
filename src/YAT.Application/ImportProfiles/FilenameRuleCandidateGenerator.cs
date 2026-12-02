@@ -612,7 +612,9 @@ public sealed partial class FilenameRuleCandidateGenerator
                 hasRetestGroup = true;
             }
 
-            var childPattern = GeneralizeSelectedValue(child.Role, child.SelectedText, null, delimiters, fixedLengths);
+            var childPattern = child.Role == VisualFilenameRole.RetestRole
+                ? Regex.Escape(child.SelectedText)
+                : GeneralizeSelectedValue(child.Role, child.SelectedText, null, delimiters, fixedLengths);
             sb.Append("(?<").Append(childGroup).Append('>').Append(childPattern).Append(')');
             localCursor = child.StartIndex + child.Length;
         }
@@ -676,13 +678,82 @@ public sealed partial class FilenameRuleCandidateGenerator
         return "[A-Za-z0-9._-]+";
     }
 
-    private static string SummarizeGap(string gap, char[] delimiters, bool fixedLengths)
+    internal static bool TryBuildBoundedStageShapePattern(
+        string stageText,
+        char? leftBoundaryChar,
+        char? rightBoundaryChar,
+        char[] delimiters,
+        out string pattern,
+        out string? error)
+    {
+        pattern = string.Empty;
+        error = null;
+
+        if (string.IsNullOrEmpty(stageText))
+        {
+            error = "TestStage selection cannot be empty.";
+            return false;
+        }
+
+        var hasNonDelimLeft = leftBoundaryChar is { } lc && !delimiters.Contains(lc);
+        var hasNonDelimRight = rightBoundaryChar is { } rc && !delimiters.Contains(rc);
+
+        if (hasNonDelimLeft && SameAlnumClass(leftBoundaryChar!.Value, stageText[0]))
+        {
+            error = $"Partial TestStage '{stageText}' has an ambiguous left boundary next to '{leftBoundaryChar}' without a delimiter or character-type transition.";
+            return false;
+        }
+
+        if (hasNonDelimRight && SameAlnumClass(stageText[^1], rightBoundaryChar!.Value))
+        {
+            error = $"Partial TestStage '{stageText}' has an ambiguous right boundary next to '{rightBoundaryChar}' without a delimiter or character-type transition.";
+            return false;
+        }
+
+        var sb = new StringBuilder();
+        var i = 0;
+        while (i < stageText.Length)
+        {
+            if (char.IsLetter(stageText[i]))
+            {
+                while (i < stageText.Length && char.IsLetter(stageText[i]))
+                {
+                    i++;
+                }
+
+                sb.Append("[A-Za-z]+");
+            }
+            else if (char.IsDigit(stageText[i]))
+            {
+                while (i < stageText.Length && char.IsDigit(stageText[i]))
+                {
+                    i++;
+                }
+
+                sb.Append(@"\d+");
+            }
+            else
+            {
+                sb.Append(Regex.Escape(stageText[i].ToString()));
+                i++;
+            }
+        }
+
+        pattern = sb.ToString();
+        return true;
+    }
+
+    private static bool SameAlnumClass(char a, char b) =>
+        (char.IsLetter(a) && char.IsLetter(b)) || (char.IsDigit(a) && char.IsDigit(b));
+
+    internal static string SummarizeGap(string gap, char[] delimiters, bool fixedLengths, bool nonGreedy = false)
     {
         if (fixedLengths)
         {
             return Regex.Escape(gap);
         }
 
+        var quantifierSuffix = nonGreedy ? "?" : string.Empty;
         var sb = new StringBuilder();
         var i = 0;
         while (i < gap.Length)
@@ -703,16 +774,16 @@ public sealed partial class FilenameRuleCandidateGenerator
             var token = gap[start..i];
             if (token.All(char.IsDigit))
             {
-                sb.Append(@"\d+");
+                sb.Append(@"\d+").Append(quantifierSuffix);
             }
             else if (token.All(char.IsLetterOrDigit))
             {
-                sb.Append("[A-Za-z0-9]+");
+                sb.Append("[A-Za-z0-9]+").Append(quantifierSuffix);
             }
             else
             {
                 var stopDelims = string.Concat(delimiters.Select(d => Regex.Escape(d.ToString())));
-                sb.Append($"[^\\r\\n{stopDelims}]+");
+                sb.Append($"[^\\r\\n{stopDelims}]+").Append(quantifierSuffix);
             }
         }
 

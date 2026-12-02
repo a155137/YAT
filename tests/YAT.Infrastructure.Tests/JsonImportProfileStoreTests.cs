@@ -433,4 +433,57 @@ public sealed class JsonImportProfileStoreTests : IDisposable
         Assert.Equal(CompositeSplitMode.Literal, legacyProfile.StructureRules.CompositeFields[0].SplitMode);
         Assert.Equal("/", legacyProfile.StructureRules.CompositeFields[0].Separator);
     }
+
+    [Fact]
+    public void GeneratedEmbeddedRetestMarkerAndIndependentRoundProfile_RoundTripsCleanly()
+    {
+        const string origFile = "X000AA-Z995.20260113010101.H00-0006_TST0006ZZ1_F1_1_20260113000000_20260114000000.Reg.zip";
+        const string origStem = "X000AA-Z995.20260113010101.H00-0006_TST0006ZZ1_F1_1_20260113000000_20260114000000";
+        const string retestFile = "X000AA-Z995.20260115010101.H00-0006_TST0006ZZ1_F1B12345R1_1_20260115000000_20260116000000.Reg.zip";
+        const string retestStem = "X000AA-Z995.20260115010101.H00-0006_TST0006ZZ1_F1B12345R1_1_20260115000000_20260116000000";
+
+        var generator = new FilenameRuleCandidateGenerator();
+        var gen = generator.Generate(new FilenameCandidateGenerationRequest
+        {
+            PrimarySampleFileName = origFile,
+            Selections =
+            [
+                new(VisualFilenameRole.LotId, origStem.IndexOf("H00-0006", StringComparison.Ordinal), 8, "H00-0006"),
+                new(VisualFilenameRole.TestStage, origStem.IndexOf("_F1_", StringComparison.Ordinal) + 1, 2, "F1")
+            ],
+            RetestSample = new AnnotatedSampleFilename(
+                retestFile,
+                [
+                    new(VisualFilenameRole.LotId, retestStem.IndexOf("H00-0006", StringComparison.Ordinal), 8, "H00-0006"),
+                    new(VisualFilenameRole.TestStage, retestStem.IndexOf("_F1", StringComparison.Ordinal) + 1, 2, "F1"),
+                    new(VisualFilenameRole.RetestRole, retestStem.IndexOf("R1_", StringComparison.Ordinal), 2, "R1"),
+                    new(VisualFilenameRole.RetestRound, retestStem.IndexOf("R1_1_", StringComparison.Ordinal) + 3, 1, "1")
+                ],
+                ExpectedRole: YAT.Application.FtImport.FtTestRole.Retest),
+            PreferredDelimiters = ['.', '_'],
+            ExistingRules = new FilenameRuleSet
+            {
+                AcceptedExtensions = [".Reg.zip"],
+                Mode = FilenameRuleMode.Structured,
+                SegmentDelimiters = ['.', '_'],
+                LotId = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 0 },
+                TestStage = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 1 },
+                Retest = new FilenameRetestRule()
+            }
+        });
+
+        Assert.True(gen.IsSuccess);
+        var profile = CreateProfile(name: "EmbeddedRetestRoundTrip") with { FilenameRules = gen.Candidates[0].RuleSet };
+        var bytes = ImportProfileJsonSerializer.Serialize(profile);
+        var roundTripped = ImportProfileJsonSerializer.Deserialize(bytes);
+
+        var matcher = new YAT.Application.FtImport.FilenameRuleMatcher();
+        var mOrig = matcher.Match(roundTripped, origFile);
+        var mRet = matcher.Match(roundTripped, retestFile);
+        Assert.True(mOrig.IsSuccess);
+        Assert.Equal(YAT.Application.FtImport.FtTestRole.Original, mOrig.Value!.TestRole);
+        Assert.True(mRet.IsSuccess);
+        Assert.Equal(YAT.Application.FtImport.FtTestRole.Retest, mRet.Value!.TestRole);
+        Assert.Equal(1, mRet.Value.RetestRound);
+    }
 }
