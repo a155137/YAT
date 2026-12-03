@@ -22,9 +22,10 @@ public sealed class DuckDbWorksheetRepository : IWorksheetRepository
     }
 
     public Task<Worksheet?> GetByIdAsync(Guid id, CancellationToken cancellationToken) =>
-        DuckDbMetadata.RunAsync(_database, connection =>
-            DuckDbMetadata.Query(connection, $"{SelectWorksheets} WHERE id = $id", Read, ("id", id)).SingleOrDefault(),
-            cancellationToken);
+        DuckDbMetadata.RunAsync(_database, connection => GetById(connection, id), cancellationToken);
+
+    internal static Worksheet? GetById(DuckDBConnection connection, Guid id) =>
+        DuckDbMetadata.Query(connection, $"{SelectWorksheets} WHERE id = $id", Read, ("id", id)).SingleOrDefault();
 
     public Task<IReadOnlyList<Worksheet>> GetByProjectIdAsync(Guid projectId, CancellationToken cancellationToken) =>
         DuckDbMetadata.RunAsync<IReadOnlyList<Worksheet>>(_database, connection =>

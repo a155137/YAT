@@ -246,4 +246,53 @@ public class WorksheetColumnDeletionTests
             [typeof(Guid), typeof(IReadOnlyList<Guid>), typeof(CancellationToken)],
             typeof(MainWindowSession).GetMethod(nameof(MainWindowSession.DeleteColumnsAsync))!.GetParameters().Select(parameter => parameter.ParameterType));
     }
+
+    [Fact]
+    public async Task PersistentDuckDbSession_AtomicColumnDeletionRefreshesViewportAndPersistsAcrossReopen()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "yat-ar05-ui-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var filePath = Path.Combine(tempRoot, "project.yat");
+            var compositionRoot = new CompositionRoot(new FixedTimeProvider(Now), Path.Combine(tempRoot, "tmp"));
+            var clipboard = new FakeClipboard { Text = CanonicalText };
+
+            using (var session = compositionRoot.CreateProjectFileSession(filePath))
+            {
+                Assert.NotNull(session.AtomicWorksheetColumnDeleter);
+                var vm = compositionRoot.CreateMainWindowViewModel(compositionRoot.CreateMainWindowSession(session, clipboard, clipboard));
+                await vm.CreateDefaultWorkspaceAsync();
+                await vm.GridLoadTask;
+                await vm.PasteCommand.ExecuteAsync(null);
+                await vm.GridLoadTask;
+
+                var siteId = vm.GridColumns.Single(c => c.Name == "SITE").ColumnId;
+                var reg2Id = vm.GridColumns.Single(c => c.Name == "Reg2").ColumnId;
+                vm.SelectColumn(siteId);
+                vm.ToggleColumnSelection(reg2Id);
+                await vm.DeleteSelectedColumnsCommand.ExecuteAsync(null);
+                await vm.GridLoadTask;
+
+                Assert.Equal(["No", "Bin", "Reg1"], vm.GridColumns.Select(c => c.Name).ToArray());
+                Assert.Equal([0, 1, 2], vm.GridColumns.Select(c => c.Index).ToArray());
+                Assert.Equal("3 rows · 3 columns", vm.SelectedWorksheetSummary);
+                Assert.Null(vm.ErrorMessage);
+                Assert.Equal([["1", "1", "5"], ["2", "2", "7"], ["3", "1", "2"]], await WorksheetTestReader.ReadFormattedRowsAsync(vm, Token));
+            }
+
+            using (var reopened = await compositionRoot.OpenProjectFileSessionAsync(filePath, Token))
+            {
+                var vm2 = compositionRoot.CreateMainWindowViewModel(compositionRoot.CreateMainWindowSession(reopened, clipboard, clipboard));
+                await vm2.LoadProjectAsync();
+                await vm2.GridLoadTask;
+                Assert.Equal(["No", "Bin", "Reg1"], vm2.GridColumns.Select(c => c.Name).ToArray());
+                Assert.Equal([["1", "1", "5"], ["2", "2", "7"], ["3", "1", "2"]], await WorksheetTestReader.ReadFormattedRowsAsync(vm2, Token));
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
 }

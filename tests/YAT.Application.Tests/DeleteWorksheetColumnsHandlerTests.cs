@@ -373,4 +373,41 @@ public class DeleteWorksheetColumnsHandlerTests
         Assert.Empty(fixture.Columns.Updated);
         Assert.Equal(["A", "B", "C"], (await fixture.StoredAsync()).Select(column => column.Name));
     }
+
+    [Fact]
+    public async Task DelegatesToAtomicColumnDeleterWhenProvided_AfterValidatingInputs()
+    {
+        var fixture = new Fixture();
+        var a = fixture.Column(0, "A");
+        var b = fixture.Column(1, "B");
+        var spy = new SpyAtomicColumnDeleter([a]);
+        var handler = new DeleteWorksheetColumnsHandler(fixture.Worksheets, fixture.Columns, fixture.RawStore, spy);
+
+        // Input validation runs before delegating.
+        await Assert.ThrowsAsync<ArgumentException>(() => handler.HandleAsync(new DeleteWorksheetColumnsCommand(fixture.Worksheet.Id, []), Token));
+        await Assert.ThrowsAsync<ArgumentException>(() => handler.HandleAsync(new DeleteWorksheetColumnsCommand(fixture.Worksheet.Id, [b.Id, b.Id]), Token));
+        Assert.Empty(spy.Calls);
+
+        // Valid call delegates directly without calling legacy non-atomic repositories.
+        var remaining = await handler.HandleAsync(new DeleteWorksheetColumnsCommand(fixture.Worksheet.Id, [b.Id]), Token);
+        Assert.Equal([a.Id], remaining.Select(c => c.Id).ToArray());
+        var call = Assert.Single(spy.Calls);
+        Assert.Equal(fixture.Worksheet.Id, call.WorksheetId);
+        Assert.Equal([b.Id], call.ColumnIds);
+        fixture.AssertNothingChanged();
+    }
+
+    private sealed class SpyAtomicColumnDeleter(IReadOnlyList<WorksheetColumn> result) : IAtomicWorksheetColumnDeleter
+    {
+        public List<(Guid WorksheetId, Guid[] ColumnIds)> Calls { get; } = [];
+
+        public Task<IReadOnlyList<WorksheetColumn>> DeleteColumnsAsync(
+            Guid worksheetId,
+            IReadOnlyList<Guid> columnIds,
+            CancellationToken cancellationToken = default)
+        {
+            Calls.Add((worksheetId, columnIds.ToArray()));
+            return Task.FromResult(result);
+        }
+    }
 }

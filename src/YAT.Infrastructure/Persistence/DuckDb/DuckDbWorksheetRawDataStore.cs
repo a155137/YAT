@@ -508,7 +508,10 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
 
     // Replaced columns leave their previous blocks: a block without live columns is dropped, otherwise only
     // the retired physical columns are dropped. Live values are never updated.
-    private static void RetireReplacedStorage(DuckDBConnection connection, IEnumerable<DuckDbCatalogColumn> replacedColumns)
+    internal static void RetireReplacedStorage(
+        DuckDBConnection connection,
+        IEnumerable<DuckDbCatalogColumn> replacedColumns,
+        Action? onColumnOrBlockRetired = null)
     {
         foreach (var previousBlock in replacedColumns.GroupBy(column => (column.BlockId, column.TableName)))
         {
@@ -517,12 +520,14 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
             {
                 DuckDbRawCatalog.Execute(connection, $"DROP TABLE {table}");
                 DuckDbRawCatalog.DeleteBlock(connection, previousBlock.Key.BlockId);
+                onColumnOrBlockRetired?.Invoke();
                 continue;
             }
 
             foreach (var retired in previousBlock)
             {
                 DuckDbRawCatalog.Execute(connection, $"ALTER TABLE {table} DROP COLUMN {DuckDbIdentifiers.Quote(retired.PhysicalName)}");
+                onColumnOrBlockRetired?.Invoke();
             }
         }
     }

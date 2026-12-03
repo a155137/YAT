@@ -892,9 +892,11 @@ public partial class MainWindowViewModel : ViewModelBase
         var deletedColumnIds = SelectedColumns.Select(column => column.Id).ToArray();
 
         IsBusy = true;
+        var persisted = false;
         try
         {
             var remaining = await _session.DeleteColumnsAsync(worksheet.Id, deletedColumnIds, cancellationToken);
+            persisted = true;
 
             columns.Clear();
             foreach (var column in remaining)
@@ -912,9 +914,15 @@ public partial class MainWindowViewModel : ViewModelBase
                 await ReloadGridFromFirstPageAsync();
             }
         }
+        catch (OperationCanceledException) when (!persisted)
+        {
+            // Cancellation before commit is not an error; the UI state stays as it was.
+        }
         catch (OperationCanceledException)
         {
-            // Cancellation is not an error; the UI state stays as it was.
+            ErrorMessage = deletedColumnIds.Length == 1
+                ? "The column was deleted, but refreshing the worksheet view was canceled."
+                : "The columns were deleted, but refreshing the worksheet view was canceled.";
         }
         catch (Exception ex) when (ex is ValidationException or EntityNotFoundException)
         {
@@ -922,7 +930,11 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         catch (ProjectStorageException ex)
         {
-            ErrorMessage = ProjectStorageMessages.For(ex);
+            ErrorMessage = persisted
+                ? (deletedColumnIds.Length == 1
+                    ? "The column was deleted, but the worksheet view could not be refreshed."
+                    : "The columns were deleted, but the worksheet view could not be refreshed.")
+                : ProjectStorageMessages.For(ex);
         }
         catch (ProjectSessionClosedException)
         {
@@ -931,7 +943,11 @@ public partial class MainWindowViewModel : ViewModelBase
         catch (RawDataStorageException)
         {
             // Storage details stay out of the UI.
-            ErrorMessage = deletedColumnIds.Length == 1 ? "The column could not be deleted." : "The columns could not be deleted.";
+            ErrorMessage = persisted
+                ? (deletedColumnIds.Length == 1
+                    ? "The column was deleted, but the worksheet view could not be refreshed."
+                    : "The columns were deleted, but the worksheet view could not be refreshed.")
+                : (deletedColumnIds.Length == 1 ? "The column could not be deleted." : "The columns could not be deleted.");
         }
         finally
         {

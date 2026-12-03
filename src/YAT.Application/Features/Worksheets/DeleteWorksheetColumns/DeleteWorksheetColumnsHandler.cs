@@ -5,27 +5,29 @@ using YAT.Domain.Entities;
 namespace YAT.Application.Features.Worksheets.DeleteWorksheetColumns;
 
 // Deletes one or more worksheet columns as a whole, in a single batch: all columns are validated first, their raw
-// values are retired with one raw store call, their metadata is deleted, and the surviving columns are reindexed
-// contiguously (0..N-1) once, in their existing order. Survivors keep their Id and all other properties.
+// values are retired, their metadata is deleted, and the surviving columns are reindexed contiguously (0..N-1) once,
+// in their existing order. Survivors keep their Id and all other properties.
 //
-// Known limitation: column metadata and raw data are not persisted in one transaction. Raw storage is retired
-// first (all or nothing), so a raw failure leaves the metadata untouched; a metadata failure after that point
-// surfaces as an exception with the raw values already retired. Deleting the columns that still exist then
-// completes the metadata part.
+// In persistent DuckDB sessions an IAtomicWorksheetColumnDeleter runs all persistent changes (raw storage, raw
+// catalog, column metadata, reindexing, and worksheet counts) inside one database transaction. When no atomic
+// deleter is supplied (legacy in-memory test composition), the repository/store fallback is used.
 public sealed class DeleteWorksheetColumnsHandler
 {
     private readonly IWorksheetRepository _worksheets;
     private readonly IWorksheetColumnRepository _columns;
     private readonly IWorksheetRawDataStore _rawDataStore;
+    private readonly IAtomicWorksheetColumnDeleter? _atomicColumnDeleter;
 
     public DeleteWorksheetColumnsHandler(
         IWorksheetRepository worksheets,
         IWorksheetColumnRepository columns,
-        IWorksheetRawDataStore rawDataStore)
+        IWorksheetRawDataStore rawDataStore,
+        IAtomicWorksheetColumnDeleter? atomicColumnDeleter = null)
     {
         _worksheets = worksheets;
         _columns = columns;
         _rawDataStore = rawDataStore;
+        _atomicColumnDeleter = atomicColumnDeleter;
     }
 
     // Returns the worksheet's remaining column metadata ordered by Index.
@@ -46,6 +48,11 @@ public sealed class DeleteWorksheetColumnsHandler
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (_atomicColumnDeleter is not null)
+        {
+            return await _atomicColumnDeleter.DeleteColumnsAsync(command.WorksheetId, command.ColumnIds, cancellationToken);
+        }
 
         // 1. Validate everything before any change.
         if (await _worksheets.GetByIdAsync(command.WorksheetId, cancellationToken) is null)

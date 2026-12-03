@@ -117,7 +117,11 @@ public sealed class CompositionRoot
             projectSession.PasteExecution,
             projectSession.WorksheetColumns,
             new WorksheetDataQueryService(projectSession.Worksheets, projectSession.WorksheetColumns, projectSession.RawDataStore),
-            new DeleteWorksheetColumnsHandler(projectSession.Worksheets, projectSession.WorksheetColumns, projectSession.RawDataStore),
+            new DeleteWorksheetColumnsHandler(
+                projectSession.Worksheets,
+                projectSession.WorksheetColumns,
+                projectSession.RawDataStore,
+                projectSession.AtomicWorksheetColumnDeleter),
             new WorksheetColumnsTsvExporter(projectSession.Worksheets, projectSession.WorksheetColumns, projectSession.RawDataStore),
             new ProjectMetadataQueryService(projectSession.Projects, projectSession.Worksheets, projectSession.WorksheetColumns),
             new GraphDataQueryService(projectSession.Worksheets, projectSession.WorksheetColumns, projectSession.RawDataStore),
@@ -328,8 +332,17 @@ public sealed class CompositionRoot
             var rawDataStore = new DuckDbWorksheetRawDataStore(database);
             var pasteExecution = new PasteExecutionService(worksheets, worksheetColumns, rawDataStore);
             var atomicWorksheetCreator = new DuckDbAtomicWorksheetCreator(database, _timeProvider);
+            var atomicWorksheetColumnDeleter = new DuckDbAtomicWorksheetColumnDeleter(database, _timeProvider);
 
-            return new ProjectSession(projects, worksheets, worksheetColumns, rawDataStore, pasteExecution, database, atomicWorksheetCreator);
+            return new ProjectSession(
+                projects,
+                worksheets,
+                worksheetColumns,
+                rawDataStore,
+                pasteExecution,
+                database,
+                atomicWorksheetCreator,
+                atomicWorksheetColumnDeleter);
         }
         catch
         {

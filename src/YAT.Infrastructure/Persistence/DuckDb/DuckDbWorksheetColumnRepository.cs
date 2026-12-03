@@ -25,10 +25,11 @@ public sealed class DuckDbWorksheetColumnRepository : IWorksheetColumnRepository
     }
 
     public Task<IReadOnlyList<WorksheetColumn>> GetByWorksheetIdAsync(Guid worksheetId, CancellationToken cancellationToken) =>
-        DuckDbMetadata.RunAsync<IReadOnlyList<WorksheetColumn>>(_database, connection =>
-            DuckDbMetadata.Query(
-                connection, $"{SelectColumns} WHERE worksheet_id = $worksheet ORDER BY column_index, id", Read, ("worksheet", worksheetId)),
-            cancellationToken);
+        DuckDbMetadata.RunAsync<IReadOnlyList<WorksheetColumn>>(_database, connection => GetByWorksheetId(connection, worksheetId), cancellationToken);
+
+    internal static List<WorksheetColumn> GetByWorksheetId(DuckDBConnection connection, Guid worksheetId) =>
+        DuckDbMetadata.Query(
+            connection, $"{SelectColumns} WHERE worksheet_id = $worksheet ORDER BY column_index, id", Read, ("worksheet", worksheetId));
 
     public Task AddAsync(WorksheetColumn column, CancellationToken cancellationToken) =>
         DuckDbMetadata.RunAsync(_database, connection =>
@@ -119,6 +120,29 @@ public sealed class DuckDbWorksheetColumnRepository : IWorksheetColumnRepository
         else if (columns.Length > 1)
         {
             AddBatch(connection, columns, now, database);
+        }
+    }
+
+    internal static void UpdateColumns(DuckDBConnection connection, WorksheetColumn[] columns, DateTimeOffset now, DuckDbProjectDatabase? database = null)
+    {
+        if (columns.Length == 1)
+        {
+            UpdateSingle(connection, columns[0], now);
+        }
+        else if (columns.Length > 1)
+        {
+            UpdateBatch(connection, columns, now, database);
+        }
+    }
+
+    internal static void DeleteByIds(DuckDBConnection connection, IReadOnlyList<Guid> columnIds)
+    {
+        foreach (var columnId in columnIds)
+        {
+            if (DuckDbMetadata.Execute(connection, "DELETE FROM worksheet_column WHERE id = $id", ("id", columnId)) == 0)
+            {
+                throw new EntityNotFoundException(nameof(WorksheetColumn), columnId);
+            }
         }
     }
 
