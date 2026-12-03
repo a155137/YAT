@@ -14,6 +14,12 @@ public sealed record ResolvedHeaderColumn(
     int ColumnIndex,
     string Name);
 
+public sealed record NormalizedHeaderColumn(
+    int PhysicalColumnIndex,
+    int ExpandedColumnIndex,
+    string OriginalName,
+    string NormalizedName);
+
 public sealed record DatalogStructureScanResult(
     bool IsSuccess,
     ResolvedRowPositions? RowPositions,
@@ -27,12 +33,15 @@ public sealed record DatalogStructureScanResult(
     IReadOnlyList<ResolvedHeaderColumn> AvailableTestHeaders,
     long RowsScanned,
     IReadOnlyList<DatalogDiagnostic> Diagnostics,
-    IReadOnlyList<ResolvedHeaderColumn>? ReservedIgnoredColumns = null)
+    IReadOnlyList<ResolvedHeaderColumn>? ReservedIgnoredColumns = null,
+    IReadOnlyList<NormalizedHeaderColumn>? NormalizedMeasurementHeaders = null)
 {
     public IReadOnlyList<ResolvedHeaderColumn> ReservedIgnoredColumns { get; } = ReservedIgnoredColumns ?? [];
 
+    public IReadOnlyList<NormalizedHeaderColumn> NormalizedMeasurementHeaders { get; } = NormalizedMeasurementHeaders ?? [];
+
     public static DatalogStructureScanResult Failure(long rowsScanned, params DatalogDiagnostic[] diagnostics) =>
-        new(false, null, [], [], [], null, null, false, [], [], rowsScanned, diagnostics, []);
+        new(false, null, [], [], [], null, null, false, [], [], rowsScanned, diagnostics, [], []);
 }
 
 // Streaming datalog structure scanner (FT-01B).
@@ -387,9 +396,12 @@ public sealed class DatalogStructureScanner
         }
 
         // Record all reserved '-1' physical source columns (including any also listed in IgnoredColumns) without duplicate counting,
-        // ensure they are excluded, and keep remaining columns as AvailableTestHeaders with original allHeaders indices.
+        // ensure they are excluded, normalize measurement header identity (Trim) while checking for same-source collisions,
+        // and keep remaining columns as AvailableTestHeaders with original allHeaders indices.
         var reservedIgnoredColumns = new List<ResolvedHeaderColumn>();
         var availableTests = new List<ResolvedHeaderColumn>();
+        var normalizedMeasurementHeaders = new List<NormalizedHeaderColumn>();
+        var seenNormalizedMeasurements = new Dictionary<string, (int ExpandedIndex, int PhysicalIndex)>(StringComparer.Ordinal);
         for (var i = 0; i < allHeaders.Length; i++)
         {
             if (!isCompositeOutput[i] && IsReservedIgnoredHeader(allHeaders[i]))
@@ -399,9 +411,30 @@ public sealed class DatalogStructureScanner
                 continue;
             }
 
-            if (!excludedIndices.Contains(i))
+            if (excludedIndices.Contains(i))
             {
-                availableTests.Add(new ResolvedHeaderColumn(i, allHeaders[i]));
+                continue;
+            }
+
+            var rawName = allHeaders[i];
+            var normalizedName = rawName.Trim();
+            var physicalIndex = physicalIndexByExpandedIndex[i];
+
+            if (seenNormalizedMeasurements.TryGetValue(normalizedName, out var first))
+            {
+                return DatalogStructureScanResult.Failure(
+                    rowNumber,
+                    new DatalogDiagnostic(
+                        DatalogScanErrorCode.DuplicateHeader,
+                        headerNum,
+                        $"Duplicate measurement header '{normalizedName}' after normalizing whitespace (expanded columns {first.ExpandedIndex + 1} and {i + 1}; 1-based physical columns {first.PhysicalIndex + 1} and {physicalIndex + 1})."));
+            }
+
+            seenNormalizedMeasurements.Add(normalizedName, (i, physicalIndex));
+            availableTests.Add(new ResolvedHeaderColumn(i, normalizedName));
+            if (!string.Equals(rawName, normalizedName, StringComparison.Ordinal))
+            {
+                normalizedMeasurementHeaders.Add(new NormalizedHeaderColumn(physicalIndex, i, rawName, normalizedName));
             }
         }
 
@@ -418,7 +451,8 @@ public sealed class DatalogStructureScanner
             AvailableTestHeaders: availableTests,
             RowsScanned: rowNumber,
             Diagnostics: [],
-            ReservedIgnoredColumns: reservedIgnoredColumns);
+            ReservedIgnoredColumns: reservedIgnoredColumns,
+            NormalizedMeasurementHeaders: normalizedMeasurementHeaders);
     }
 
     private static bool MatchesRow(RowIdentifier identifier, int rowNumber, string[] fields)
@@ -488,6 +522,18 @@ public sealed class DatalogStructureScanner
             if (string.Equals(headers[i], selector.HeaderName, StringComparison.Ordinal))
             {
                 matches.Add(i);
+            }
+        }
+
+        if (matches.Count == 0 && !string.IsNullOrWhiteSpace(selector.HeaderName))
+        {
+            var trimmedTarget = selector.HeaderName.Trim();
+            for (var i = 0; i < headers.Length; i++)
+            {
+                if (string.Equals(headers[i].Trim(), trimmedTarget, StringComparison.Ordinal))
+                {
+                    matches.Add(i);
+                }
             }
         }
 

@@ -76,10 +76,12 @@ public static class ExternalHeaderMappingResolver
         }
 
         var entryByOriginal = new Dictionary<string, ExternalHeaderMappingEntry>(spec.Entries.Count, StringComparer.Ordinal);
+        var ambiguousOriginals = new HashSet<string>(StringComparer.Ordinal);
         foreach (var rawEntry in spec.Entries)
         {
-            if (string.IsNullOrWhiteSpace(rawEntry.OriginalHeader)
-                || protectedColumnNames.Contains(rawEntry.OriginalHeader))
+            var normalizedOriginal = rawEntry.OriginalHeader.Trim();
+            if (string.IsNullOrWhiteSpace(normalizedOriginal)
+                || protectedColumnNames.Contains(normalizedOriginal))
             {
                 continue;
             }
@@ -90,13 +92,24 @@ public static class ExternalHeaderMappingResolver
                 continue;
             }
 
-            entryByOriginal.TryAdd(rawEntry.OriginalHeader, rawEntry with { NewHeader = normalizedNew });
+            if (!entryByOriginal.TryAdd(normalizedOriginal, rawEntry with { NewHeader = normalizedNew }))
+            {
+                ambiguousOriginals.Add(normalizedOriginal);
+            }
         }
 
         var items = new ExternalHeaderDisplayItem[unionHeaders.Count];
         for (var i = 0; i < unionHeaders.Count; i++)
         {
-            items[i] = ResolveSingleHeader(unionHeaders[i], mode, protectedColumnNames, entryByOriginal);
+            var header = unionHeaders[i];
+            if (ambiguousOriginals.Contains(header))
+            {
+                items[i] = new ExternalHeaderDisplayItem(header, null, header, ExternalHeaderPreviewStatus.Conflict);
+            }
+            else
+            {
+                items[i] = ResolveSingleHeader(header, mode, protectedColumnNames, entryByOriginal);
+            }
         }
 
         return Array.AsReadOnly(items);
@@ -158,30 +171,31 @@ public static class ExternalHeaderMappingResolver
                     continue;
                 }
 
-                var entry = rawEntry with { NewHeader = normalizedNew };
-                if (!entryByOriginal.TryAdd(entry.OriginalHeader, entry))
+                var normalizedOriginal = rawEntry.OriginalHeader.Trim();
+                var entry = rawEntry with { OriginalHeader = normalizedOriginal, NewHeader = normalizedNew };
+                if (!entryByOriginal.TryAdd(normalizedOriginal, entry))
                 {
                     errors.Add(new FtImportDiagnostic(
                         FtImportDiagnosticSeverity.Error,
                         FtImportDiagnosticCode.ExternalHeaderMappingInvalid,
-                        $"Duplicate external header mapping for Original Header '{entry.OriginalHeader}'."));
+                        $"Duplicate external header mapping for Original Header '{normalizedOriginal}' (at column {rawEntry.ColumnIndex + 1})."));
                     continue;
                 }
 
                 // UAT-03: Automatically exclude protected original-header mappings without error or unused warning.
-                if (protectedColumnNames.Contains(entry.OriginalHeader))
+                if (protectedColumnNames.Contains(normalizedOriginal))
                 {
                     ignoredProtectedCount++;
                     continue;
                 }
 
                 // UAT-04: Distinguish valid unselected mappings from extra mappings absent from the union schema.
-                if (!unionHeaderSet.Contains(entry.OriginalHeader))
+                if (!unionHeaderSet.Contains(normalizedOriginal))
                 {
                     warnings.Add(new FtImportDiagnostic(
                         FtImportDiagnosticSeverity.Warning,
                         FtImportDiagnosticCode.ExternalHeaderUnused,
-                        $"External header mapping for '{entry.OriginalHeader}' did not match any measurement column in the scanned datalog files and was ignored."));
+                        $"External header mapping for '{rawEntry.OriginalHeader}' did not match any measurement column in the scanned datalog files and was ignored."));
                 }
             }
         }

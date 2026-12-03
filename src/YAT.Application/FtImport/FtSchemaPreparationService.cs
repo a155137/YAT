@@ -123,6 +123,17 @@ public sealed class FtSchemaPreparationService
                         TestStage: file.TestStage));
                 }
 
+                if (frozenStructure.NormalizedMeasurementHeaders.Count > 0)
+                {
+                    warnings.Add(new FtImportDiagnostic(
+                        FtImportDiagnosticSeverity.Warning,
+                        FtImportDiagnosticCode.MeasurementHeadersNormalized,
+                        BuildMeasurementHeadersNormalizedWarning(file.FileName, frozenStructure.NormalizedMeasurementHeaders),
+                        SourcePath: file.SourcePath,
+                        LotId: file.LotId,
+                        TestStage: file.TestStage));
+                }
+
                 var availableHeaders = new string[frozenStructure.AvailableTestHeaders.Count];
                 for (var i = 0; i < frozenStructure.AvailableTestHeaders.Count; i++)
                 {
@@ -662,7 +673,41 @@ public sealed class FtSchemaPreparationService
             AvailableTestHeaders: Array.AsReadOnly(structure.AvailableTestHeaders.Select(c => c with { }).ToArray()),
             RowsScanned: structure.RowsScanned,
             Diagnostics: Array.AsReadOnly(structure.Diagnostics.Select(d => d with { }).ToArray()),
-            ReservedIgnoredColumns: Array.AsReadOnly(structure.ReservedIgnoredColumns.Select(c => c with { }).ToArray()));
+            ReservedIgnoredColumns: Array.AsReadOnly(structure.ReservedIgnoredColumns.Select(c => c with { }).ToArray()),
+            NormalizedMeasurementHeaders: Array.AsReadOnly(structure.NormalizedMeasurementHeaders.Select(c => c with { }).ToArray()));
+    }
+
+    private static string BuildMeasurementHeadersNormalizedWarning(string fileName, IReadOnlyList<NormalizedHeaderColumn> normalizedColumns)
+    {
+        const int maxDisplayedExamples = 5;
+        var count = normalizedColumns.Count;
+        var noun = count == 1 ? "header" : "headers";
+        var examples = string.Join(
+            ", ",
+            normalizedColumns
+                .Take(maxDisplayedExamples)
+                .Select(c => $"{FormatVisibleWhitespace(c.OriginalName, c.NormalizedName)} -> {c.NormalizedName} (col {c.PhysicalColumnIndex + 1})"));
+        var suffix = count > maxDisplayedExamples ? ", ..." : string.Empty;
+        return $"Source '{fileName}': Removed leading or trailing whitespace from {count} measurement {noun}: {examples}{suffix}.";
+    }
+
+    private static string FormatVisibleWhitespace(string original, string normalized)
+    {
+        var leading = 0;
+        while (leading < original.Length && char.IsWhiteSpace(original[leading]))
+        {
+            leading++;
+        }
+
+        var trailing = 0;
+        while (trailing < original.Length - leading && char.IsWhiteSpace(original[original.Length - 1 - trailing]))
+        {
+            trailing++;
+        }
+
+        var leadText = leading > 0 ? $"[{leading} leading {(leading == 1 ? "space" : "spaces")}]" : string.Empty;
+        var trailText = trailing > 0 ? $"[{trailing} trailing {(trailing == 1 ? "space" : "spaces")}]" : string.Empty;
+        return $"{leadText}{normalized}{trailText}";
     }
 
     private static string BuildReservedHeadersIgnoredWarning(string fileName, IReadOnlyList<ResolvedHeaderColumn> reservedColumns)

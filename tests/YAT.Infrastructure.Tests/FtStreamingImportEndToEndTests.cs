@@ -1192,6 +1192,52 @@ public async Task Import_ProgressCountersAreMonotonicThrottledAccurateAndComplet
         }
     }
 
+    [Fact]
+    public async Task PaddedMeasurementHeaders_UnifyAcrossFilesAndPersistCleanDuckDbColumnsAndExactValues()
+    {
+        var profile = CreateProfile(goodBins: ["01"], nonRetestFailBins: ["99"]);
+        WritePlain("e01h_src", NameOf("LOTA", "F1", 1, ".csv"),
+            "UNIT_ID,SOFT_BIN,SITE_NUM,R481_ALS0_GC     ,  PS_OFFSET  ,  ALS Gain  ",
+            "1,01,0,10.25,20.5,30.75");
+        WriteZip("e01h_src", NameOf("LOTA", "F1", 2, ".Reg.zip"), "part2.csv",
+            "UNIT_ID,SOFT_BIN,SITE_NUM,  R481_ALS0_GC,PS_OFFSET,ALS Gain   ",
+            "2,99,1,40.25,50.5,60.75");
+        WriteZip("e01h_src", NameOf("LOTA", "F1B45678R1", 1, ".Reg.zip"), "rt.csv",
+            "UNIT_ID,SOFT_BIN,SITE_NUM,R481_ALS0_GC,PS_OFFSET     ,   ALS Gain",
+            "3,01,2,70.25,80.5,90.75");
+        WritePlain("e01h_src", NameOf("LOTB", "F1", 1, ".csv"),
+            "UNIT_ID,SOFT_BIN,SITE_NUM,R481_ALS0_GC   ",
+            "4,01,0,100.25");
+
+        var preparedPlan = PreparePlan(profile, "e01h_src");
+        Assert.Equal(["R481_ALS0_GC", "PS_OFFSET", "ALS Gain"], preparedPlan.SelectedMeasurementHeaders);
+
+        var tp = new FixedTimeProvider(BaseTime);
+        var (db, project, _) = await CreateProjectAsync();
+        using (db)
+        {
+            var creator = new DuckDbAtomicWorksheetCreator(db, tp);
+            var res = await _importer.ImportAsync(creator, project.Id, "E01H_Sheet", preparedPlan, progress: null, Token);
+            Assert.True(res.IsSuccess, string.Join(" | ", res.Errors.Select(e => e.Message)));
+            Assert.Equal(4, res.Worksheet!.RowCount);
+            Assert.Equal(
+                ["Lot_ID", "Bin", "Site", "Test_Role", "R481_ALS0_GC", "PS_OFFSET", "ALS Gain"],
+                res.Columns.Select(c => c.Name).ToArray());
+
+            var queryService = new WorksheetDataQueryService(
+                new DuckDbWorksheetRepository(db),
+                new DuckDbWorksheetColumnRepository(db, tp),
+                new DuckDbWorksheetRawDataStore(db));
+            var window = await ReadWindowAsync(queryService, res.Worksheet.Id, 0, 10, Token);
+            var r481 = Assert.IsType<NumericRawDataColumn>(window.Columns[4].Values).Values;
+            var psOff = Assert.IsType<NumericRawDataColumn>(window.Columns[5].Values).Values;
+            var alsGain = Assert.IsType<NumericRawDataColumn>(window.Columns[6].Values).Values;
+            Assert.Equal([10.25, 40.25, 70.25, 100.25], r481);
+            Assert.Equal([20.5, 50.5, 80.5, 0.0], psOff);
+            Assert.Equal([30.75, 60.75, 90.75, 0.0], alsGain);
+        }
+    }
+
     private sealed class SyncProgress<T>(Action<T> handler) : IProgress<T>
     {
         public void Report(T value) => handler(value);

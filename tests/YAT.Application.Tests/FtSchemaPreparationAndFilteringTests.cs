@@ -362,7 +362,7 @@ public sealed class FtSchemaPreparationAndFilteringTests : IDisposable
     }
 
     [Fact]
-    public void PrepareImportPlan_DoesNotApplyCaseNormalizationToReservedNamesAndRejectsWhitespaceIncompatibleHeaders()
+    public void PrepareImportPlan_DoesNotApplyCaseNormalizationToReservedNames_NormalizesPaddedHeaders_AndRejectsBlankHeaders()
     {
         var profile = CreateProfile();
         WritePlainFile("naming", RepresentativeName("LOT001", "F1", 1, ".csv"),
@@ -372,18 +372,21 @@ public sealed class FtSchemaPreparationAndFilteringTests : IDisposable
         var plan = BuildValidPlan(profile, "naming");
         var scanResult = _service.ScanUnionSchema(plan, Token);
         Assert.True(scanResult.IsSuccess);
+        Assert.Contains("IDD_PAD", scanResult.UnionSchema!.UnionMeasurementHeaders);
+        Assert.DoesNotContain(" IDD_PAD ", scanResult.UnionSchema.UnionMeasurementHeaders);
+        Assert.Contains(scanResult.Warnings, w => w.Code == FtImportDiagnosticCode.MeasurementHeadersNormalized);
 
         // Ordinal case distinction: "lot_id" is NOT "Lot_ID".
-        var lowerCaseOk = _service.PrepareImportPlan(scanResult.UnionSchema!, ["lot_id"], Token);
+        var lowerCaseOk = _service.PrepareImportPlan(scanResult.UnionSchema, ["lot_id"], Token);
         Assert.True(lowerCaseOk.IsValid);
 
-        // Leading/trailing whitespace is incompatible with Worksheet column naming (trimming would silently rename).
-        var paddedFail = _service.PrepareImportPlan(scanResult.UnionSchema!, [" IDD_PAD "], Token);
-        Assert.False(paddedFail.IsValid);
-        Assert.Contains(paddedFail.Errors, e => e.Code == FtImportDiagnosticCode.IncompatibleWorksheetColumnName);
+        // Normalized measurement header succeeds and produces clean Worksheet column name.
+        var paddedOk = _service.PrepareImportPlan(scanResult.UnionSchema, ["IDD_PAD"], Token);
+        Assert.True(paddedOk.IsValid);
+        Assert.Contains(paddedOk.Plan!.OutputColumns, c => c.Name == "IDD_PAD");
 
-        // Blank header is incompatible with Worksheet column naming.
-        var blankFail = _service.PrepareImportPlan(scanResult.UnionSchema!, [""], Token);
+        // Blank header remains incompatible with Worksheet column naming.
+        var blankFail = _service.PrepareImportPlan(scanResult.UnionSchema, [""], Token);
         Assert.False(blankFail.IsValid);
         Assert.Contains(blankFail.Errors, e => e.Code == FtImportDiagnosticCode.IncompatibleWorksheetColumnName);
     }

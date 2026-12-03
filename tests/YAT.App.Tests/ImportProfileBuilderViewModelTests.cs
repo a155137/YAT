@@ -2195,6 +2195,73 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task PaddedMeasurementHeaders_ProfileBuilderShowsCount_AndWizardDisplaysNormalizationWarning()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-fte01h-pb-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var samplePath = Path.Combine(dir, "01_LOTA_F1_1.csv");
+            File.WriteAllLines(samplePath,
+            [
+                "UNIT_ID,SOFT_BIN,SITE_NUM,R481_ALS0_GC   ,  PS_OFFSET  ",
+                "1,01,0,12.5,24.5"
+            ]);
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "E01H_Preview";
+            vm.AcceptedExtensions.Clear();
+            vm.AcceptedExtensions.Add(".csv");
+            vm.HeaderRow.RowNumber = 1;
+            vm.DataStartRow.RowNumber = 2;
+            vm.BinColumn.Kind = ColumnSelectorKind.HeaderName;
+            vm.BinColumn.HeaderName = "SOFT_BIN";
+            vm.SiteColumn.IsEnabled = true;
+            vm.SiteColumn.Kind = ColumnSelectorKind.HeaderName;
+            vm.SiteColumn.HeaderName = "SITE_NUM";
+            vm.IgnoredColumns.Clear();
+            vm.IgnoredColumns.Add(new ColumnSelectorDraft("Ignored Column", isRequired: true) { Kind = ColumnSelectorKind.HeaderName, HeaderName = "UNIT_ID" });
+
+            vm.SetOriginalSampleFile(samplePath);
+            await vm.Preview.CurrentRefreshTask;
+
+            Assert.True(vm.Preview.IsStructureResolved);
+            Assert.Contains("Measurements: 2", vm.Preview.StructureStatusText, StringComparison.Ordinal);
+
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.LotId;
+            vm.VisualMapping.UpdateTextSelection(3, 7);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.TestStage;
+            vm.VisualMapping.UpdateTextSelection(8, 10);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.FilePart;
+            vm.VisualMapping.UpdateTextSelection(11, 12);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.PreferredDelimitersText = "_";
+            vm.VisualMapping.GenerateCandidatesCommand.Execute(null);
+            vm.VisualMapping.ApplySelectedCandidateCommand.Execute(null);
+            Assert.True(vm.TrySave());
+
+            var discovery = new YAT.Application.FtImport.FtFileDiscoveryService().DiscoverFolder(vm.SavedProfile!, dir, TestContext.Current.CancellationToken);
+            var sel = new YAT.Application.FtImport.FtImportSelectionModel(discovery);
+            sel.SelectAll();
+            var plan = sel.BuildImportPlan();
+            var scan = new YAT.Application.FtImport.FtSchemaPreparationService().ScanUnionSchema(plan.Plan!, TestContext.Current.CancellationToken);
+            Assert.True(scan.IsSuccess);
+            Assert.Equal(["R481_ALS0_GC", "PS_OFFSET"], scan.UnionSchema!.UnionMeasurementHeaders);
+            var warning = Assert.Single(scan.Warnings, w => w.Code == YAT.Application.FtImport.FtImportDiagnosticCode.MeasurementHeadersNormalized);
+            Assert.Contains("Removed leading or trailing whitespace from 2 measurement headers", warning.Message, StringComparison.Ordinal);
+            Assert.Contains("R481_ALS0_GC[3 trailing spaces] -> R481_ALS0_GC", warning.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
     private sealed class StubClipboard : YAT.app.Clipboard.IClipboardTextReader, YAT.app.Clipboard.IClipboardTextWriter
     {
         public Task<string?> ReadTextAsync(CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);

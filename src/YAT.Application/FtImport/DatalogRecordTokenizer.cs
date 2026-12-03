@@ -187,6 +187,18 @@ public sealed class DatalogRecordTokenizer
                     }
                 }
 
+                if (matches.Count == 0 && !string.IsNullOrWhiteSpace(rule.Column.HeaderName))
+                {
+                    var trimmedTarget = rule.Column.HeaderName.Trim();
+                    for (var i = 0; i < rawHeaders.Count; i++)
+                    {
+                        if (string.Equals(rawHeaders[i].Trim(), trimmedTarget, StringComparison.Ordinal))
+                        {
+                            matches.Add(i);
+                        }
+                    }
+                }
+
                 if (matches.Count == 0)
                 {
                     error = new DatalogDiagnostic(
