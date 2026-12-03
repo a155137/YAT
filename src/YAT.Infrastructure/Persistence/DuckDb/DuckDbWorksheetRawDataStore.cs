@@ -416,7 +416,30 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
         string tableName,
         IReadOnlyList<RawColumnSchema> columns,
         Action<IRawDataRowWriter> writeRows,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        AppendStreamingRows(
+            connection,
+            tableName,
+            columns,
+            writeRows,
+            cancellationToken,
+            _database,
+            beforeAppenderClose: null,
+            afterAppenderClose: null,
+            BeforeAppenderClearHook,
+            BeforeAppenderDisposeHook);
+
+    internal static long AppendStreamingRows(
+        DuckDBConnection connection,
+        string tableName,
+        IReadOnlyList<RawColumnSchema> columns,
+        Action<IRawDataRowWriter> writeRows,
+        CancellationToken cancellationToken,
+        DuckDbProjectDatabase? database,
+        Action? beforeAppenderClose = null,
+        Action? afterAppenderClose = null,
+        Action? beforeAppenderClear = null,
+        Action? beforeAppenderDispose = null)
     {
         DuckDBAppender? appender = null;
         DuckDbRawRowWriter? writer = null;
@@ -433,8 +456,10 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            beforeAppenderClose?.Invoke();
             appender.Close();
             appenderClosed = true;
+            afterAppenderClose?.Invoke();
             return writer.RowCount;
         }
         catch (Exception exception)
@@ -446,16 +471,39 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
         {
             writer?.Detach();
             DuckDbAppenders.CleanupOnExit(
-                _database,
+                database,
                 appender,
                 appenderClosed,
                 primaryException,
-                BeforeAppenderClearHook,
-                BeforeAppenderDisposeHook);
+                beforeAppenderClear,
+                beforeAppenderDispose);
         }
     }
 
-    private void AppendRows(DuckDBConnection connection, string tableName, RawDataBlock block, CancellationToken cancellationToken)
+    private void AppendRows(DuckDBConnection connection, string tableName, RawDataBlock block, CancellationToken cancellationToken) =>
+        AppendRows(
+            connection,
+            tableName,
+            block,
+            cancellationToken,
+            _database,
+            beforeAppenderClose: null,
+            afterAppenderClose: null,
+            BeforeAppendRowHook,
+            BeforeAppenderClearHook,
+            BeforeAppenderDisposeHook);
+
+    internal static void AppendRows(
+        DuckDBConnection connection,
+        string tableName,
+        RawDataBlock block,
+        CancellationToken cancellationToken,
+        DuckDbProjectDatabase? database,
+        Action? beforeAppenderClose = null,
+        Action? afterAppenderClose = null,
+        Action<int>? beforeAppendRow = null,
+        Action? beforeAppenderClear = null,
+        Action? beforeAppenderDispose = null)
     {
         DuckDBAppender? appender = null;
         var appenderClosed = false;
@@ -471,7 +519,7 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
                 }
 
                 var row = appender.CreateRow().AppendValue((long)rowIndex);
-                BeforeAppendRowHook?.Invoke(rowIndex);
+                beforeAppendRow?.Invoke(rowIndex);
                 foreach (var column in block.Columns)
                 {
                     row = column switch
@@ -486,8 +534,11 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
                 row.EndRow();
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+            beforeAppenderClose?.Invoke();
             appender.Close();
             appenderClosed = true;
+            afterAppenderClose?.Invoke();
         }
         catch (Exception exception)
         {
@@ -497,12 +548,12 @@ public sealed class DuckDbWorksheetRawDataStore : IWorksheetRawDataStore, IDispo
         finally
         {
             DuckDbAppenders.CleanupOnExit(
-                _database,
+                database,
                 appender,
                 appenderClosed,
                 primaryException,
-                BeforeAppenderClearHook,
-                BeforeAppenderDisposeHook);
+                beforeAppenderClear,
+                beforeAppenderDispose);
         }
     }
 

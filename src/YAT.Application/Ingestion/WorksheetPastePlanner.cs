@@ -86,7 +86,25 @@ public sealed class WorksheetPastePlanner
                 dataTypes[sourceIndex]);
         }
 
-        return new WorksheetPastePlan(worksheetId, startColumnIndex, columnCount, dataRowCount, Array.AsReadOnly(columns));
+        var baseline = existingColumns
+            .OrderBy(column => column.Index)
+            .ThenBy(column => column.Id)
+            .Select(column => new PlannedColumnBaseline(
+                column.Id,
+                column.Index,
+                column.Name,
+                column.DataType,
+                column.SemanticType,
+                column.Unit))
+            .ToArray();
+
+        return new WorksheetPastePlan(
+            worksheetId,
+            startColumnIndex,
+            columnCount,
+            dataRowCount,
+            Array.AsReadOnly(columns),
+            Array.AsReadOnly(baseline));
     }
 
     // Leading and trailing whitespace is removed; internal whitespace is kept. A blank header is named after

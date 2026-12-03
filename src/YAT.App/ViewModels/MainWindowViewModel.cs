@@ -335,7 +335,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
     // Loads the page starting at rowOffset for the selected worksheet (or clears the grid when none is selected).
     // Load failures surface through ErrorMessage; storage details stay out of the UI.
-    private async Task LoadGridPageAsync(long rowOffset)
+    private async Task LoadGridPageAsync(long rowOffset, string? postCommitRefreshErrorMessage = null)
     {
         var version = ++_gridLoadVersion;
         var worksheet = SelectedWorksheet;
@@ -359,21 +359,45 @@ public partial class MainWindowViewModel : ViewModelBase
         {
             if (version == _gridLoadVersion)
             {
-                ErrorMessage = ex.Message;
+                if (postCommitRefreshErrorMessage is not null)
+                {
+                    ClearGridMetadata();
+                    ErrorMessage = postCommitRefreshErrorMessage;
+                }
+                else
+                {
+                    ErrorMessage = ex.Message;
+                }
             }
         }
         catch (RawDataStorageException)
         {
             if (version == _gridLoadVersion)
             {
-                ErrorMessage = "The worksheet data could not be loaded.";
+                if (postCommitRefreshErrorMessage is not null)
+                {
+                    ClearGridMetadata();
+                    ErrorMessage = postCommitRefreshErrorMessage;
+                }
+                else
+                {
+                    ErrorMessage = "The worksheet data could not be loaded.";
+                }
             }
         }
         catch (ProjectStorageException ex)
         {
             if (version == _gridLoadVersion)
             {
-                ErrorMessage = ProjectStorageMessages.For(ex);
+                if (postCommitRefreshErrorMessage is not null)
+                {
+                    ClearGridMetadata();
+                    ErrorMessage = postCommitRefreshErrorMessage;
+                }
+                else
+                {
+                    ErrorMessage = ProjectStorageMessages.For(ex);
+                }
             }
         }
         catch (ProjectSessionClosedException)
@@ -407,9 +431,9 @@ public partial class MainWindowViewModel : ViewModelBase
         GridRowOffset = metadata.RowOffset;
     }
 
-    private Task ReloadGridFromFirstPageAsync()
+    private Task ReloadGridFromFirstPageAsync(string? postCommitRefreshErrorMessage = null)
     {
-        GridLoadTask = LoadGridPageAsync(0);
+        GridLoadTask = LoadGridPageAsync(0, postCommitRefreshErrorMessage);
         return GridLoadTask;
     }
 
@@ -819,6 +843,7 @@ public partial class MainWindowViewModel : ViewModelBase
 
         IsBusy = true;
         IsPasteInProgress = true;
+        var persisted = false;
         try
         {
             // Paste starts at the active column; the rest of the selection does not affect the pasted range.
@@ -827,6 +852,8 @@ public partial class MainWindowViewModel : ViewModelBase
             {
                 return;
             }
+
+            persisted = true;
 
             // Refresh from the metadata the session reloaded from the repository, never from pasted cells.
             columns.Clear();
@@ -843,12 +870,21 @@ public partial class MainWindowViewModel : ViewModelBase
                 RestoreColumnSelection(activeColumn?.Id, selectedColumnIds);
 
                 // Show the pasted values: grid columns, row count and the first page, all re-read from storage.
-                await ReloadGridFromFirstPageAsync();
+                await ReloadGridFromFirstPageAsync("The data was pasted, but the worksheet view could not be refreshed.");
             }
+        }
+        catch (OperationCanceledException) when (!persisted)
+        {
+            // Cancellation before commit is not an error; the UI state stays as it was.
         }
         catch (OperationCanceledException)
         {
-            // Cancellation is not an error; the UI state stays as it was.
+            if (ReferenceEquals(SelectedWorksheetColumns, columns))
+            {
+                ClearGridMetadata();
+            }
+
+            ErrorMessage = "The data was pasted, but refreshing the worksheet view was canceled.";
         }
         catch (Exception ex) when (ex is ValidationException or EntityNotFoundException)
         {
@@ -856,7 +892,19 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         catch (ProjectStorageException ex)
         {
-            ErrorMessage = ProjectStorageMessages.For(ex);
+            if (persisted)
+            {
+                if (ReferenceEquals(SelectedWorksheetColumns, columns))
+                {
+                    ClearGridMetadata();
+                }
+
+                ErrorMessage = "The data was pasted, but the worksheet view could not be refreshed.";
+            }
+            else
+            {
+                ErrorMessage = ProjectStorageMessages.For(ex);
+            }
         }
         catch (ProjectSessionClosedException)
         {
@@ -864,8 +912,20 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         catch (RawDataStorageException)
         {
-            // Storage details stay out of the UI.
-            ErrorMessage = "The pasted data could not be stored.";
+            if (persisted)
+            {
+                if (ReferenceEquals(SelectedWorksheetColumns, columns))
+                {
+                    ClearGridMetadata();
+                }
+
+                ErrorMessage = "The data was pasted, but the worksheet view could not be refreshed.";
+            }
+            else
+            {
+                // Storage details stay out of the UI.
+                ErrorMessage = "The pasted data could not be stored.";
+            }
         }
         finally
         {

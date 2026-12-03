@@ -330,7 +330,8 @@ public sealed class CompositionRoot
             var worksheets = new DuckDbWorksheetRepository(database);
             var worksheetColumns = new DuckDbWorksheetColumnRepository(database, _timeProvider);
             var rawDataStore = new DuckDbWorksheetRawDataStore(database);
-            var pasteExecution = new PasteExecutionService(worksheets, worksheetColumns, rawDataStore);
+            var atomicWorksheetPasteExecutor = new DuckDbAtomicWorksheetPasteExecutor(database, _timeProvider);
+            var pasteExecution = new PasteExecutionService(worksheets, worksheetColumns, rawDataStore, atomicWorksheetPasteExecutor);
             var atomicWorksheetCreator = new DuckDbAtomicWorksheetCreator(database, _timeProvider);
             var atomicWorksheetColumnDeleter = new DuckDbAtomicWorksheetColumnDeleter(database, _timeProvider);
 
@@ -342,7 +343,8 @@ public sealed class CompositionRoot
                 pasteExecution,
                 database,
                 atomicWorksheetCreator,
-                atomicWorksheetColumnDeleter);
+                atomicWorksheetColumnDeleter,
+                atomicWorksheetPasteExecutor);
         }
         catch
         {

@@ -5,26 +5,27 @@ using YAT.Domain.Enums;
 
 namespace YAT.Application.Ingestion;
 
-// Executes a planned column-oriented paste. Everything is prepared in memory first (column identities, metadata,
-// one RawDataBlock); only then is the block written with a single raw store call, followed by the column metadata.
-//
-// Known limitation: column metadata and raw data are not persisted in one transaction. Raw data is committed first,
-// then column metadata is persisted in one atomic batch. If the metadata batch fails after the raw write has
-// completed, the raw values stay replaced while the metadata stays unchanged.
+// Executes a planned column-oriented paste. When an IAtomicWorksheetPasteExecutor is provided (all production
+// persistent sessions), validation, raw block write, catalog update, replaced storage retirement, column metadata
+// persistence, and worksheet metadata updates run in one atomic storage transaction. The non-atomic repository
+// fallback is retained only for legacy in-memory/test compositions without an atomic executor.
 public sealed class PasteExecutionService
 {
     private readonly IWorksheetRepository _worksheets;
     private readonly IWorksheetColumnRepository _columns;
     private readonly IWorksheetRawDataStore _rawDataStore;
+    private readonly IAtomicWorksheetPasteExecutor? _atomicPasteExecutor;
 
     public PasteExecutionService(
         IWorksheetRepository worksheets,
         IWorksheetColumnRepository columns,
-        IWorksheetRawDataStore rawDataStore)
+        IWorksheetRawDataStore rawDataStore,
+        IAtomicWorksheetPasteExecutor? atomicPasteExecutor = null)
     {
         _worksheets = worksheets;
         _columns = columns;
         _rawDataStore = rawDataStore;
+        _atomicPasteExecutor = atomicPasteExecutor;
     }
 
     public async Task<PasteExecutionResult> ExecuteAsync(
@@ -39,33 +40,63 @@ public sealed class PasteExecutionService
         EnsurePlanDescribesData(plan, data);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var preparedColumns = await PrepareColumnsAsync(plan, cancellationToken);
-        var rawColumns = new RawDataColumn[plan.ColumnCount];
-        for (var i = 0; i < plan.ColumnCount; i++)
+        if (_atomicPasteExecutor is not null)
         {
-            rawColumns[i] = ConvertColumn(preparedColumns[i].Column, plan.Columns[i], data);
+            PreparedColumn[]? preparedInTransaction = null;
+            var writtenRowCount = await _atomicPasteExecutor.ExecuteBlockAsync(
+                plan.WorksheetId,
+                existingColumns =>
+                {
+                    var prepared = PrepareColumns(plan, existingColumns);
+                    var rawColumns = new RawDataColumn[plan.ColumnCount];
+                    for (var i = 0; i < plan.ColumnCount; i++)
+                    {
+                        rawColumns[i] = ConvertColumn(prepared[i].Column, plan.Columns[i], data);
+                    }
+
+                    var block = new RawDataBlock(rawColumns);
+                    preparedInTransaction = prepared;
+                    return (BuildMutation(existingColumns, prepared), block);
+                },
+                cancellationToken);
+
+            return BuildResult(plan, writtenRowCount, preparedInTransaction!);
         }
 
-        var block = new RawDataBlock(rawColumns);
+        var (preparedColumns, _) = await PrepareColumnsAsync(plan, cancellationToken);
+        var legacyRawColumns = new RawDataColumn[plan.ColumnCount];
+        for (var i = 0; i < plan.ColumnCount; i++)
+        {
+            legacyRawColumns[i] = ConvertColumn(preparedColumns[i].Column, plan.Columns[i], data);
+        }
+
+        var legacyBlock = new RawDataBlock(legacyRawColumns);
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Phase B: persist. The raw write is the single cancellable persistence step; once it has completed,
-        // the metadata is written without cancellation so a late cancel cannot separate the two on purpose.
-        await _rawDataStore.WriteColumnsAsync(plan.WorksheetId, block, cancellationToken);
+        // Phase B: persist (legacy non-atomic fallback for test/in-memory compositions).
+        await _rawDataStore.WriteColumnsAsync(plan.WorksheetId, legacyBlock, cancellationToken);
         await PersistMetadataAsync(preparedColumns);
 
         // Phase C: metadata-only result.
-        return BuildResult(plan, block.RowCount, preparedColumns);
+        return BuildResult(plan, legacyBlock.RowCount, preparedColumns);
     }
 
     // Streaming paste execution directly from tabular text without materializing ParsedTabularData or RawDataBlock.
     //
     // Plan/text pairing contract: plan and text must come from the same PlanFromText call. Phase A verifies header
     // alignment and column metadata; Phase B verifies cell counts per row, numeric parseability for Numeric columns,
-    // and exact DataRowCount at end-of-stream inside the raw write transaction (so any mismatch rolls back). Header and
-    // row-count checks do not establish full content identity between distinct texts with identical structure and types;
-    // the caller is responsible for passing the same text that was planned.
+    // and exact DataRowCount at end-of-stream inside the atomic paste transaction (so any mismatch rolls back). Header
+    // and row-count checks do not establish full content identity between distinct texts with identical structure and
+    // types; the caller is responsible for passing the same text that was planned.
     public async Task<PasteExecutionResult> ExecuteFromTextAsync(
+        WorksheetPastePlan plan,
+        string text,
+        CancellationToken cancellationToken = default) =>
+        (await ExecuteFromTextWithColumnsAsync(plan, text, cancellationToken)).Result;
+
+    // Same streaming paste execution, also returning the committed worksheet column list ordered by (Index, Id)
+    // so callers do not need a separate post-commit metadata query that could fail after commit.
+    public async Task<(PasteExecutionResult Result, IReadOnlyList<WorksheetColumn> WorksheetColumns)> ExecuteFromTextWithColumnsAsync(
         WorksheetPastePlan plan,
         string text,
         CancellationToken cancellationToken = default)
@@ -77,14 +108,33 @@ public sealed class PasteExecutionService
         EnsurePlanDescribesTextHeader(plan, text);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var preparedColumns = await PrepareColumnsAsync(plan, cancellationToken);
+        if (_atomicPasteExecutor is not null)
+        {
+            PreparedColumn[]? preparedInTransaction = null;
+            IReadOnlyList<WorksheetColumn>? finalColumnsInTransaction = null;
+            await _atomicPasteExecutor.ExecuteStreamingAsync(
+                plan.WorksheetId,
+                existingColumns =>
+                {
+                    var prepared = PrepareColumns(plan, existingColumns);
+                    preparedInTransaction = prepared;
+                    finalColumnsInTransaction = BuildFinalWorksheetColumns(plan, existingColumns, prepared);
+                    return BuildMutation(existingColumns, prepared);
+                },
+                writer => StreamRows(plan, text, writer),
+                cancellationToken);
+
+            return (BuildResult(plan, plan.DataRowCount, preparedInTransaction!), finalColumnsInTransaction!);
+        }
+
+        var (preparedColumns, existingForLegacy) = await PrepareColumnsAsync(plan, cancellationToken);
         var schema = preparedColumns
             .Select(prepared => new RawColumnSchema(prepared.Column.Id, prepared.Column.DataType))
             .ToArray();
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Phase B: persist via single-transaction row-major streaming; metadata follows without cancellation.
+        // Phase B: persist via row-major streaming (legacy non-atomic fallback for test/in-memory compositions).
         await _rawDataStore.WriteColumnsAsync(
             plan.WorksheetId,
             schema,
@@ -94,10 +144,14 @@ public sealed class PasteExecutionService
         await PersistMetadataAsync(preparedColumns);
 
         // Phase C: metadata-only result.
-        return BuildResult(plan, plan.DataRowCount, preparedColumns);
+        return (
+            BuildResult(plan, plan.DataRowCount, preparedColumns),
+            BuildFinalWorksheetColumns(plan, existingForLegacy, preparedColumns));
     }
 
-    private async Task<PreparedColumn[]> PrepareColumnsAsync(WorksheetPastePlan plan, CancellationToken cancellationToken)
+    private async Task<(PreparedColumn[] Prepared, IReadOnlyList<WorksheetColumn> Existing)> PrepareColumnsAsync(
+        WorksheetPastePlan plan,
+        CancellationToken cancellationToken)
     {
         var worksheet = await _worksheets.GetByIdAsync(plan.WorksheetId, cancellationToken);
         if (worksheet is null)
@@ -106,6 +160,11 @@ public sealed class PasteExecutionService
         }
 
         var existingColumns = await _columns.GetByWorksheetIdAsync(plan.WorksheetId, cancellationToken);
+        return (PrepareColumns(plan, existingColumns), existingColumns);
+    }
+
+    private static PreparedColumn[] PrepareColumns(WorksheetPastePlan plan, IReadOnlyList<WorksheetColumn> existingColumns)
+    {
         var replacedColumns = FindReplacedColumns(plan, existingColumns);
         EnsurePlanIsCurrent(plan, existingColumns);
 
@@ -133,6 +192,34 @@ public sealed class PasteExecutionService
         return preparedColumns;
     }
 
+    private static AtomicWorksheetPasteMutation BuildMutation(
+        IReadOnlyList<WorksheetColumn> existingColumns,
+        PreparedColumn[] preparedColumns)
+    {
+        var added = new List<WorksheetColumn>();
+        var updated = new List<WorksheetColumn>();
+        var rawSchema = new RawColumnSchema[preparedColumns.Length];
+        for (var i = 0; i < preparedColumns.Length; i++)
+        {
+            var prepared = preparedColumns[i];
+            rawSchema[i] = new RawColumnSchema(prepared.Column.Id, prepared.Column.DataType);
+            if (prepared.IsNew)
+            {
+                added.Add(prepared.Column);
+            }
+            else
+            {
+                updated.Add(prepared.Column);
+            }
+        }
+
+        return new AtomicWorksheetPasteMutation(
+            added,
+            updated,
+            rawSchema,
+            existingColumns.Count + added.Count);
+    }
+
     private Task PersistMetadataAsync(PreparedColumn[] preparedColumns)
     {
         var added = new List<WorksheetColumn>();
@@ -152,7 +239,25 @@ public sealed class PasteExecutionService
         return _columns.SaveBatchAsync(added, updated, CancellationToken.None);
     }
 
-    private static PasteExecutionResult BuildResult(WorksheetPastePlan plan, int rowCount, PreparedColumn[] preparedColumns)
+    private static IReadOnlyList<WorksheetColumn> BuildFinalWorksheetColumns(
+        WorksheetPastePlan plan,
+        IReadOnlyList<WorksheetColumn> existingColumns,
+        PreparedColumn[] preparedColumns)
+    {
+        var lastTargetIndex = plan.StartColumnIndex + plan.ColumnCount - 1;
+        var finalColumns = existingColumns
+            .Where(column => column.Index < plan.StartColumnIndex || column.Index > lastTargetIndex)
+            .Concat(preparedColumns.Select(prepared => prepared.Column))
+            .OrderBy(column => column.Index)
+            .ThenBy(column => column.Id)
+            .ToArray();
+        return Array.AsReadOnly(finalColumns);
+    }
+
+    private static PasteExecutionResult BuildResult(
+        WorksheetPastePlan plan,
+        int rowCount,
+        PreparedColumn[] preparedColumns)
     {
         var pastedColumns = preparedColumns
             .Select(prepared => new PastedColumn(
@@ -163,7 +268,11 @@ public sealed class PasteExecutionService
                 prepared.IsNew))
             .ToArray();
 
-        return new PasteExecutionResult(plan.WorksheetId, plan.StartColumnIndex, rowCount, Array.AsReadOnly(pastedColumns));
+        return new PasteExecutionResult(
+            plan.WorksheetId,
+            plan.StartColumnIndex,
+            rowCount,
+            Array.AsReadOnly(pastedColumns));
     }
 
     // A plan and its data are produced together by the caller; a mismatch is a programming error.
@@ -312,10 +421,37 @@ public sealed class PasteExecutionService
         return replaced;
     }
 
-    // The plan resolved names against the columns that existed when it was made. If a column outside the target
-    // range now carries one of the planned names, the worksheet changed after planning and the paste must be re-planned.
+    // The plan resolved targets and unique names against the columns that existed when it was made. Verify that the
+    // worksheet's column identities, indices, and metadata have not changed since planning (and that no surviving
+    // column outside the target range clashes with a planned name) before any persistent mutation occurs.
     private static void EnsurePlanIsCurrent(WorksheetPastePlan plan, IReadOnlyList<WorksheetColumn> existingColumns)
     {
+        var baseline = plan.PlannedColumnsBaseline;
+        if (existingColumns.Count != baseline.Count)
+        {
+            throw new ValidationException("The worksheet changed after the paste was planned. Plan the paste again.");
+        }
+
+        var currentSorted = existingColumns
+            .OrderBy(column => column.Index)
+            .ThenBy(column => column.Id)
+            .ToArray();
+
+        for (var i = 0; i < baseline.Count; i++)
+        {
+            var expected = baseline[i];
+            var actual = currentSorted[i];
+            if (actual.Id != expected.Id
+                || actual.Index != expected.Index
+                || !string.Equals(actual.Name, expected.Name, StringComparison.Ordinal)
+                || actual.DataType != expected.DataType
+                || actual.SemanticType != expected.SemanticType
+                || !string.Equals(actual.Unit, expected.Unit, StringComparison.Ordinal))
+            {
+                throw new ValidationException("The worksheet changed after the paste was planned. Plan the paste again.");
+            }
+        }
+
         var lastTargetIndex = plan.StartColumnIndex + plan.ColumnCount - 1;
         var survivingNames = existingColumns
             .Where(column => column.Index < plan.StartColumnIndex || column.Index > lastTargetIndex)

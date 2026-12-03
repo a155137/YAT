@@ -326,10 +326,7 @@ public sealed class MainWindowSession
         var startColumnIndex = activeColumnIndex ?? NextColumnIndex(existingColumns);
         var plan = _planner.PlanFromText(worksheetId, existingColumns, startColumnIndex, text, cancellationToken);
 
-        await _pasteExecution.ExecuteFromTextAsync(plan, text, cancellationToken);
-
-        // The paste is persisted at this point, so the reload is not cancellable: the UI always gets current metadata.
-        var columns = await _worksheetColumns.GetByWorksheetIdAsync(worksheetId, CancellationToken.None);
+        var (_, columns) = await _pasteExecution.ExecuteFromTextWithColumnsAsync(plan, text, cancellationToken);
         return new ClipboardPasteResult(isPasted: true, columns);
     }
 
