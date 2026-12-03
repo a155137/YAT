@@ -1238,6 +1238,152 @@ public async Task Import_ProgressCountersAreMonotonicThrottledAccurateAndComplet
         }
     }
 
+    [Fact]
+    public async Task BlankAndReservedMinusOneHeaders_AreExcludedFromDuckDbWhilePaddedMeasurementsRemainExact()
+    {
+        var profile = CreateProfile(goodBins: ["01"], nonRetestFailBins: ["99"]);
+        WritePlain("e01i_src", NameOf("LOTA", "F1", 1, ".csv"),
+            ",UNIT_ID,SOFT_BIN,SITE_NUM,   ,R481_ALS0_GC     ,-1,  ALS Gain  ,",
+            "901,1,01,0,902,10.25,801,20.5,903");
+        WriteZip("e01i_src", NameOf("LOTA", "F1", 2, ".Reg.zip"), "part2.csv",
+            "UNIT_ID,SOFT_BIN,SITE_NUM,  R481_ALS0_GC,  ,ALS Gain   ,-1   ",
+            "2,99,1,30.25,904,40.5,802");
+        WriteZip("e01i_src", NameOf("LOTA", "F1B45678R1", 1, ".Reg.zip"), "rt.csv",
+            "   ,UNIT_ID,-1,SOFT_BIN,SITE_NUM,R481_ALS0_GC,ALS Gain",
+            "905,3,803,01,2,50.25,60.5");
+
+        var preparedPlan = PreparePlan(profile, "e01i_src");
+        Assert.Equal(["R481_ALS0_GC", "ALS Gain"], preparedPlan.SelectedMeasurementHeaders);
+
+        var tp = new FixedTimeProvider(BaseTime);
+        var (db, project, _) = await CreateProjectAsync();
+        using (db)
+        {
+            var creator = new DuckDbAtomicWorksheetCreator(db, tp);
+            var res = await _importer.ImportAsync(creator, project.Id, "E01I_Sheet", preparedPlan, progress: null, Token);
+            Assert.True(res.IsSuccess, string.Join(" | ", res.Errors.Select(e => e.Message)));
+            Assert.Equal(3, res.Worksheet!.RowCount);
+            Assert.Equal(["Lot_ID", "Bin", "Site", "Test_Role", "R481_ALS0_GC", "ALS Gain"], res.Columns.Select(c => c.Name).ToArray());
+
+            var queryService = new WorksheetDataQueryService(
+                new DuckDbWorksheetRepository(db),
+                new DuckDbWorksheetColumnRepository(db, tp),
+                new DuckDbWorksheetRawDataStore(db));
+            var window = await ReadWindowAsync(queryService, res.Worksheet.Id, 0, 10, Token);
+            var r481 = Assert.IsType<NumericRawDataColumn>(window.Columns[4].Values).Values;
+            var alsGain = Assert.IsType<NumericRawDataColumn>(window.Columns[5].Values).Values;
+            Assert.Equal([10.25, 30.25, 50.25], r481);
+            Assert.Equal([20.5, 40.5, 60.5], alsGain);
+        }
+    }
+
+    [Fact]
+    public async Task DuplicateMeasurementHeaders_PersistDistinctDuckDbColumnsAndExactValuesAcrossMultiFileMultiLot()
+    {
+        var profile = CreateProfile(goodBins: ["01"], nonRetestFailBins: ["99"]);
+        WritePlain("e01j_src", NameOf("LOTA", "F1", 1, ".csv"),
+            ",UNIT_ID,SOFT_BIN,SITE_NUM,OSC20K_0810_default,-1,MID,OSC20K_0810_default   ",
+            "901,1,01,0,10.25,801,20.5,30.75");
+        WriteZip("e01j_src", NameOf("LOTA", "F1", 2, ".Reg.zip"), "part2.csv",
+            ",UNIT_ID,SOFT_BIN,SITE_NUM,  OSC20K_0810_default,-1,MID,OSC20K_0810_default",
+            "902,2,99,1,40.25,802,50.5,60.75");
+        WriteZip("e01j_src", NameOf("LOTA", "F1B45678R1", 1, ".Reg.zip"), "rt.csv",
+            ",UNIT_ID,SOFT_BIN,SITE_NUM,OSC20K_0810_default,-1,MID,OSC20K_0810_default",
+            "903,3,01,2,70.25,803,80.5,90.75");
+
+        var preparedPlan = PreparePlan(profile, "e01j_src");
+        Assert.Equal(["OSC20K_0810_default", "MID", "OSC20K_0810_default__2"], preparedPlan.SelectedMeasurementHeaders);
+
+        var tp = new FixedTimeProvider(BaseTime);
+        var (db, project, _) = await CreateProjectAsync();
+        using (db)
+        {
+            var creator = new DuckDbAtomicWorksheetCreator(db, tp);
+            var res = await _importer.ImportAsync(creator, project.Id, "E01J_Sheet", preparedPlan, progress: null, Token);
+            Assert.True(res.IsSuccess, string.Join(" | ", res.Errors.Select(e => e.Message)));
+            Assert.Equal(3, res.Worksheet!.RowCount);
+            Assert.Equal(
+                ["Lot_ID", "Bin", "Site", "Test_Role", "OSC20K_0810_default", "MID", "OSC20K_0810_default__2"],
+                res.Columns.Select(c => c.Name).ToArray());
+
+            var queryService = new WorksheetDataQueryService(
+                new DuckDbWorksheetRepository(db),
+                new DuckDbWorksheetColumnRepository(db, tp),
+                new DuckDbWorksheetRawDataStore(db));
+            var window = await ReadWindowAsync(queryService, res.Worksheet.Id, 0, 10, Token);
+            var osc1 = Assert.IsType<NumericRawDataColumn>(window.Columns[4].Values).Values;
+            var mid = Assert.IsType<NumericRawDataColumn>(window.Columns[5].Values).Values;
+            var osc2 = Assert.IsType<NumericRawDataColumn>(window.Columns[6].Values).Values;
+            Assert.Equal([10.25, 40.25, 70.25], osc1);
+            Assert.Equal([20.5, 50.5, 80.5], mid);
+            Assert.Equal([30.75, 60.75, 90.75], osc2);
+        }
+    }
+
+    [Theory]
+    [InlineData(MissingValuePolicy.UseMissing)]
+    [InlineData(MissingValuePolicy.ReplaceWithZero)]
+    public async Task DuplicateMeasurementHeaders_CompletelyAbsentGroupZeroFillsIndependentOfMissingPolicy_AndRejectsCaseInsensitiveCollision(MissingValuePolicy policy)
+    {
+        var profile = CreateProfile(goodBins: ["01"], nonRetestFailBins: ["99"], missingPolicy: policy);
+        var folder = $"e01j_absent_{policy}";
+        WritePlain(folder, NameOf("LOTA", "F1", 1, ".csv"),
+            "UNIT_ID,SOFT_BIN,SITE_NUM,OSC20K,M_CELL,OSC20K",
+            "1,01,0,10.25,,20.5");
+        WritePlain(folder, NameOf("LOTB", "F1", 1, ".csv"),
+            "UNIT_ID,SOFT_BIN,SITE_NUM,M_CELL",
+            "2,01,1,30.75");
+
+        var preparedPlan = PreparePlan(profile, folder);
+        Assert.Equal(["OSC20K", "M_CELL", "OSC20K__2"], preparedPlan.SelectedMeasurementHeaders);
+
+        var tp = new FixedTimeProvider(BaseTime);
+        var (db, project, _) = await CreateProjectAsync();
+        using (db)
+        {
+            var creator = new DuckDbAtomicWorksheetCreator(db, tp);
+            var res = await _importer.ImportAsync(creator, project.Id, $"E01J_Absent_{policy}", preparedPlan, progress: null, Token);
+            Assert.True(res.IsSuccess, string.Join(" | ", res.Errors.Select(e => e.Message)));
+            Assert.Equal(2, res.Worksheet!.RowCount);
+
+            var queryService = new WorksheetDataQueryService(
+                new DuckDbWorksheetRepository(db),
+                new DuckDbWorksheetColumnRepository(db, tp),
+                new DuckDbWorksheetRawDataStore(db));
+            var window = await ReadWindowAsync(queryService, res.Worksheet.Id, 0, 10, Token);
+            var osc1 = Assert.IsType<NumericRawDataColumn>(window.Columns[4].Values).Values;
+            var mCell = Assert.IsType<NumericRawDataColumn>(window.Columns[5].Values).Values;
+            var osc2 = Assert.IsType<NumericRawDataColumn>(window.Columns[6].Values).Values;
+
+            // Missing duplicate group in LOTB always zero-fills both OSC20K and OSC20K__2 to 0.0,
+            // while empty measurement cell in LOTA retains MissingValuePolicy.
+            Assert.Equal([10.25, 0.0], osc1);
+            Assert.Equal([20.5, 0.0], osc2);
+            double? expectedEmptyCell = policy == MissingValuePolicy.UseMissing ? null : 0.0;
+            Assert.Equal([expectedEmptyCell, 30.75], mCell);
+        }
+
+        // Case-insensitive collision with generated duplicate identity (OSC20K__2 vs osc20k__2) must be rejected at schema scan.
+        if (policy == MissingValuePolicy.UseMissing)
+        {
+            var colFolder = "e01j_ci_collision";
+            WritePlain(colFolder, NameOf("LOTA", "F1", 1, ".csv"),
+                "UNIT_ID,SOFT_BIN,SITE_NUM,OSC20K,OSC20K",
+                "1,01,0,10.25,20.5");
+            WritePlain(colFolder, NameOf("LOTB", "F1", 1, ".csv"),
+                "UNIT_ID,SOFT_BIN,SITE_NUM,osc20k__2",
+                "2,01,1,30.75");
+            var discovery = new FtFileDiscoveryService().DiscoverFolder(profile, Path.Combine(_tempRoot, colFolder), Token);
+            var sel = new FtImportSelectionModel(discovery);
+            sel.SelectAll();
+            var importPlan = sel.BuildImportPlan();
+            Assert.True(importPlan.IsValid);
+            var scanCol = new FtSchemaPreparationService().ScanUnionSchema(importPlan.Plan!, Token);
+            Assert.False(scanCol.IsSuccess);
+            Assert.Contains(scanCol.Errors, e => e.Code == FtImportDiagnosticCode.DuplicateMeasurementHeader);
+        }
+    }
+
     private sealed class SyncProgress<T>(Action<T> handler) : IProgress<T>
     {
         public void Report(T value) => handler(value);

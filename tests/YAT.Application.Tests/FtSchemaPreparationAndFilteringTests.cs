@@ -319,20 +319,30 @@ public sealed class FtSchemaPreparationAndFilteringTests : IDisposable
     }
 
     [Fact]
-    public void ScanUnionSchema_RejectsDuplicateMeasurementHeaderWithinSingleSource()
+    public void ScanUnionSchema_RenamesDuplicateMeasurementHeaderWithinSingleSource_AndRejectsGeneratedCollision()
     {
         var profile = CreateProfile();
-        var dupPath = WritePlainFile("dup", RepresentativeName("LOT001", "F1", 1, ".csv"),
+        WritePlainFile("dup", RepresentativeName("LOT001", "F1", 1, ".csv"),
             "UNIT_ID,SOFT_BIN,SITE_NUM,IDD,ALS,IDD",
             "1,1,0,1,2,3");
 
         var plan = BuildValidPlan(profile, "dup");
         var scanResult = _service.ScanUnionSchema(plan, Token);
 
-        Assert.False(scanResult.IsSuccess);
-        var err = Assert.Single(scanResult.Errors);
+        Assert.True(scanResult.IsSuccess);
+        Assert.Equal(["IDD", "ALS", "IDD__2"], scanResult.UnionSchema!.UnionMeasurementHeaders);
+        Assert.Contains(scanResult.Warnings, w => w.Code == FtImportDiagnosticCode.DuplicateMeasurementHeadersRenamed);
+
+        var colPath = WritePlainFile("dup_col", RepresentativeName("LOT002", "F1", 1, ".csv"),
+            "UNIT_ID,SOFT_BIN,SITE_NUM,IDD,IDD,IDD__2",
+            "1,1,0,1,2,3");
+        var colPlan = BuildValidPlan(profile, "dup_col");
+        var colResult = _service.ScanUnionSchema(colPlan, Token);
+
+        Assert.False(colResult.IsSuccess);
+        var err = Assert.Single(colResult.Errors);
         Assert.Equal(FtImportDiagnosticCode.DuplicateMeasurementHeader, err.Code);
-        Assert.Equal(dupPath, err.SourcePath);
+        Assert.Equal(colPath, err.SourcePath);
     }
 
     [Theory]
@@ -385,8 +395,16 @@ public sealed class FtSchemaPreparationAndFilteringTests : IDisposable
         Assert.True(paddedOk.IsValid);
         Assert.Contains(paddedOk.Plan!.OutputColumns, c => c.Name == "IDD_PAD");
 
-        // Blank header remains incompatible with Worksheet column naming.
-        var blankFail = _service.PrepareImportPlan(scanResult.UnionSchema, [""], Token);
+        // Trailing physical blank header is automatically ignored from UnionMeasurementHeaders with ReservedHeadersIgnored warning.
+        Assert.DoesNotContain("", scanResult.UnionSchema.UnionMeasurementHeaders);
+        Assert.Contains(scanResult.Warnings, w => w.Code == FtImportDiagnosticCode.ReservedHeadersIgnored);
+
+        // Manually injected blank header in UnionSchema remains incompatible with Worksheet column naming.
+        var manualUnionWithBlank = scanResult.UnionSchema with
+        {
+            UnionMeasurementHeaders = Array.AsReadOnly(new[] { "lot_id", "IDD_PAD", "" })
+        };
+        var blankFail = _service.PrepareImportPlan(manualUnionWithBlank, [""], Token);
         Assert.False(blankFail.IsValid);
         Assert.Contains(blankFail.Errors, e => e.Code == FtImportDiagnosticCode.IncompatibleWorksheetColumnName);
     }

@@ -2262,6 +2262,156 @@ public sealed class ImportProfileBuilderViewModelTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task BlankPhysicalHeaders_ProfileBuilderMarksIgnoredWithComposite_AndScanDistinguishesWarning()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-fte01i-pb-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var samplePath = Path.Combine(dir, "01_LOTA_F1_1.csv");
+            File.WriteAllLines(samplePath,
+            [
+                "UNIT_ID,SITE_BIN,   ,V1,-1,",
+                "1,0_01,999,12.5,888,777"
+            ]);
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "E01I_Preview";
+            vm.AcceptedExtensions.Clear();
+            vm.AcceptedExtensions.Add(".csv");
+            vm.HeaderRow.RowNumber = 1;
+            vm.DataStartRow.RowNumber = 2;
+            var compDraft = new CompositeFieldDraft();
+            compDraft.LoadFrom(new CompositeFieldRule(
+                new ColumnSelector { Kind = ColumnSelectorKind.HeaderName, HeaderName = "SITE_BIN" },
+                "_",
+                ["SITE_NUM", "SOFT_BIN"]));
+            vm.CompositeFields.Add(compDraft);
+            vm.BinColumn.Kind = ColumnSelectorKind.HeaderName;
+            vm.BinColumn.HeaderName = "SOFT_BIN";
+            vm.SiteColumn.IsEnabled = true;
+            vm.SiteColumn.Kind = ColumnSelectorKind.HeaderName;
+            vm.SiteColumn.HeaderName = "SITE_NUM";
+            vm.IgnoredColumns.Clear();
+            vm.IgnoredColumns.Add(new ColumnSelectorDraft("Ignored Column", isRequired: true) { Kind = ColumnSelectorKind.HeaderName, HeaderName = "UNIT_ID" });
+
+            vm.SetOriginalSampleFile(samplePath);
+            await vm.Preview.CurrentRefreshTask;
+
+            // Expanded: [0]=UNIT_ID, [1]=SITE_NUM, [2]=SOFT_BIN, [3]='   ' (phys 2), [4]=V1 (phys 3), [5]=-1 (phys 4), [6]='' (phys 5)
+            Assert.Equal(7, vm.Preview.PreviewColumns.Count);
+            Assert.Equal("[IGN]", vm.Preview.PreviewColumns[0].RoleBadgeText);
+            Assert.Equal("[SITE] [EXP]", vm.Preview.PreviewColumns[1].RoleBadgeText);
+            Assert.Equal("[BIN] [EXP]", vm.Preview.PreviewColumns[2].RoleBadgeText);
+            Assert.Equal("[IGN]", vm.Preview.PreviewColumns[3].RoleBadgeText);
+            Assert.Equal(string.Empty, vm.Preview.PreviewColumns[4].RoleBadgeText);
+            Assert.Equal("[IGN]", vm.Preview.PreviewColumns[5].RoleBadgeText);
+            Assert.Equal("[IGN]", vm.Preview.PreviewColumns[6].RoleBadgeText);
+
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.LotId;
+            vm.VisualMapping.UpdateTextSelection(3, 7);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.TestStage;
+            vm.VisualMapping.UpdateTextSelection(8, 10);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.FilePart;
+            vm.VisualMapping.UpdateTextSelection(11, 12);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.PreferredDelimitersText = "_";
+            vm.VisualMapping.GenerateCandidatesCommand.Execute(null);
+            vm.VisualMapping.ApplySelectedCandidateCommand.Execute(null);
+            Assert.True(vm.TrySave());
+
+            var discovery = new YAT.Application.FtImport.FtFileDiscoveryService().DiscoverFolder(vm.SavedProfile!, dir, TestContext.Current.CancellationToken);
+            var sel = new YAT.Application.FtImport.FtImportSelectionModel(discovery);
+            sel.SelectAll();
+            var plan = sel.BuildImportPlan();
+            var scan = new YAT.Application.FtImport.FtSchemaPreparationService().ScanUnionSchema(plan.Plan!, TestContext.Current.CancellationToken);
+            Assert.True(scan.IsSuccess);
+            Assert.Equal(["V1"], scan.UnionSchema!.UnionMeasurementHeaders);
+            var warning = Assert.Single(scan.Warnings, w => w.Code == YAT.Application.FtImport.FtImportDiagnosticCode.ReservedHeadersIgnored);
+            Assert.Contains("Automatically ignored 3 reserved columns: 2 blank headers (1-based columns 3, 6) and 1 '-1' header (1-based column 5)", warning.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task DuplicateMeasurementHeaders_ProfileBuilderShowsCountAndBadges_AndScanEmitsRenamedWarning()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "yat-fte01j-pb-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var samplePath = Path.Combine(dir, "01_LOTA_F1_1.csv");
+            File.WriteAllLines(samplePath,
+            [
+                "UNIT_ID,SOFT_BIN,SITE_NUM,OSC20K_0810_default,OSC20K_0810_default",
+                "1,01,0,12.5,24.5"
+            ]);
+
+            using var vm = new ImportProfileBuilderViewModel(
+                new ImportProfileEditorRequest(ImportProfileEditorMode.Create, null),
+                previewDebounce: TimeSpan.FromMilliseconds(5));
+            vm.ProfileName = "E01J_Preview";
+            vm.AcceptedExtensions.Clear();
+            vm.AcceptedExtensions.Add(".csv");
+            vm.HeaderRow.RowNumber = 1;
+            vm.DataStartRow.RowNumber = 2;
+            vm.BinColumn.Kind = ColumnSelectorKind.HeaderName;
+            vm.BinColumn.HeaderName = "SOFT_BIN";
+            vm.SiteColumn.IsEnabled = true;
+            vm.SiteColumn.Kind = ColumnSelectorKind.HeaderName;
+            vm.SiteColumn.HeaderName = "SITE_NUM";
+            vm.IgnoredColumns.Clear();
+            vm.IgnoredColumns.Add(new ColumnSelectorDraft("Ignored Column", isRequired: true) { Kind = ColumnSelectorKind.HeaderName, HeaderName = "UNIT_ID" });
+
+            vm.SetOriginalSampleFile(samplePath);
+            await vm.Preview.CurrentRefreshTask;
+
+            Assert.True(vm.Preview.IsStructureResolved);
+            Assert.Contains("Measurements: 2", vm.Preview.StructureStatusText, StringComparison.Ordinal);
+            Assert.Equal("[IGN]", vm.Preview.PreviewColumns[0].RoleBadgeText);
+            Assert.Equal("[BIN]", vm.Preview.PreviewColumns[1].RoleBadgeText);
+            Assert.Equal("[SITE]", vm.Preview.PreviewColumns[2].RoleBadgeText);
+            Assert.Equal(string.Empty, vm.Preview.PreviewColumns[3].RoleBadgeText);
+            Assert.Equal(string.Empty, vm.Preview.PreviewColumns[4].RoleBadgeText);
+
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.LotId;
+            vm.VisualMapping.UpdateTextSelection(3, 7);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.TestStage;
+            vm.VisualMapping.UpdateTextSelection(8, 10);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.SelectedRole = VisualFilenameRole.FilePart;
+            vm.VisualMapping.UpdateTextSelection(11, 12);
+            vm.VisualMapping.AssignVisualSelectionCommand.Execute(null);
+            vm.VisualMapping.PreferredDelimitersText = "_";
+            vm.VisualMapping.GenerateCandidatesCommand.Execute(null);
+            vm.VisualMapping.ApplySelectedCandidateCommand.Execute(null);
+            Assert.True(vm.TrySave());
+
+            var discovery = new YAT.Application.FtImport.FtFileDiscoveryService().DiscoverFolder(vm.SavedProfile!, dir, TestContext.Current.CancellationToken);
+            var sel = new YAT.Application.FtImport.FtImportSelectionModel(discovery);
+            sel.SelectAll();
+            var plan = sel.BuildImportPlan();
+            var scan = new YAT.Application.FtImport.FtSchemaPreparationService().ScanUnionSchema(plan.Plan!, TestContext.Current.CancellationToken);
+            Assert.True(scan.IsSuccess);
+            Assert.Equal(["OSC20K_0810_default", "OSC20K_0810_default__2"], scan.UnionSchema!.UnionMeasurementHeaders);
+            var warning = Assert.Single(scan.Warnings, w => w.Code == YAT.Application.FtImport.FtImportDiagnosticCode.DuplicateMeasurementHeadersRenamed);
+            Assert.Contains("OSC20K_0810_default (column 5) -> OSC20K_0810_default__2", warning.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
     private sealed class StubClipboard : YAT.app.Clipboard.IClipboardTextReader, YAT.app.Clipboard.IClipboardTextWriter
     {
         public Task<string?> ReadTextAsync(CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);

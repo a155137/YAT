@@ -134,6 +134,17 @@ public sealed class FtSchemaPreparationService
                         TestStage: file.TestStage));
                 }
 
+                if (frozenStructure.RenamedDuplicateMeasurementHeaders.Count > 0)
+                {
+                    warnings.Add(new FtImportDiagnostic(
+                        FtImportDiagnosticSeverity.Warning,
+                        FtImportDiagnosticCode.DuplicateMeasurementHeadersRenamed,
+                        BuildDuplicateMeasurementHeadersRenamedWarning(file.FileName, frozenStructure.RenamedDuplicateMeasurementHeaders),
+                        SourcePath: file.SourcePath,
+                        LotId: file.LotId,
+                        TestStage: file.TestStage));
+                }
+
                 var availableHeaders = new string[frozenStructure.AvailableTestHeaders.Count];
                 for (var i = 0; i < frozenStructure.AvailableTestHeaders.Count; i++)
                 {
@@ -168,6 +179,18 @@ public sealed class FtSchemaPreparationService
             }
         }
 
+        if (errors.Count > 0)
+        {
+            return BuildScanFailure(errors, warnings);
+        }
+
+        ValidateCrossFileDuplicateConsistency(scannedFiles, errors);
+        if (errors.Count > 0)
+        {
+            return BuildScanFailure(errors, warnings);
+        }
+
+        ValidateCrossFileDuplicateConsistency(scannedFiles, errors);
         if (errors.Count > 0)
         {
             return BuildScanFailure(errors, warnings);
@@ -674,7 +697,239 @@ public sealed class FtSchemaPreparationService
             RowsScanned: structure.RowsScanned,
             Diagnostics: Array.AsReadOnly(structure.Diagnostics.Select(d => d with { }).ToArray()),
             ReservedIgnoredColumns: Array.AsReadOnly(structure.ReservedIgnoredColumns.Select(c => c with { }).ToArray()),
-            NormalizedMeasurementHeaders: Array.AsReadOnly(structure.NormalizedMeasurementHeaders.Select(c => c with { }).ToArray()));
+            NormalizedMeasurementHeaders: Array.AsReadOnly(structure.NormalizedMeasurementHeaders.Select(c => c with { }).ToArray()),
+            RenamedDuplicateMeasurementHeaders: Array.AsReadOnly(structure.RenamedDuplicateMeasurementHeaders.Select(c => c with { }).ToArray()));
+    }
+
+    private static string BuildDuplicateMeasurementHeadersRenamedWarning(
+        string fileName,
+        IReadOnlyList<RenamedDuplicateHeaderColumn> renamedColumns)
+    {
+        const int maxDisplayedExamples = 5;
+        var renamedCount = renamedColumns.Count;
+        var groupCount = renamedColumns.Select(c => c.NormalizedBaseName).Distinct(StringComparer.Ordinal).Count();
+        var colNoun = renamedCount == 1 ? "header" : "headers";
+        var groupNoun = groupCount == 1 ? "group" : "groups";
+        var examples = string.Join(
+            ", ",
+            renamedColumns
+                .Take(maxDisplayedExamples)
+                .Select(c => $"{c.NormalizedBaseName} (column {c.PhysicalColumnIndex + 1}) -> {c.UniqueIdentity}"));
+        var suffix = renamedCount > maxDisplayedExamples ? ", ..." : string.Empty;
+        return $"Source '{fileName}': Renamed {renamedCount} duplicate measurement {colNoun} across {groupCount} {groupNoun}: {examples}{suffix}.";
+    }
+
+    private static void ValidateCrossFileDuplicateConsistency(
+        IReadOnlyList<FtScannedSourceFile> scannedFiles,
+        List<FtImportDiagnostic> errors)
+    {
+        if (scannedFiles.Count <= 1)
+        {
+            return;
+        }
+
+        // Collect all normalized base names that are duplicated in at least one scanned file.
+        var duplicateBaseNames = new List<string>();
+        var duplicateBaseNameSet = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var file in scannedFiles)
+        {
+            foreach (var renamed in file.Structure.RenamedDuplicateMeasurementHeaders)
+            {
+                if (duplicateBaseNameSet.Add(renamed.NormalizedBaseName))
+                {
+                    duplicateBaseNames.Add(renamed.NormalizedBaseName);
+                }
+            }
+        }
+
+        if (duplicateBaseNames.Count == 0)
+        {
+            return;
+        }
+
+        // Precompute per-file physical index maps and occurrence layouts (O(total headers across files)).
+        var layoutsByFile = new Dictionary<string, (int[] Physical, int[] Expanded)>[scannedFiles.Count];
+        var generatedNamesByFile = new HashSet<string>[scannedFiles.Count];
+        var nonGeneratedNamesByFileIgnoreCase = new HashSet<string>[scannedFiles.Count];
+        var excludedStructuralNamesByFile = new HashSet<string>[scannedFiles.Count];
+
+        for (var fIdx = 0; fIdx < scannedFiles.Count; fIdx++)
+        {
+            var structure = scannedFiles[fIdx].Structure;
+            var physicalByExpanded = BuildPhysicalIndexMap(structure);
+            var renamedByExpanded = new Dictionary<int, RenamedDuplicateHeaderColumn>(structure.RenamedDuplicateMeasurementHeaders.Count);
+            var genSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in structure.RenamedDuplicateMeasurementHeaders)
+            {
+                renamedByExpanded[r.ExpandedColumnIndex] = r;
+                genSet.Add(r.UniqueIdentity);
+            }
+
+            var nonGenSetIgnoreCase = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var occurrences = new Dictionary<string, List<(int Physical, int Expanded)>>(StringComparer.Ordinal);
+            foreach (var col in structure.AvailableTestHeaders)
+            {
+                string baseName;
+                if (renamedByExpanded.TryGetValue(col.ColumnIndex, out var renamed))
+                {
+                    baseName = renamed.NormalizedBaseName;
+                }
+                else
+                {
+                    baseName = col.Name;
+                    nonGenSetIgnoreCase.Add(col.Name);
+                }
+
+                if (!occurrences.TryGetValue(baseName, out var list))
+                {
+                    list = new List<(int Physical, int Expanded)>(1);
+                    occurrences[baseName] = list;
+                }
+
+                list.Add((physicalByExpanded[col.ColumnIndex], col.ColumnIndex));
+            }
+
+            var layoutMap = new Dictionary<string, (int[] Physical, int[] Expanded)>(occurrences.Count, StringComparer.Ordinal);
+            foreach (var kv in occurrences)
+            {
+                layoutMap[kv.Key] = (kv.Value.Select(p => p.Physical).ToArray(), kv.Value.Select(p => p.Expanded).ToArray());
+            }
+
+            var excludedNames = new HashSet<string>(StringComparer.Ordinal);
+            if (structure.BinColumn is { } binCol) excludedNames.Add(binCol.Name.Trim());
+            if (structure.SiteColumn is { } siteCol) excludedNames.Add(siteCol.Name.Trim());
+            foreach (var ign in structure.IgnoredColumns) excludedNames.Add(ign.Name.Trim());
+
+            layoutsByFile[fIdx] = layoutMap;
+            generatedNamesByFile[fIdx] = genSet;
+            nonGeneratedNamesByFileIgnoreCase[fIdx] = nonGenSetIgnoreCase;
+            excludedStructuralNamesByFile[fIdx] = excludedNames;
+        }
+
+        foreach (var baseName in duplicateBaseNames)
+        {
+            var refFileIdx = -1;
+            int[] refPhysical = [];
+            int[] refExpanded = [];
+            for (var fIdx = 0; fIdx < scannedFiles.Count; fIdx++)
+            {
+                if (layoutsByFile[fIdx].TryGetValue(baseName, out var layout) && layout.Physical.Length > 1)
+                {
+                    refFileIdx = fIdx;
+                    refPhysical = layout.Physical;
+                    refExpanded = layout.Expanded;
+                    break;
+                }
+            }
+
+            if (refFileIdx < 0)
+            {
+                continue;
+            }
+
+            var refFile = scannedFiles[refFileIdx].SourceFile;
+            var refCount = refPhysical.Length;
+            var refPosText = string.Join(", ", refPhysical.Select(p => p + 1));
+
+            for (var fIdx = 0; fIdx < scannedFiles.Count; fIdx++)
+            {
+                if (fIdx == refFileIdx)
+                {
+                    continue;
+                }
+
+                var file = scannedFiles[fIdx].SourceFile;
+                if (excludedStructuralNamesByFile[fIdx].Contains(baseName))
+                {
+                    errors.Add(new FtImportDiagnostic(
+                        FtImportDiagnosticSeverity.Error,
+                        FtImportDiagnosticCode.DuplicateMeasurementHeader,
+                        $"Source '{file.FileName}' uses '{baseName}' as a Bin, Site, or Ignored column, which conflicts with duplicate measurement '{baseName}' ({refCount} occurrences at 1-based columns {refPosText}) in '{refFile.FileName}'.",
+                        SourcePath: file.SourcePath,
+                        LotId: file.LotId,
+                        TestStage: file.TestStage));
+                    continue;
+                }
+
+                for (var occ = 2; occ <= refCount; occ++)
+                {
+                    var genName = $"{baseName}__{occ}";
+                    if (nonGeneratedNamesByFileIgnoreCase[fIdx].Contains(genName)
+                        || (generatedNamesByFile[fIdx].Contains(genName) && !layoutsByFile[fIdx].ContainsKey(baseName)))
+                    {
+                        errors.Add(new FtImportDiagnostic(
+                            FtImportDiagnosticSeverity.Error,
+                            FtImportDiagnosticCode.DuplicateMeasurementHeader,
+                            $"Source '{file.FileName}' contains measurement header colliding with generated duplicate identity '{genName}' from '{refFile.FileName}'.",
+                            SourcePath: file.SourcePath,
+                            LotId: file.LotId,
+                            TestStage: file.TestStage));
+                    }
+                }
+
+                if (!layoutsByFile[fIdx].TryGetValue(baseName, out var fileLayout))
+                {
+                    // Completely absent duplicate group falls back to existing missing-column semantics.
+                    continue;
+                }
+
+                var fileCount = fileLayout.Physical.Length;
+                var filePosText = string.Join(", ", fileLayout.Physical.Select(p => p + 1));
+                if (fileCount != refCount)
+                {
+                    errors.Add(new FtImportDiagnostic(
+                        FtImportDiagnosticSeverity.Error,
+                        FtImportDiagnosticCode.DuplicateMeasurementHeader,
+                        $"Inconsistent duplicate measurement count for '{baseName}': '{refFile.FileName}' has {refCount} occurrences (1-based columns {refPosText}), but '{file.FileName}' has {fileCount} occurrence(s) (1-based columns {filePosText}).",
+                        SourcePath: file.SourcePath,
+                        LotId: file.LotId,
+                        TestStage: file.TestStage));
+                }
+                else if (!fileLayout.Physical.SequenceEqual(refPhysical) || !fileLayout.Expanded.SequenceEqual(refExpanded))
+                {
+                    errors.Add(new FtImportDiagnostic(
+                        FtImportDiagnosticSeverity.Error,
+                        FtImportDiagnosticCode.DuplicateMeasurementHeader,
+                        $"Inconsistent duplicate measurement column positions for '{baseName}': '{refFile.FileName}' has 1-based physical columns [{refPosText}] (expanded [{string.Join(", ", refExpanded.Select(e => e + 1))}]), but '{file.FileName}' has [{filePosText}] (expanded [{string.Join(", ", fileLayout.Expanded.Select(e => e + 1))}]).",
+                        SourcePath: file.SourcePath,
+                        LotId: file.LotId,
+                        TestStage: file.TestStage));
+                }
+            }
+        }
+    }
+
+    private static int[] BuildPhysicalIndexMap(DatalogStructureScanResult structure)
+    {
+        var map = new int[structure.AllHeaders.Count];
+        if (structure.CompositePlans.Count == 0)
+        {
+            for (var i = 0; i < map.Length; i++)
+            {
+                map[i] = i;
+            }
+
+            return map;
+        }
+
+        var plansByRawIdx = structure.CompositePlans.ToDictionary(p => p.RawColumnIndex);
+        var outCursor = 0;
+        for (var rawIdx = 0; rawIdx < structure.RawHeaders.Count; rawIdx++)
+        {
+            if (plansByRawIdx.TryGetValue(rawIdx, out var plan))
+            {
+                for (var k = 0; k < plan.OutputNames.Count; k++)
+                {
+                    map[outCursor++] = rawIdx;
+                }
+            }
+            else
+            {
+                map[outCursor++] = rawIdx;
+            }
+        }
+
+        return map;
     }
 
     private static string BuildMeasurementHeadersNormalizedWarning(string fileName, IReadOnlyList<NormalizedHeaderColumn> normalizedColumns)
@@ -712,17 +967,47 @@ public sealed class FtSchemaPreparationService
 
     private static string BuildReservedHeadersIgnoredWarning(string fileName, IReadOnlyList<ResolvedHeaderColumn> reservedColumns)
     {
+        var blankCols = reservedColumns.Where(c => DatalogStructureScanner.IsBlankHeader(c.Name)).ToArray();
+        var minusOneCols = reservedColumns.Where(c => DatalogStructureScanner.IsMinusOneReservedHeader(c.Name)).ToArray();
+
+        if (blankCols.Length == 0)
+        {
+            return $"Source '{fileName}': Automatically ignored {FormatCategorySummary(minusOneCols, "named '-1'")}.";
+        }
+
+        if (minusOneCols.Length == 0)
+        {
+            return $"Source '{fileName}': Automatically ignored {FormatCategorySummary(blankCols, "blank")}.";
+        }
+
+        var blankNoun = blankCols.Length == 1 ? "header" : "headers";
+        var minusOneNoun = minusOneCols.Length == 1 ? "header" : "headers";
+        return $"Source '{fileName}': Automatically ignored {reservedColumns.Count} reserved columns: " +
+               $"{blankCols.Length} blank {blankNoun} ({FormatBoundedPositions(blankCols)}) and " +
+               $"{minusOneCols.Length} '-1' {minusOneNoun} ({FormatBoundedPositions(minusOneCols)}).";
+    }
+
+    private static string FormatCategorySummary(IReadOnlyList<ResolvedHeaderColumn> columns, string categoryLabel)
+    {
+        var count = columns.Count;
+        var noun = count == 1 ? "column" : "columns";
+        var qualifier = categoryLabel == "blank" ? $"blank {noun}" : $"{noun} {categoryLabel}";
+        return $"{count} {qualifier} ({FormatBoundedPositions(columns)})";
+    }
+
+    private static string FormatBoundedPositions(IReadOnlyList<ResolvedHeaderColumn> columns)
+    {
         const int maxDisplayedColumns = 10;
-        var count = reservedColumns.Count;
+        var count = columns.Count;
         var noun = count == 1 ? "column" : "columns";
         if (count <= maxDisplayedColumns)
         {
-            var positions = string.Join(", ", reservedColumns.Select(c => c.ColumnIndex + 1));
-            return $"Source '{fileName}': Automatically ignored {count} {noun} named '-1' (1-based {noun} {positions}).";
+            var positions = string.Join(", ", columns.Select(c => c.ColumnIndex + 1));
+            return $"1-based {noun} {positions}";
         }
 
-        var firstPositions = string.Join(", ", reservedColumns.Take(maxDisplayedColumns).Select(c => c.ColumnIndex + 1));
-        return $"Source '{fileName}': Automatically ignored {count} columns named '-1' (first {maxDisplayedColumns} 1-based columns: {firstPositions}, ...).";
+        var firstPositions = string.Join(", ", columns.Take(maxDisplayedColumns).Select(c => c.ColumnIndex + 1));
+        return $"first {maxDisplayedColumns} 1-based columns: {firstPositions}, ...";
     }
 
     // Defensive deep clone of FtImportPlan so even manually constructed plans with mutable lists cannot mutate snapshots.

@@ -116,7 +116,7 @@ public sealed class MeasurementHeaderNormalizationTests : IDisposable
     }
 
     [Fact]
-    public void ScanUnionSchema_SameSourceNormalizedDuplicate_RejectsWithClearDiagnostic()
+    public void ScanUnionSchema_SameSourceNormalizedDuplicate_AssignsUniqueSuffixWithBothWarnings()
     {
         var profile = CreateProfile();
         WritePlain("dup", "01_LOTA_F1_1.csv",
@@ -129,12 +129,10 @@ public sealed class MeasurementHeaderNormalizationTests : IDisposable
         var plan = sel.BuildImportPlan();
 
         var scanResult = _service.ScanUnionSchema(plan.Plan!, Token);
-        Assert.False(scanResult.IsSuccess);
-        var err = Assert.Single(scanResult.Errors);
-        Assert.Equal(FtImportDiagnosticCode.DuplicateMeasurementHeader, err.Code);
-        Assert.Contains("01_LOTA_F1_1.csv", err.Message, StringComparison.Ordinal);
-        Assert.Contains("Reg001", err.Message, StringComparison.Ordinal);
-        Assert.Contains("4 and 5", err.Message, StringComparison.Ordinal);
+        Assert.True(scanResult.IsSuccess);
+        Assert.Equal(["Reg001", "Reg001__2"], scanResult.UnionSchema!.UnionMeasurementHeaders);
+        Assert.Contains(scanResult.Warnings, w => w.Code == FtImportDiagnosticCode.MeasurementHeadersNormalized);
+        Assert.Contains(scanResult.Warnings, w => w.Code == FtImportDiagnosticCode.DuplicateMeasurementHeadersRenamed);
     }
 
     [Fact]
@@ -163,7 +161,7 @@ public sealed class MeasurementHeaderNormalizationTests : IDisposable
     }
 
     [Fact]
-    public void ScanAndPrepare_WhitespaceOnlyMeasurementHeaderRemainsInvalid()
+    public void ScanAndPrepare_WhitespaceOnlyPhysicalHeaderIsAutoIgnored_WhileManualBlankSelectionRemainsInvalid()
     {
         var profile = CreateProfile();
         WritePlain("ws_only", "01_LOTA_F1_1.csv",
@@ -177,8 +175,14 @@ public sealed class MeasurementHeaderNormalizationTests : IDisposable
 
         var scanResult = _service.ScanUnionSchema(plan.Plan!, Token);
         Assert.True(scanResult.IsSuccess);
+        Assert.Equal(["IDD"], scanResult.UnionSchema!.UnionMeasurementHeaders);
+        Assert.Contains(scanResult.Warnings, w => w.Code == FtImportDiagnosticCode.ReservedHeadersIgnored);
 
-        var prep = _service.PrepareImportPlan(scanResult.UnionSchema!, ["", "IDD"], Token);
+        var manualUnion = scanResult.UnionSchema with
+        {
+            UnionMeasurementHeaders = Array.AsReadOnly(new[] { "", "IDD" })
+        };
+        var prep = _service.PrepareImportPlan(manualUnion, ["", "IDD"], Token);
         Assert.False(prep.IsValid);
         Assert.Contains(prep.Errors, e => e.Code == FtImportDiagnosticCode.IncompatibleWorksheetColumnName);
     }

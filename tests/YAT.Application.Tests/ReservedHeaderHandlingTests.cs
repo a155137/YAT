@@ -132,18 +132,27 @@ public sealed class ReservedHeaderHandlingTests : IDisposable
     }
 
     [Fact]
-    public void Scan_NonReservedDuplicateHeaders_StillRejected()
+    public void Scan_NonReservedDuplicateHeaders_ReceiveUniqueIdentities_WhileGeneratedCollisionIsRejected()
     {
         var profile = CreateProfile();
         const string csv = "UNIT_ID,SOFT_BIN,SITE_NUM,-1,-1,V1,V1\nU1,1,0,0,0,1.0,2.0\n";
 
-        using var reader = new StringReader(csv);
-        var scan = _scanner.Scan(profile, reader, Token);
+        using (var reader = new StringReader(csv))
+        {
+            var scan = _scanner.Scan(profile, reader, Token);
+            Assert.True(scan.IsSuccess);
+            Assert.Equal(["V1", "V1__2"], scan.AvailableTestHeaders.Select(c => c.Name).ToArray());
+        }
 
-        Assert.False(scan.IsSuccess);
-        var diag = Assert.Single(scan.Diagnostics);
-        Assert.Equal(DatalogScanErrorCode.DuplicateHeader, diag.Code);
-        Assert.Contains("V1", diag.Message, StringComparison.Ordinal);
+        const string collisionCsv = "UNIT_ID,SOFT_BIN,SITE_NUM,-1,-1,V1,V1,V1__2\nU1,1,0,0,0,1.0,2.0,3.0\n";
+        using (var reader2 = new StringReader(collisionCsv))
+        {
+            var scan2 = _scanner.Scan(profile, reader2, Token);
+            Assert.False(scan2.IsSuccess);
+            var diag = Assert.Single(scan2.Diagnostics);
+            Assert.Equal(DatalogScanErrorCode.DuplicateHeader, diag.Code);
+            Assert.Contains("V1__2", diag.Message, StringComparison.Ordinal);
+        }
     }
 
     [Theory]

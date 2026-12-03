@@ -187,10 +187,17 @@ public sealed class DatalogScannerAndPreviewTests : IDisposable
             Assert.Equal(DatalogScanErrorCode.MissingSiteColumn, res.Diagnostics[0].Code);
         }
 
-        // Duplicate headers (never silently renamed)
-        using (var r2 = new StringReader("Test_Name,HARD_BIN,300,300\nDATA_START,1,10,20\n"))
+        // Duplicate eligible measurement headers get deterministic unique identities, while generated-name collisions are rejected
+        using (var r2 = new StringReader("Test_Name,IGNORE_ME,HARD_BIN,300,300\nDATA_START,0,1,10,20\n"))
         {
             var res = _scanner.Scan(CreateKeywordProfile(), r2, Token);
+            Assert.True(res.IsSuccess);
+            Assert.Equal(["Test_Name", "300", "300__2"], res.AvailableTestHeaders.Select(h => h.Name).ToArray());
+        }
+
+        using (var r2Collision = new StringReader("Test_Name,IGNORE_ME,HARD_BIN,300,300,300__2\nDATA_START,0,1,10,20,30\n"))
+        {
+            var res = _scanner.Scan(CreateKeywordProfile(), r2Collision, Token);
             Assert.False(res.IsSuccess);
             Assert.Equal(DatalogScanErrorCode.DuplicateHeader, res.Diagnostics[0].Code);
         }
