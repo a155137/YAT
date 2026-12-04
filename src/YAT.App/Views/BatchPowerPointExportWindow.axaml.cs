@@ -12,6 +12,16 @@ public partial class BatchPowerPointExportWindow : Window
         InitializeComponent();
     }
 
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        if (DataContext is BatchPowerPointExportViewModel vm)
+        {
+            vm.NotifyWindowClosing();
+        }
+
+        base.OnClosing(e);
+    }
+
     internal sealed class DialogHost : IBatchPowerPointExportDialogs
     {
         private readonly Window _owner;

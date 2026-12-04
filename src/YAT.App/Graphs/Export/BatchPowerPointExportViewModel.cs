@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using YAT.app.Graphs.Rendering;
@@ -53,6 +54,11 @@ public sealed partial class BatchPowerPointExportViewModel : ObservableObject
     private readonly IBatchPowerPointGraphExporter _powerPoint;
     private readonly IBatchPowerPointExportDialogs _dialogs;
     private CancellationTokenSource? _exportCts;
+    private long _exportGeneration;
+    private bool _isExportOperationActive;
+    private volatile bool _isClosed;
+
+    internal Task? ActiveExportTask { get; private set; }
 
     public BatchPowerPointExportViewModel(
         IReadOnlyList<OpenGraphItem> openGraphs,
@@ -152,7 +158,7 @@ public sealed partial class BatchPowerPointExportViewModel : ObservableObject
         CultureInfo.InvariantCulture,
         $"{SelectedCount} graph(s) selected · {EstimatedSlideCount} slide(s) (16:9)");
 
-    public bool CanExport => !IsExporting && SelectedCount > 0;
+    public bool CanExport => !_isClosed && !_isExportOperationActive && !IsExporting && SelectedCount > 0;
 
     public string? LastExportedPath { get; private set; }
 
@@ -160,7 +166,9 @@ public sealed partial class BatchPowerPointExportViewModel : ObservableObject
 
     partial void OnSelectedLayoutChanged(BatchSlideLayoutOption value) => NotifySelectionChanged();
 
-    partial void OnIsExportingChanged(bool value)
+    partial void OnIsExportingChanged(bool value) => NotifyOperationStateChanged();
+
+    private void NotifyOperationStateChanged()
     {
         OnPropertyChanged(nameof(CanExport));
         ExportCommand.NotifyCanExecuteChanged();
@@ -195,12 +203,12 @@ public sealed partial class BatchPowerPointExportViewModel : ObservableObject
         }
     }
 
-    private bool NotExporting() => !IsExporting;
+    private bool NotExporting() => !_isClosed && !_isExportOperationActive && !IsExporting;
 
     [RelayCommand(CanExecute = nameof(CanExport))]
     private async Task ExportAsync()
     {
-        if (IsExporting)
+        if (_isClosed || _isExportOperationActive || IsExporting)
         {
             return;
         }
@@ -211,53 +219,57 @@ public sealed partial class BatchPowerPointExportViewModel : ObservableObject
             return;
         }
 
-        var suggestedName = ExportFileNames.Suggest(
-            string.IsNullOrWhiteSpace(SlideTitle) ? "YAT_Graphs" : SlideTitle,
-            GraphExportController.PowerPointExtension);
-
-        var path = await _dialogs.PickPowerPointAsync(suggestedName);
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            return;
-        }
-
-        var layout = SelectedLayout.GraphsPerSlide;
-        var themeChoice = SelectedTheme.Theme;
-        var title = string.IsNullOrWhiteSpace(SlideTitle) ? null : SlideTitle.Trim();
-        var openAfter = OpenAfterExport;
-
-        _exportCts = new CancellationTokenSource();
-        var token = _exportCts.Token;
-
-        IsExporting = true;
-        ExportedCount = 0;
-        TotalToExport = selected.Count;
-        StatusText = string.Create(CultureInfo.InvariantCulture, $"Exporting 0 / {selected.Count}...");
+        _isExportOperationActive = true;
+        NotifyOperationStateChanged();
+        var generation = ++_exportGeneration;
 
         try
         {
+            var suggestedName = ExportFileNames.Suggest(
+                string.IsNullOrWhiteSpace(SlideTitle) ? "YAT_Graphs" : SlideTitle,
+                GraphExportController.PowerPointExtension);
+
+            var path = await _dialogs.PickPowerPointAsync(suggestedName);
+            if (_isClosed || generation != _exportGeneration || string.IsNullOrWhiteSpace(path))
+            {
+                return;
+            }
+
+            var layout = SelectedLayout.GraphsPerSlide;
+            var themeChoice = SelectedTheme.Theme;
+            var title = string.IsNullOrWhiteSpace(SlideTitle) ? null : SlideTitle.Trim();
+            var openAfter = OpenAfterExport;
+
+            var dispatchToUi = CreateUiDispatcher();
+            _exportCts = new CancellationTokenSource();
+            var token = _exportCts.Token;
+
+            IsExporting = true;
+            ExportedCount = 0;
+            TotalToExport = selected.Count;
+            StatusText = string.Create(CultureInfo.InvariantCulture, $"Exporting 0 / {selected.Count}...");
+
             var providers = selected
                 .Select<GraphExportSnapshot, Func<PowerPointSlideImage>>(snap => () => RenderSlideImage(snap, themeChoice))
                 .ToList();
 
             var options = new BatchPowerPointOptions(layout, title);
-            await Task.Run(() =>
+            var exportTask = Task.Run(() =>
                 _powerPoint.SaveBatch(
                     path,
                     options,
                     providers,
-                    (done, total) =>
-                    {
-                        ExportedCount = done;
-                        StatusText = string.Create(CultureInfo.InvariantCulture, $"Exporting {done} / {total}...");
-                    },
+                    (done, total) => dispatchToUi(() => ApplyProgress(generation, done, total)),
                     token),
                 token);
+
+            ActiveExportTask = exportTask;
+            await exportTask;
 
             LastExportedPath = path;
             StatusText = "Export complete.";
 
-            if (openAfter)
+            if (!_isClosed && openAfter)
             {
                 try
                 {
@@ -269,7 +281,10 @@ public sealed partial class BatchPowerPointExportViewModel : ObservableObject
                 }
             }
 
-            RequestClose?.Invoke(this, EventArgs.Empty);
+            if (!_isClosed)
+            {
+                RequestClose?.Invoke(this, EventArgs.Empty);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -278,18 +293,28 @@ public sealed partial class BatchPowerPointExportViewModel : ObservableObject
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
             StatusText = "Export failed.";
-            await _dialogs.ShowErrorAsync($"Unable to export PowerPoint: {ex.Message}");
+            if (!_isClosed)
+            {
+                await _dialogs.ShowErrorAsync($"Unable to export PowerPoint: {ex.Message}");
+            }
         }
         catch (Exception)
         {
             StatusText = "Export failed.";
-            await _dialogs.ShowErrorAsync("Unable to export PowerPoint.");
+            if (!_isClosed)
+            {
+                await _dialogs.ShowErrorAsync("Unable to export PowerPoint.");
+            }
         }
         finally
         {
+            _exportGeneration++;
             _exportCts?.Dispose();
             _exportCts = null;
+            ActiveExportTask = null;
+            _isExportOperationActive = false;
             IsExporting = false;
+            NotifyOperationStateChanged();
         }
     }
 
@@ -298,11 +323,75 @@ public sealed partial class BatchPowerPointExportViewModel : ObservableObject
     {
         if (IsExporting)
         {
-            _exportCts?.Cancel();
+            try
+            {
+                _exportCts?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
             return;
         }
 
-        RequestClose?.Invoke(this, EventArgs.Empty);
+        if (!_isClosed)
+        {
+            RequestClose?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>
+    /// Cancels any active export and detaches UI/dialog callbacks when the host window is closing.
+    /// Does not dispose the active CancellationTokenSource; <see cref="ExportAsync"/> owns disposal.
+    /// </summary>
+    public void NotifyWindowClosing()
+    {
+        _isClosed = true;
+        _exportGeneration++;
+
+        try
+        {
+            _exportCts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
+        OnPropertyChanged(nameof(CanExport));
+        NotifyOperationStateChanged();
+    }
+
+    private void ApplyProgress(long generation, int done, int total)
+    {
+        if (_isClosed || !IsExporting || generation != _exportGeneration)
+        {
+            return;
+        }
+
+        if (done > ExportedCount)
+        {
+            ExportedCount = done;
+            StatusText = string.Create(CultureInfo.InvariantCulture, $"Exporting {done} / {total}...");
+        }
+    }
+
+    private static Action<Action> CreateUiDispatcher()
+    {
+        if (SynchronizationContext.Current is { } syncContext)
+        {
+            return action => syncContext.Post(_ => action(), null);
+        }
+
+        return action =>
+        {
+            if (Dispatcher.UIThread.CheckAccess())
+            {
+                action();
+            }
+            else
+            {
+                Dispatcher.UIThread.Post(action);
+            }
+        };
     }
 
     internal PowerPointSlideImage RenderSlideImage(GraphExportSnapshot snapshot, BatchExportTheme themeChoice)
