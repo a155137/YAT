@@ -498,6 +498,8 @@ public sealed partial class FilenameRuleCandidateGenerator
         var cursor = 0;
         var hasRetestGroup = false;
 
+        var gapDelimiters = ResolveGapDelimiters(stem, selections, delimiters);
+
         for (var idx = 0; idx < topLevel.Count; idx++)
         {
             var node = topLevel[idx];
@@ -516,7 +518,7 @@ public sealed partial class FilenameRuleCandidateGenerator
             var gap = stem[cursor..sel.StartIndex];
             if (idx == 0 && gap.Length > 0)
             {
-                var prefixPattern = SummarizeGap(gap, delimiters, fixedLengths);
+                var prefixPattern = SummarizeGap(gap, gapDelimiters, fixedLengths);
                 if (allowOptionalPrefix)
                 {
                     sb.Append("(?:");
@@ -540,7 +542,9 @@ public sealed partial class FilenameRuleCandidateGenerator
             }
             else if (gap.Length > 0)
             {
-                sb.Append(SummarizeGap(gap, delimiters, fixedLengths));
+                var isSameSegmentGap = idx > 0 && !gap.Any(c => delimiters.Contains(c));
+                var prevChar = cursor > 0 ? stem[cursor - 1] : (char?)null;
+                sb.Append(SummarizeGap(gap, gapDelimiters, fixedLengths, nonGreedy: isSameSegmentGap, prevBoundaryChar: prevChar));
             }
 
             if (IsOptionalRetestNode(node, allowOptionalRetest) && gap.Length == 0)
@@ -559,7 +563,7 @@ public sealed partial class FilenameRuleCandidateGenerator
 
         if (cursor < stem.Length)
         {
-            sb.Append(SummarizeGap(stem[cursor..], delimiters, fixedLengths));
+            sb.Append(SummarizeGap(stem[cursor..], gapDelimiters, fixedLengths));
         }
 
         if (!hasRetestGroup)
@@ -646,6 +650,17 @@ public sealed partial class FilenameRuleCandidateGenerator
             return $".{{{selectedText.Length}}}";
         }
 
+        // For delimiter-bounded LotId, prefer the outer delimiter boundary over sample-specific
+        // letter/digit/dot/hyphen composition so samples with or without internal dots/hyphens generalize cleanly.
+        if (role == VisualFilenameRole.LotId
+            && rightBoundaryChar is { } lotStopChar
+            && delimiters.Contains(lotStopChar)
+            && !selectedText.Contains(lotStopChar))
+        {
+            var escapedStop = Regex.Escape(lotStopChar.ToString());
+            return $"[^\\r\\n{escapedStop}]+";
+        }
+
         if (selectedText.All(char.IsDigit))
         {
             return @"\d+";
@@ -676,6 +691,31 @@ public sealed partial class FilenameRuleCandidateGenerator
         }
 
         return "[A-Za-z0-9._-]+";
+    }
+
+    internal static char[] ResolveGapDelimiters(
+        string stem,
+        IReadOnlyList<VisualRoleSelection> selections,
+        char[] delimiters)
+    {
+        if (delimiters.Length == 0 || !delimiters.Contains('-'))
+        {
+            return delimiters;
+        }
+
+        // Hyphens are commonly internal to tester names, Lot IDs, and internal identifiers.
+        // Treat '-' as a structural gap delimiter only when a selected role is directly bounded by '-'.
+        foreach (var sel in selections)
+        {
+            if ((sel.StartIndex > 0 && stem[sel.StartIndex - 1] == '-')
+                || (sel.StartIndex + sel.Length < stem.Length && stem[sel.StartIndex + sel.Length] == '-'))
+            {
+                return delimiters;
+            }
+        }
+
+        var filtered = delimiters.Where(d => d != '-').ToArray();
+        return filtered.Length > 0 ? filtered : delimiters;
     }
 
     internal static bool TryBuildBoundedStageShapePattern(
@@ -746,11 +786,38 @@ public sealed partial class FilenameRuleCandidateGenerator
     private static bool SameAlnumClass(char a, char b) =>
         (char.IsLetter(a) && char.IsLetter(b)) || (char.IsDigit(a) && char.IsDigit(b));
 
-    internal static string SummarizeGap(string gap, char[] delimiters, bool fixedLengths, bool nonGreedy = false)
+    internal static string SummarizeGap(
+        string gap,
+        char[] delimiters,
+        bool fixedLengths,
+        bool nonGreedy = false,
+        char? prevBoundaryChar = null)
     {
         if (fixedLengths)
         {
             return Regex.Escape(gap);
+        }
+
+        var stopDelims = string.Concat(delimiters.Select(d => Regex.Escape(d.ToString())));
+        if (nonGreedy && gap.Length > 0 && !gap.Any(c => delimiters.Contains(c)))
+        {
+            // When a same-segment gap immediately follows a partial role (e.g., "B45678" after "F1"),
+            // anchor the character-type transition so greedy stage patterns like [A-Za-z]+\d+ cannot
+            // swallow ambiguous numeric-only intermediates (e.g., "F199999R1_1").
+            if (prevBoundaryChar is { } prev)
+            {
+                if (char.IsDigit(prev) && char.IsLetter(gap[0]))
+                {
+                    return $"[A-Za-z][^\\r\\n{stopDelims}]*?";
+                }
+
+                if (char.IsLetter(prev) && char.IsDigit(gap[0]))
+                {
+                    return $"\\d[^\\r\\n{stopDelims}]*?";
+                }
+            }
+
+            return $"[^\\r\\n{stopDelims}]*?";
         }
 
         var quantifierSuffix = nonGreedy ? "?" : string.Empty;
@@ -772,7 +839,20 @@ public sealed partial class FilenameRuleCandidateGenerator
             }
 
             var token = gap[start..i];
-            if (token.All(char.IsDigit))
+            if (token.Length == 14
+                && token.All(char.IsDigit)
+                && DateTime.TryParseExact(token, "yyyyMMddHHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+            {
+                sb.Append(@"\d{14}");
+            }
+            else if (i < gap.Length)
+            {
+                // Bounded on the right by a structural delimiter in `gap`: accept any non-empty,
+                // non-whitespace-only value up to that delimiter instead of overfitting character classes.
+                var escapedStop = Regex.Escape(gap[i].ToString());
+                sb.Append($"(?!\\s+(?:{escapedStop}|$))[^\\r\\n{escapedStop}]+").Append(quantifierSuffix);
+            }
+            else if (token.All(char.IsDigit))
             {
                 sb.Append(@"\d+").Append(quantifierSuffix);
             }
@@ -782,7 +862,6 @@ public sealed partial class FilenameRuleCandidateGenerator
             }
             else
             {
-                var stopDelims = string.Concat(delimiters.Select(d => Regex.Escape(d.ToString())));
                 sb.Append($"[^\\r\\n{stopDelims}]+").Append(quantifierSuffix);
             }
         }

@@ -685,6 +685,7 @@ public sealed partial class FilenameRuleCandidateGenerator
         var sb = new StringBuilder();
         var cursor = 0;
         var hasRetestGroup = retestMarkerInStage is not null;
+        var gapDelimiters = ResolveGapDelimiters(stem, selections, delimiters);
 
         for (var idx = 0; idx < topLevel.Count; idx++)
         {
@@ -695,7 +696,8 @@ public sealed partial class FilenameRuleCandidateGenerator
             if (gap.Length > 0)
             {
                 var isSameSegmentGap = idx > 0 && !gap.Any(c => delimiters.Contains(c));
-                var gapPattern = SummarizeGap(gap, delimiters, fixedLengths: false, nonGreedy: isSameSegmentGap);
+                var prevChar = cursor > 0 ? stem[cursor - 1] : (char?)null;
+                var gapPattern = SummarizeGap(gap, gapDelimiters, fixedLengths: false, nonGreedy: isSameSegmentGap, prevBoundaryChar: prevChar);
                 if (idx == 0 && allowOptionalPrefix)
                 {
                     sb.Append("(?:").Append(gapPattern).Append(")?");
@@ -726,7 +728,7 @@ public sealed partial class FilenameRuleCandidateGenerator
 
         if (cursor < stem.Length)
         {
-            sb.Append(SummarizeGap(stem[cursor..], delimiters, fixedLengths: false));
+            sb.Append(SummarizeGap(stem[cursor..], gapDelimiters, fixedLengths: false));
         }
 
         if (appendEmptyRetestGroup && !hasRetestGroup)
