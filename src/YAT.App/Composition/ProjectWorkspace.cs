@@ -43,7 +43,7 @@ public sealed class ProjectWorkspace : IDisposable
         Func<ProjectSession, Task>? activating = null) =>
         ReplaceCurrentAsync(async () =>
         {
-            var session = _composition.CreateTemporaryProjectSession();
+            var session = await _composition.CreateTemporaryProjectSessionAsync(cancellationToken);
             await InitializeOrDiscardAsync(session, DefaultProjectName, cancellationToken);
             return session;
         }, activating, cancellationToken);
@@ -57,7 +57,7 @@ public sealed class ProjectWorkspace : IDisposable
         ReplaceCurrentAsync(async () =>
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
-            var session = _composition.CreateProjectFileSession(filePath);
+            var session = await _composition.CreateProjectFileSessionAsync(filePath, cancellationToken);
             var projectName = Path.GetFileNameWithoutExtension(filePath);
             await InitializeOrDiscardAsync(session, string.IsNullOrWhiteSpace(projectName) ? DefaultProjectName : projectName, cancellationToken);
             return session;
@@ -103,13 +103,33 @@ public sealed class ProjectWorkspace : IDisposable
         string destinationPath,
         bool overwrite,
         CancellationToken cancellationToken,
-        Func<ProjectSession, Task>? activating = null) =>
-        ReplaceCurrentAsync(async () =>
+        Func<ProjectSession, Task>? activating = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
+        var fullDestinationPath = Path.GetFullPath(destinationPath);
+        return ReplaceCurrentAsync(async () =>
         {
-            ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
-            await CurrentDatabase().SaveCopyAsync(destinationPath, overwrite, cancellationToken);
-            return await _composition.OpenProjectFileSessionAsync(destinationPath, cancellationToken);
-        }, activating, cancellationToken);
+            await CurrentDatabase().SaveCopyAsync(fullDestinationPath, overwrite, cancellationToken);
+            try
+            {
+                return await _composition.OpenProjectFileSessionAsync(fullDestinationPath, cancellationToken);
+            }
+            catch (Exception exception)
+            {
+                throw new ProjectSaveAsActivationException(fullDestinationPath, exception);
+            }
+        }, activating is null ? null : async session =>
+        {
+            try
+            {
+                await activating(session);
+            }
+            catch (Exception exception)
+            {
+                throw new ProjectSaveAsActivationException(fullDestinationPath, exception);
+            }
+        }, cancellationToken);
+    }
 
     // Closes the current project: its database is closed and temporary storage is deleted.
     public async Task CloseProjectAsync(CancellationToken cancellationToken)
@@ -117,8 +137,9 @@ public sealed class ProjectWorkspace : IDisposable
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            Retire(CurrentSession);
+            var previous = CurrentSession;
             CurrentSession = null;
+            await RetireAsync(previous);
         }
         finally
         {
@@ -168,14 +189,14 @@ public sealed class ProjectWorkspace : IDisposable
                 }
                 catch
                 {
-                    Retire(next);
+                    await RetireAsync(next);
                     throw;
                 }
             }
 
             var previous = CurrentSession;
             CurrentSession = next;
-            Retire(previous);
+            await RetireAsync(previous);
             return next;
         }
         finally
@@ -190,19 +211,22 @@ public sealed class ProjectWorkspace : IDisposable
     {
         try
         {
-            var project = await new CreateProjectHandler(session.Projects, _composition.TimeProvider)
-                .HandleAsync(new CreateProjectCommand(projectName, null), cancellationToken);
-            await new CreateWorksheetHandler(session.Projects, session.Worksheets, _composition.TimeProvider)
-                .HandleAsync(new CreateWorksheetCommand(project.Id, DefaultWorksheetName), cancellationToken);
-            session.ProjectId = project.Id;
+            await Task.Run(async () =>
+            {
+                var project = await new CreateProjectHandler(session.Projects, _composition.TimeProvider)
+                    .HandleAsync(new CreateProjectCommand(projectName, null), cancellationToken);
+                await new CreateWorksheetHandler(session.Projects, session.Worksheets, _composition.TimeProvider)
+                    .HandleAsync(new CreateWorksheetCommand(project.Id, DefaultWorksheetName), cancellationToken);
+                session.ProjectId = project.Id;
+            }, cancellationToken);
         }
         catch
         {
             var database = session.Database!;
-            Retire(session);
+            await RetireAsync(session);
             if (!database.IsTemporary)
             {
-                TryDeleteProjectFile(database.FilePath);
+                await Task.Run(() => TryDeleteProjectFile(database.FilePath), CancellationToken.None);
             }
 
             throw;
@@ -211,6 +235,9 @@ public sealed class ProjectWorkspace : IDisposable
 
     private IProjectDatabase CurrentDatabase() =>
         CurrentSession?.Database ?? throw new InvalidOperationException("No project is open.");
+
+    private static Task RetireAsync(ProjectSession? session) =>
+        session is null ? Task.CompletedTask : Task.Run(() => Retire(session), CancellationToken.None);
 
     // Disposes a session that is no longer current, then deletes its storage if it was temporary. Cleanup failures of
     // temporary storage are ignored: the project is already closed and nothing references its files any more.

@@ -24,6 +24,8 @@ public sealed class ProjectLifecycleController
     private readonly IProjectLifecycleDialogs _dialogs;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private MainWindowSession? _session;
+    private bool _isBusy;
+    private bool _isClosing;
     private bool _shutDown;
 
     internal ProjectLifecycleController(
@@ -49,6 +51,9 @@ public sealed class ProjectLifecycleController
     // Raised on the calling context after Project was replaced by another project's view model.
     public event EventHandler? ProjectReplaced;
 
+    // Raised on the calling context whenever IsBusy or OperationStatusText changes.
+    public event EventHandler? BusyStateChanged;
+
     // Whether the current temporary project has user changes worth saving before it is discarded. Only successful edits
     // count. Not a durability flag: a project file stores every edit as it happens, so it never has unsaved changes.
     public bool HasMeaningfulChanges { get; private set; }
@@ -58,17 +63,23 @@ public sealed class ProjectLifecycleController
     public string? ProjectFilePath => _workspace.ProjectFilePath;
 
     // Whether a lifecycle transition (New, Open, Save, Save As, Close) is running or the controller has shut down.
-    public bool IsBusy => _shutDown || _gate.CurrentCount == 0;
+    public bool IsBusy => _shutDown || _isBusy || _gate.CurrentCount == 0;
+
+    // Lightweight non-percentage status for active persistence/lifecycle operations.
+    public string OperationStatusText { get; private set; } = string.Empty;
 
     // Startup: a new untitled project.
     public Task<bool> StartAsync() =>
-        RunLifecycleAsync(() => ReplaceProjectAsync(activating => _workspace.CreateTemporaryProjectAsync(CancellationToken.None, activating), null));
+        RunLifecycleAsync(
+            () => ReplaceProjectAsync(activating => _workspace.CreateTemporaryProjectAsync(CancellationToken.None, activating), null),
+            "Creating project…");
 
     // File > New Project: after the save prompt (if needed), a new untitled project replaces the current one.
     public Task<bool> NewProjectAsync() =>
         RunLifecycleAsync(async () =>
             await ConfirmDiscardAsync(closing: false)
-            && await ReplaceProjectAsync(activating => _workspace.CreateTemporaryProjectAsync(CancellationToken.None, activating), null));
+            && await ReplaceProjectAsync(activating => _workspace.CreateTemporaryProjectAsync(CancellationToken.None, activating), null),
+            "Creating project…");
 
     // File > Open Project: after the save prompt (if needed), the chosen project file replaces the current project.
     // Opening the current project file again changes nothing.
@@ -93,38 +104,71 @@ public sealed class ProjectLifecycleController
             }
 
             return await ReplaceProjectAsync(activating => _workspace.OpenProjectAsync(path, CancellationToken.None, activating), null);
-        });
+        }, "Opening project…");
 
     // File > Save: Save As for a temporary project; a project file only writes its committed changes into the file.
     public Task<bool> SaveAsync() =>
-        RunLifecycleAsync(() => _workspace.IsTemporaryProject ? SaveAsCoreAsync() : CheckpointAsync());
+        RunLifecycleAsync(
+            () => _workspace.IsTemporaryProject ? SaveAsCoreAsync() : CheckpointAsync(),
+            "Saving project…");
 
     // File > Save As: the project is copied to a new file, which becomes the current project.
-    public Task<bool> SaveAsAsync() => RunLifecycleAsync(SaveAsCoreAsync);
+    public Task<bool> SaveAsAsync() => RunLifecycleAsync(SaveAsCoreAsync, "Saving project…");
 
     // Window closing (File > Exit and the title bar): after the save prompt (if needed) the project is closed and the
     // workspace disposed, which deletes temporary storage. Returns whether the window may close.
-    public Task<bool> CloseAsync() =>
-        RunLifecycleAsync(async () =>
+    public async Task<bool> CloseAsync()
+    {
+        if (!_gate.Wait(0))
         {
+            if (!_isClosing)
+            {
+                await _dialogs.ShowErrorAsync("A project operation is currently in progress. Please wait until it finishes before closing.");
+            }
+            return false;
+        }
+
+        _isBusy = true;
+        _isClosing = true;
+        OperationStatusText = "Closing project…";
+        BusyStateChanged?.Invoke(this, EventArgs.Empty);
+        try
+        {
+            if (_shutDown)
+            {
+                return true;
+            }
+
             if (!await ConfirmDiscardAsync(closing: true))
             {
                 return false;
             }
 
             await RetireCurrentSessionAsync();
-            _workspace.Dispose();
+            await Task.Run(() => _workspace.Dispose(), CancellationToken.None);
             _shutDown = true;
             return true;
-        }, allowAfterShutdown: true);
+        }
+        finally
+        {
+            _isBusy = false;
+            _isClosing = false;
+            OperationStatusText = string.Empty;
+            _gate.Release();
+            BusyStateChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
 
-    private async Task<bool> RunLifecycleAsync(Func<Task<bool>> operation, bool allowAfterShutdown = false)
+    private async Task<bool> RunLifecycleAsync(Func<Task<bool>> operation, string statusText, bool allowAfterShutdown = false)
     {
         if (!_gate.Wait(0))
         {
             return false;
         }
 
+        _isBusy = true;
+        OperationStatusText = statusText;
+        BusyStateChanged?.Invoke(this, EventArgs.Empty);
         try
         {
             if (_shutDown)
@@ -136,7 +180,10 @@ public sealed class ProjectLifecycleController
         }
         finally
         {
+            _isBusy = false;
+            OperationStatusText = string.Empty;
             _gate.Release();
+            BusyStateChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -208,8 +255,16 @@ public sealed class ProjectLifecycleController
 
     private async Task<bool> CheckpointAsync()
     {
+        var session = _session;
+        var suspended = false;
         try
         {
+            if (session is not null)
+            {
+                await session.SuspendAsync(CancellationToken.None);
+                suspended = true;
+            }
+
             await _workspace.CheckpointAsync(CancellationToken.None);
             return true;
         }
@@ -217,6 +272,13 @@ public sealed class ProjectLifecycleController
         {
             await _dialogs.ShowErrorAsync(ProjectStorageMessages.For(exception));
             return false;
+        }
+        finally
+        {
+            if (suspended)
+            {
+                session!.Resume();
+            }
         }
     }
 
@@ -244,6 +306,13 @@ public sealed class ProjectLifecycleController
                 nextProject = _composition.CreateMainWindowViewModel(nextSession);
                 await nextProject.LoadProjectAsync(preferredWorksheetId);
             });
+        }
+        catch (ProjectSaveAsActivationException partial)
+        {
+            previousSession?.Resume();
+            await _dialogs.ShowErrorAsync(
+                $"The project was saved to '{partial.DestinationPath}', but opening the saved copy failed. Your previous project session remains open.");
+            return false;
         }
         catch (Exception exception) when (IsExpectedFailure(exception))
         {

@@ -125,7 +125,12 @@ public sealed class DuckDbProjectDatabase : IProjectDatabase
 
     public Task CheckpointAsync(CancellationToken cancellationToken)
     {
-        try
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled(cancellationToken);
+        }
+
+        return Task.Run(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
             Execute(connection =>
@@ -133,16 +138,7 @@ public sealed class DuckDbProjectDatabase : IProjectDatabase
                 RunStorageOperation(() => DuckDbRawCatalog.Execute(connection, "CHECKPOINT"));
                 return true;
             }, cancellationToken);
-            return Task.CompletedTask;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            return Task.FromCanceled(cancellationToken);
-        }
-        catch (Exception exception)
-        {
-            return Task.FromException(exception);
-        }
+        }, cancellationToken);
     }
 
     // Copy sequence: checkpoint → ATTACH a staging file next to the destination → COPY FROM DATABASE → DETACH →
@@ -155,21 +151,18 @@ public sealed class DuckDbProjectDatabase : IProjectDatabase
 
     public Task SaveCopyAsync(string destinationPath, bool overwrite, CancellationToken cancellationToken)
     {
-        try
-        {
-            ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
-            cancellationToken.ThrowIfCancellationRequested();
-            SaveCopy(Path.GetFullPath(destinationPath), overwrite, cancellationToken);
-            return Task.CompletedTask;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
+        if (cancellationToken.IsCancellationRequested)
         {
             return Task.FromCanceled(cancellationToken);
         }
-        catch (Exception exception)
+
+        var fullPath = Path.GetFullPath(destinationPath);
+        return Task.Run(() =>
         {
-            return Task.FromException(exception);
-        }
+            cancellationToken.ThrowIfCancellationRequested();
+            SaveCopy(fullPath, overwrite, cancellationToken);
+        }, cancellationToken);
     }
 
     public void DeleteTemporaryStorage()

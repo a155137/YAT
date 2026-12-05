@@ -119,7 +119,8 @@
     </Window.Styles>
 
     <DockPanel>
-        <Menu DockPanel.Dock="Top">
+        <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto">
+            <Menu Grid.Column="0">
             <MenuItem Header="_File">
                 <MenuItem Header="_New Project" InputGesture="Ctrl+N" Command="{Binding NewProjectCommand}" />
                 <MenuItem Header="_Open Project..." InputGesture="Ctrl+O" Command="{Binding OpenProjectCommand}" />
@@ -169,7 +170,15 @@
                 <MenuItem Header="Check for _Updates..." Command="{Binding CheckForUpdatesCommand}" />
                 <MenuItem Header="_About YAT..." Click="OnAboutClick" />
             </MenuItem>
-        </Menu>
+            </Menu>
+            <TextBlock Grid.Column="1"
+                       Margin="0,0,10,0"
+                       VerticalAlignment="Center"
+                       FontSize="12"
+                       Opacity="0.7"
+                       Text="{Binding OperationStatusText}"
+                       IsVisible="{Binding IsBusy}" />
+        </Grid>
 
         <Border DockPanel.Dock="Top"
                 DataContext="{Binding Project}"

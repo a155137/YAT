@@ -44,6 +44,20 @@ public sealed class DuckDbProjectStorage
         }
     }
 
+    public Task<DuckDbProjectDatabase> CreateTemporaryAsync(CancellationToken cancellationToken = default)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<DuckDbProjectDatabase>(cancellationToken);
+        }
+
+        return Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return CreateTemporary();
+        }, cancellationToken);
+    }
+
     // A new project file at filePath, which must not exist.
     public DuckDbProjectDatabase Create(string filePath)
     {
@@ -62,6 +76,21 @@ public sealed class DuckDbProjectStorage
         }
     }
 
+    public Task<DuckDbProjectDatabase> CreateAsync(string filePath, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<DuckDbProjectDatabase>(cancellationToken);
+        }
+
+        return Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Create(filePath);
+        }, cancellationToken);
+    }
+
     // An existing YAT project file (ProjectStorageException when it is missing, not a YAT project or of a newer version).
     public DuckDbProjectDatabase Open(string filePath)
     {
@@ -78,6 +107,21 @@ public sealed class DuckDbProjectStorage
             DuckDbProjectDatabase.TryDeleteDirectory(workingDirectory);
             throw;
         }
+    }
+
+    public Task<DuckDbProjectDatabase> OpenAsync(string filePath, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<DuckDbProjectDatabase>(cancellationToken);
+        }
+
+        return Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Open(filePath);
+        }, cancellationToken);
     }
 
     private DuckDbRawDataStoreSettings Settings(string filePath) => new(filePath, _memoryLimitBytes, _threads);

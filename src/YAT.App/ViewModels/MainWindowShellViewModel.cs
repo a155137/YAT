@@ -41,6 +41,7 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
         ImportProfiles = importProfiles;
         FtImportWizard = ftImportWizard;
         Lifecycle.ProjectReplaced += OnProjectReplaced;
+        Lifecycle.BusyStateChanged += OnLifecycleBusyStateChanged;
         ObserveProject();
     }
 
@@ -73,6 +74,14 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
     // "YAT — <project name>"; never the file name, path or a modified marker.
     public string WindowTitle => Project?.CurrentProject is { } project ? $"{ApplicationName} — {project.Name}" : ApplicationName;
 
+    public bool IsBusy => Lifecycle.IsBusy;
+
+    public string OperationStatusText => Lifecycle.OperationStatusText;
+
+    private bool CanStartProjectLifecycle() => !Lifecycle.IsBusy;
+
+    private bool CanUseActiveProject() => !Lifecycle.IsBusy;
+
     public Task<bool> StartAsync() => Lifecycle.StartAsync();
 
     // Whether the window may close (after the save prompt, if one was needed); the project is closed when it may.
@@ -92,40 +101,40 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanImportFtDatalog))]
     private Task ImportFtDatalogAsync() => FtImportWizard?.OpenAsync() ?? Task.CompletedTask;
 
-    private bool CanImportFtDatalog() => FtImportWizard is not null && Project?.CurrentProject is not null;
+    private bool CanImportFtDatalog() => !Lifecycle.IsBusy && FtImportWizard is not null && Project?.CurrentProject is not null;
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanStartProjectLifecycle))]
     private Task NewProjectAsync() => Lifecycle.NewProjectAsync();
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanStartProjectLifecycle))]
     private Task OpenProjectAsync() => Lifecycle.OpenProjectAsync();
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanStartProjectLifecycle))]
     private Task SaveAsync() => Lifecycle.SaveAsync();
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanStartProjectLifecycle))]
     private Task SaveAsAsync() => Lifecycle.SaveAsAsync();
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanUseActiveProject))]
     private Task ScatterPlotAsync() => ConfigureGraphAsync(GraphType.ScatterPlot);
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanUseActiveProject))]
     private Task HistogramAsync() => ConfigureGraphAsync(GraphType.Histogram);
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanUseActiveProject))]
     private Task BoxPlotAsync() => ConfigureGraphAsync(GraphType.BoxPlot);
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanUseActiveProject))]
     private Task ProbabilityPlotAsync() => ConfigureGraphAsync(GraphType.ProbabilityPlot);
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanUseActiveProject))]
     private Task EmpiricalCdfAsync() => ConfigureGraphAsync(GraphType.EmpiricalCdf);
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanUseActiveProject))]
     private Task DescriptiveStatisticsAsync() =>
         Statistics.ConfigureAsync(Lifecycle.CurrentSession, Project?.SelectedWorksheet, CancellationToken.None);
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanUseActiveProject))]
     private Task CapabilityAnalysisAsync() =>
         Capability.ConfigureAsync(Lifecycle.CurrentSession, Project?.SelectedWorksheet, CancellationToken.None);
 
@@ -133,11 +142,31 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
     private Task ConfigureGraphAsync(GraphType graphType) =>
         Graphs.ConfigureAsync(graphType, Lifecycle.CurrentSession, Project?.SelectedWorksheet, CancellationToken.None);
 
+    private void OnLifecycleBusyStateChanged(object? sender, EventArgs e)
+    {
+        Project?.SetLifecycleBusy(Lifecycle.IsBusy);
+        OnPropertyChanged(nameof(IsBusy));
+        OnPropertyChanged(nameof(OperationStatusText));
+        NewProjectCommand.NotifyCanExecuteChanged();
+        OpenProjectCommand.NotifyCanExecuteChanged();
+        SaveCommand.NotifyCanExecuteChanged();
+        SaveAsCommand.NotifyCanExecuteChanged();
+        ImportFtDatalogCommand.NotifyCanExecuteChanged();
+        ScatterPlotCommand.NotifyCanExecuteChanged();
+        HistogramCommand.NotifyCanExecuteChanged();
+        BoxPlotCommand.NotifyCanExecuteChanged();
+        ProbabilityPlotCommand.NotifyCanExecuteChanged();
+        EmpiricalCdfCommand.NotifyCanExecuteChanged();
+        DescriptiveStatisticsCommand.NotifyCanExecuteChanged();
+        CapabilityAnalysisCommand.NotifyCanExecuteChanged();
+    }
+
     private void OnProjectReplaced(object? sender, EventArgs e)
     {
         ObserveProject();
         OnPropertyChanged(nameof(Project));
         OnPropertyChanged(nameof(WindowTitle));
+        ImportFtDatalogCommand.NotifyCanExecuteChanged();
     }
 
     private void ObserveProject()
@@ -150,6 +179,7 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
         _observedProject = Project;
         if (_observedProject is not null)
         {
+            _observedProject.SetLifecycleBusy(Lifecycle.IsBusy);
             _observedProject.PropertyChanged += OnProjectPropertyChanged;
         }
     }

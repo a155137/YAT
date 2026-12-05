@@ -276,6 +276,27 @@ public partial class MainWindowViewModel : ViewModelBase
     [ObservableProperty]
     public partial string? ErrorMessage { get; private set; }
 
+    private bool _isLifecycleBusy;
+
+    private bool IsOperationBusy => IsBusy || _isLifecycleBusy;
+
+    internal void SetLifecycleBusy(bool isBusy)
+    {
+        if (_isLifecycleBusy == isBusy)
+        {
+            return;
+        }
+
+        _isLifecycleBusy = isBusy;
+        CreateProjectCommand.NotifyCanExecuteChanged();
+        CreateWorksheetCommand.NotifyCanExecuteChanged();
+        NewWorksheetCommand.NotifyCanExecuteChanged();
+        AddColumnCommand.NotifyCanExecuteChanged();
+        PasteCommand.NotifyCanExecuteChanged();
+        DeleteSelectedColumnsCommand.NotifyCanExecuteChanged();
+        CopySelectedColumnsCommand.NotifyCanExecuteChanged();
+    }
+
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(CreateProjectCommand))]
     [NotifyCanExecuteChangedFor(nameof(CreateWorksheetCommand))]
@@ -568,7 +589,7 @@ public partial class MainWindowViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanCreateProject))]
     private async Task CreateProjectAsync(CancellationToken cancellationToken)
     {
-        if (IsBusy)
+        if (IsOperationBusy)
         {
             return;
         }
@@ -607,7 +628,7 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    private bool CanCreateProject() => !IsBusy;
+    private bool CanCreateProject() => !IsOperationBusy;
 
     [RelayCommand(CanExecute = nameof(CanCreateWorksheet))]
     private async Task CreateWorksheetAsync(CancellationToken cancellationToken)
@@ -618,7 +639,7 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    private bool CanCreateWorksheet() => !IsBusy && CurrentProject is not null;
+    private bool CanCreateWorksheet() => !IsOperationBusy && CurrentProject is not null;
 
     // Project Explorer "New Worksheet": creates and selects the next default-named worksheet ("Sheet2", "Sheet3", ...).
     [RelayCommand(CanExecute = nameof(CanCreateWorksheet))]
@@ -647,7 +668,7 @@ public partial class MainWindowViewModel : ViewModelBase
     // Returns whether the worksheet was created; failures surface through ErrorMessage.
     private async Task<bool> CreateAndSelectWorksheetAsync(string name, CancellationToken cancellationToken)
     {
-        if (IsBusy)
+        if (IsOperationBusy)
         {
             return false;
         }
@@ -696,7 +717,7 @@ public partial class MainWindowViewModel : ViewModelBase
     // is in ErrorMessage) or another operation is running.
     private async Task<bool> RenameExplorerItemAsync(ProjectExplorerItem item, string name)
     {
-        if (IsBusy)
+        if (IsOperationBusy)
         {
             return false;
         }
@@ -769,7 +790,7 @@ public partial class MainWindowViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanAddColumn))]
     private async Task AddColumnAsync(CancellationToken cancellationToken)
     {
-        if (IsBusy)
+        if (IsOperationBusy)
         {
             return;
         }
@@ -824,13 +845,13 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    private bool CanAddColumn() => !IsBusy && SelectedWorksheet is not null;
+    private bool CanAddColumn() => !IsOperationBusy && SelectedWorksheet is not null;
 
     [RelayCommand(CanExecute = nameof(CanPaste))]
     private async Task PasteAsync(CancellationToken cancellationToken)
     {
         // One paste at a time, and never alongside another operation: a repeated Ctrl+V is ignored, not queued.
-        if (IsBusy || SelectedWorksheet is null || SelectedWorksheetColumns is null)
+        if (IsOperationBusy || SelectedWorksheet is null || SelectedWorksheetColumns is null)
         {
             return;
         }
@@ -934,14 +955,14 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    private bool CanPaste() => !IsBusy && SelectedWorksheet is not null;
+    private bool CanPaste() => !IsOperationBusy && SelectedWorksheet is not null;
 
     // Deletes all selected columns together as one batch (values and metadata); the remaining columns close the gaps.
     // Used by both the Delete key and the header context menu. With no selection this is a no-op.
     [RelayCommand(CanExecute = nameof(CanDeleteSelectedColumns))]
     private async Task DeleteSelectedColumnsAsync(CancellationToken cancellationToken)
     {
-        if (IsBusy || SelectedWorksheet is null || SelectedWorksheetColumns is null || SelectedColumns.Count == 0)
+        if (IsOperationBusy || SelectedWorksheet is null || SelectedWorksheetColumns is null || SelectedColumns.Count == 0)
         {
             return;
         }
@@ -1015,7 +1036,7 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    private bool CanDeleteSelectedColumns() => !IsBusy && SelectedWorksheet is not null && SelectedColumns.Count > 0;
+    private bool CanDeleteSelectedColumns() => !IsOperationBusy && SelectedWorksheet is not null && SelectedColumns.Count > 0;
 
     // Copies the selected columns (header + all values, in worksheet Index order) to the clipboard as tab-separated
     // text for spreadsheets. Used by both Ctrl+C and the header context menu. With no selection this is a no-op.
@@ -1023,7 +1044,7 @@ public partial class MainWindowViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanCopySelectedColumns))]
     private async Task CopySelectedColumnsAsync(CancellationToken cancellationToken)
     {
-        if (IsBusy || SelectedWorksheet is null || SelectedColumns.Count == 0)
+        if (IsOperationBusy || SelectedWorksheet is null || SelectedColumns.Count == 0)
         {
             return;
         }
@@ -1064,7 +1085,7 @@ public partial class MainWindowViewModel : ViewModelBase
         }
     }
 
-    private bool CanCopySelectedColumns() => !IsBusy && SelectedWorksheet is not null && SelectedColumns.Count > 0;
+    private bool CanCopySelectedColumns() => !IsOperationBusy && SelectedWorksheet is not null && SelectedColumns.Count > 0;
 
     [RelayCommand]
     private void ToggleProjectPanel() => IsProjectPanelVisible = !IsProjectPanelVisible;

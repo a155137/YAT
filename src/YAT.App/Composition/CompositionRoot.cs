@@ -70,17 +70,23 @@ public sealed class CompositionRoot
     // A persistent session over a new temporary project database (no project stored yet).
     internal ProjectSession CreateTemporaryProjectSession() => CreatePersistentSession(_projectStorage.CreateTemporary());
 
+    internal async Task<ProjectSession> CreateTemporaryProjectSessionAsync(CancellationToken cancellationToken) =>
+        CreatePersistentSession(await _projectStorage.CreateTemporaryAsync(cancellationToken));
+
     // A persistent session over a new project file at filePath (no project stored yet).
     internal ProjectSession CreateProjectFileSession(string filePath) => CreatePersistentSession(_projectStorage.Create(filePath));
+
+    internal async Task<ProjectSession> CreateProjectFileSessionAsync(string filePath, CancellationToken cancellationToken) =>
+        CreatePersistentSession(await _projectStorage.CreateAsync(filePath, cancellationToken));
 
     // A persistent session over an existing project file, with ProjectId set to the file's project.
     internal async Task<ProjectSession> OpenProjectFileSessionAsync(string filePath, CancellationToken cancellationToken)
     {
-        var database = _projectStorage.Open(filePath);
+        var database = await _projectStorage.OpenAsync(filePath, cancellationToken);
         try
         {
             var projects = new DuckDbProjectRepository(database);
-            var project = await projects.GetFileProjectAsync(cancellationToken)
+            var project = await Task.Run(() => projects.GetFileProjectAsync(cancellationToken), cancellationToken)
                 ?? throw new ProjectStorageException(ProjectStorageError.NotAYatProject, "The project file does not contain a project.");
 
             var session = CreatePersistentSession(database, projects);
@@ -89,7 +95,7 @@ public sealed class CompositionRoot
         }
         catch
         {
-            database.Dispose();
+            await Task.Run(() => database.Dispose(), CancellationToken.None);
             throw;
         }
     }
