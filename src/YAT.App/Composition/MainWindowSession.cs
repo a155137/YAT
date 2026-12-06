@@ -293,6 +293,13 @@ public sealed class MainWindowSession
             cancellationToken);
 
     // Loads page metadata (columns in Index order and row counts) without reading raw cell values, off the UI thread.
+    public Task<long> LoadWorksheetRowCountAsync(Guid worksheetId, CancellationToken cancellationToken) =>
+        RunExclusiveAsync(
+            () => Task.Run(
+                () => _dataQuery.GetWorksheetRowCountAsync(worksheetId, cancellationToken),
+                cancellationToken),
+            cancellationToken);
+
     public Task<WorksheetPageMetadata> LoadWorksheetPageMetadataAsync(
         Guid worksheetId,
         long rowOffset,
@@ -313,6 +320,18 @@ public sealed class MainWindowSession
         RunExclusiveAsync(
             () => Task.Run(
                 () => _dataQuery.GetColumnWindowAsync(worksheetId, rowOffset, GridPageSize, columnIds, cancellationToken),
+                cancellationToken),
+            cancellationToken);
+
+    public Task<WorksheetColumnWindow> LoadWorksheetColumnWindowAsync(
+        Guid worksheetId,
+        long rowOffset,
+        IReadOnlyList<WorksheetColumn> columns,
+        long totalRowCount,
+        CancellationToken cancellationToken) =>
+        RunExclusiveAsync(
+            () => Task.Run(
+                () => _dataQuery.GetColumnWindowAsync(worksheetId, rowOffset, GridPageSize, columns, totalRowCount, cancellationToken),
                 cancellationToken),
             cancellationToken);
 

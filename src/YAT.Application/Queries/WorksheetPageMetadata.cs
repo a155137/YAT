@@ -6,7 +6,7 @@ namespace YAT.Application.Queries;
 // without reading or materializing raw cell values.
 public sealed class WorksheetPageMetadata
 {
-    internal WorksheetPageMetadata(
+    public WorksheetPageMetadata(
         Guid worksheetId,
         long totalRowCount,
         long rowOffset,

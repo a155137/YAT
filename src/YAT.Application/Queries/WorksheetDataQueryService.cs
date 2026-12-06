@@ -26,6 +26,13 @@ public sealed class WorksheetDataQueryService
         _rawDataStore = rawDataStore;
     }
 
+    // Returns only the authoritative raw row count for a worksheet when columns are already known in memory.
+    public Task<long> GetWorksheetRowCountAsync(Guid worksheetId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return _rawDataStore.GetWorksheetRowCountAsync(worksheetId, cancellationToken);
+    }
+
     // Returns page metadata (column definitions in Index order and row counts) without reading raw cell values.
     public async Task<WorksheetPageMetadata> GetPageMetadataAsync(
         Guid worksheetId,
@@ -92,12 +99,56 @@ public sealed class WorksheetDataQueryService
 
         var totalRowCount = await _rawDataStore.GetWorksheetRowCountAsync(worksheetId, cancellationToken);
         var pageRowCount = rowOffset >= totalRowCount ? 0 : (int)Math.Min(rowCount, totalRowCount - rowOffset);
+        return await BuildColumnWindowAsync(worksheetId, rowOffset, pageRowCount, requestedColumns, cancellationToken);
+    }
 
-        var storedValues = new Dictionary<Guid, RawDataColumn>(requestedColumns.Length);
-        if (requestedIds.Length > 0 && pageRowCount > 0)
+    // Fast path for callers (such as the virtualized viewport coordinator) that already hold authoritative
+    // WorksheetColumn metadata and TotalRowCount in memory, avoiding redundant worksheet/column metadata queries.
+    public Task<WorksheetColumnWindow> GetColumnWindowAsync(
+        Guid worksheetId,
+        long rowOffset,
+        int rowCount,
+        IReadOnlyList<WorksheetColumn> requestedColumns,
+        long totalRowCount,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(rowOffset);
+        ArgumentOutOfRangeException.ThrowIfNegative(rowCount);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(rowCount, MaxPageRowCount);
+        ArgumentOutOfRangeException.ThrowIfNegative(totalRowCount);
+        ArgumentNullException.ThrowIfNull(requestedColumns);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(requestedColumns.Count, MaxWindowColumnCount);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (requestedColumns.Any(column => column.WorksheetId != worksheetId))
+        {
+            throw new ArgumentException("All requested columns must belong to the target worksheet.", nameof(requestedColumns));
+        }
+
+        if (requestedColumns.Select(column => column.Id).Distinct().Count() != requestedColumns.Count)
+        {
+            throw new ArgumentException("Column ids must not contain duplicates.", nameof(requestedColumns));
+        }
+
+        var pageRowCount = rowOffset >= totalRowCount ? 0 : (int)Math.Min(rowCount, totalRowCount - rowOffset);
+        return BuildColumnWindowAsync(worksheetId, rowOffset, pageRowCount, requestedColumns, cancellationToken);
+    }
+
+    private async Task<WorksheetColumnWindow> BuildColumnWindowAsync(
+        Guid worksheetId,
+        long rowOffset,
+        int pageRowCount,
+        IReadOnlyList<WorksheetColumn> requestedColumns,
+        CancellationToken cancellationToken)
+    {
+        var storedValues = new Dictionary<Guid, RawDataColumn>(requestedColumns.Count);
+        if (requestedColumns.Count > 0 && pageRowCount > 0)
         {
             var storedColumnIds = await _rawDataStore.GetStoredColumnIdsAsync(worksheetId, cancellationToken);
-            var idsToRead = requestedIds.Where(storedColumnIds.Contains).ToArray();
+            var idsToRead = requestedColumns
+                .Select(column => column.Id)
+                .Where(storedColumnIds.Contains)
+                .ToArray();
             if (idsToRead.Length > 0)
             {
                 var block = await _rawDataStore.ReadColumnsAsync(worksheetId, idsToRead, rowOffset, pageRowCount, cancellationToken);
@@ -108,8 +159,8 @@ public sealed class WorksheetDataQueryService
             }
         }
 
-        var windowColumns = new WorksheetDataPageColumn[requestedColumns.Length];
-        for (var index = 0; index < requestedColumns.Length; index++)
+        var windowColumns = new WorksheetDataPageColumn[requestedColumns.Count];
+        for (var index = 0; index < requestedColumns.Count; index++)
         {
             var column = requestedColumns[index];
             windowColumns[index] = new WorksheetDataPageColumn(

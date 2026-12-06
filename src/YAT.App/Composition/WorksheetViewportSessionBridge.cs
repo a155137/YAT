@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using YAT.Application.Queries;
 using YAT.app.ViewModels;
 
 namespace YAT.app.Composition;
@@ -11,7 +12,7 @@ internal sealed class WorksheetViewportSessionBridge : IDisposable
     private readonly MainWindowSession _session;
     private readonly WorksheetViewportDataCoordinator _coordinator;
     private Guid? _lastWorksheetId;
-    private long _lastRowOffset;
+    private bool _pendingInvalidation;
     private bool _disposed;
 
     public WorksheetViewportSessionBridge(
@@ -36,44 +37,88 @@ internal sealed class WorksheetViewportSessionBridge : IDisposable
             return;
         }
 
-        var wsId = _viewModel.SelectedWorksheet?.Id;
-        var rowOffset = _viewModel.GridRowOffset;
-
-        if (wsId is null)
+        var ws = _viewModel.SelectedWorksheet;
+        if (ws is null)
         {
             _lastWorksheetId = null;
-            _lastRowOffset = 0;
+            _pendingInvalidation = false;
             _coordinator.Clear();
             return;
         }
 
-        if (_lastWorksheetId != wsId)
+        if (_lastWorksheetId != ws.Id)
         {
-            _lastWorksheetId = wsId;
-            _lastRowOffset = rowOffset;
-            _coordinator.SetWorksheet(wsId.Value, rowOffset);
+            _lastWorksheetId = ws.Id;
+            _pendingInvalidation = false;
+            if (_viewModel.IsGridLoading)
+            {
+                _coordinator.Clear();
+                return;
+            }
         }
-        else if (_lastRowOffset != rowOffset)
+
+        if (_viewModel.IsGridLoading)
         {
-            _lastRowOffset = rowOffset;
-            _coordinator.SetPage(rowOffset);
+            return;
         }
+
+        if (_viewModel.SelectedWorksheetColumns is { } columns)
+        {
+            var rowOffset = _viewModel.GridRowOffset;
+            var totalRowCount = _viewModel.TotalRowCount;
+            var pageRowCount = rowOffset >= totalRowCount
+                ? 0
+                : (int)Math.Min(MainWindowSession.GridPageSize, totalRowCount - rowOffset);
+            var metadata = new WorksheetPageMetadata(
+                ws.Id,
+                totalRowCount,
+                rowOffset,
+                pageRowCount,
+                columns.ToArray());
+            _pendingInvalidation = false;
+            _coordinator.ApplyPageMetadata(metadata);
+            return;
+        }
+
+        _pendingInvalidation = false;
+        _coordinator.SetWorksheet(ws.Id, _viewModel.GridRowOffset);
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MainWindowViewModel.SelectedWorksheet) or nameof(MainWindowViewModel.GridRowOffset))
+        if (e.PropertyName is nameof(MainWindowViewModel.SelectedWorksheet)
+            or nameof(MainWindowViewModel.GridRowOffset)
+            or nameof(MainWindowViewModel.IsGridLoading)
+            or nameof(MainWindowViewModel.GridColumns))
         {
             SyncFromViewModel();
+        }
+        else if (e.PropertyName == nameof(MainWindowViewModel.IsBusy)
+            && !_viewModel.IsBusy
+            && _pendingInvalidation
+            && !_disposed
+            && _lastWorksheetId is not null)
+        {
+            _pendingInvalidation = false;
+            _coordinator.InvalidateData();
         }
     }
 
     private void OnProjectModified(object? sender, EventArgs e)
     {
-        if (!_disposed && _lastWorksheetId is not null)
+        if (_disposed || _lastWorksheetId is null)
         {
-            _coordinator.InvalidateData();
+            return;
         }
+
+        if (_viewModel.IsBusy)
+        {
+            _pendingInvalidation = true;
+            return;
+        }
+
+        _pendingInvalidation = false;
+        _coordinator.InvalidateData();
     }
 
     public void Dispose()

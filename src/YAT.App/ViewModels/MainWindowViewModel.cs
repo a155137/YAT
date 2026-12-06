@@ -34,9 +34,11 @@ public partial class MainWindowViewModel : ViewModelBase
     // Column metadata added in this UI session, keyed by Worksheet Id. Never row data.
     // UI state only: columns are persisted through MainWindowSession, but selection does not re-read them yet.
     private readonly Dictionary<Guid, ObservableCollection<WorksheetColumn>> _columnsByWorksheet = [];
+    private readonly HashSet<Guid> _loadedColumnWorksheetIds = [];
 
     // Identifies the latest grid load; results of superseded loads (e.g. after switching worksheets) are dropped.
     private int _gridLoadVersion;
+    private CancellationTokenSource? _gridLoadCts;
     private string? _lastViewportErrorMessage;
 
     public MainWindowViewModel(MainWindowSession session)
@@ -84,15 +86,18 @@ public partial class MainWindowViewModel : ViewModelBase
         }
 
         // Start from an empty workspace so the tree is rebuilt for the loaded project.
+        CancelPendingGridLoad();
         SelectedWorksheet = null;
         CurrentProject = null;
         Worksheets.Clear();
         _columnsByWorksheet.Clear();
+        _loadedColumnWorksheetIds.Clear();
 
         foreach (var worksheet in metadata.Worksheets)
         {
             Worksheets.Add(worksheet.Worksheet);
             _columnsByWorksheet[worksheet.Worksheet.Id] = new ObservableCollection<WorksheetColumn>(worksheet.Columns);
+            _loadedColumnWorksheetIds.Add(worksheet.Worksheet.Id);
         }
 
         CurrentProject = metadata.Project;
@@ -109,6 +114,7 @@ public partial class MainWindowViewModel : ViewModelBase
         try
         {
             _columnsByWorksheet[worksheet.Id] = new ObservableCollection<WorksheetColumn>(columns);
+            _loadedColumnWorksheetIds.Add(worksheet.Id);
             Worksheets.Add(worksheet);
             ProjectExplorer.AddWorksheet(worksheet);
             SelectedWorksheet = worksheet;
@@ -354,11 +360,29 @@ public partial class MainWindowViewModel : ViewModelBase
         GridLoadTask = LoadGridPageAsync(0);
     }
 
+    private void CancelPendingGridLoad()
+    {
+        var previous = _gridLoadCts;
+        _gridLoadCts = null;
+        if (previous is not null)
+        {
+            try
+            {
+                previous.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
+
     // Loads the page starting at rowOffset for the selected worksheet (or clears the grid when none is selected).
     // Load failures surface through ErrorMessage; storage details stay out of the UI.
     private async Task LoadGridPageAsync(long rowOffset, string? postCommitRefreshErrorMessage = null)
     {
         var version = ++_gridLoadVersion;
+        CancelPendingGridLoad();
+
         var worksheet = SelectedWorksheet;
         if (worksheet is null)
         {
@@ -367,14 +391,37 @@ public partial class MainWindowViewModel : ViewModelBase
             return;
         }
 
+        var cts = new CancellationTokenSource();
+        _gridLoadCts = cts;
         IsGridLoading = true;
         try
         {
-            var metadata = await _session.LoadWorksheetPageMetadataAsync(worksheet.Id, rowOffset, CancellationToken.None);
-            if (version == _gridLoadVersion)
+            if (_loadedColumnWorksheetIds.Contains(worksheet.Id)
+                && _columnsByWorksheet.TryGetValue(worksheet.Id, out var knownColumns))
             {
-                ApplyGridMetadata(metadata);
+                var columnsSnapshot = knownColumns.ToArray();
+                var totalRowCount = await _session.LoadWorksheetRowCountAsync(worksheet.Id, cts.Token);
+                var pageRowCount = rowOffset >= totalRowCount
+                    ? 0
+                    : (int)Math.Min(MainWindowSession.GridPageSize, totalRowCount - rowOffset);
+                if (version == _gridLoadVersion && ReferenceEquals(SelectedWorksheet, worksheet) && !cts.IsCancellationRequested)
+                {
+                    ApplyGridMetadata(columnsSnapshot, totalRowCount, rowOffset, pageRowCount);
+                }
             }
+            else
+            {
+                var metadata = await _session.LoadWorksheetPageMetadataAsync(worksheet.Id, rowOffset, cts.Token);
+                if (version == _gridLoadVersion && ReferenceEquals(SelectedWorksheet, worksheet) && !cts.IsCancellationRequested)
+                {
+                    _loadedColumnWorksheetIds.Add(worksheet.Id);
+                    ApplyGridMetadata(metadata);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested || version != _gridLoadVersion)
+        {
+            // Superseded by a newer worksheet selection, page navigation, or project switch.
         }
         catch (Exception ex) when (ex is ValidationException or EntityNotFoundException)
         {
@@ -427,6 +474,12 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         finally
         {
+            if (ReferenceEquals(_gridLoadCts, cts))
+            {
+                _gridLoadCts = null;
+            }
+
+            cts.Dispose();
             if (version == _gridLoadVersion)
             {
                 IsGridLoading = false;
@@ -442,14 +495,17 @@ public partial class MainWindowViewModel : ViewModelBase
         GridRowOffset = 0;
     }
 
-    private void ApplyGridMetadata(YAT.Application.Queries.WorksheetPageMetadata metadata)
+    private void ApplyGridMetadata(YAT.Application.Queries.WorksheetPageMetadata metadata) =>
+        ApplyGridMetadata(metadata.Columns, metadata.TotalRowCount, metadata.RowOffset, metadata.RowCount);
+
+    private void ApplyGridMetadata(IReadOnlyList<WorksheetColumn> columns, long totalRowCount, long rowOffset, int pageRowCount)
     {
-        GridColumns = metadata.Columns
+        GridColumns = columns
             .Select(column => new WorksheetGridColumn(column.Id, column.Index, column.Name, column.DataType))
             .ToArray();
-        GridPageRowCount = metadata.RowCount;
-        TotalRowCount = metadata.TotalRowCount;
-        GridRowOffset = metadata.RowOffset;
+        GridPageRowCount = pageRowCount;
+        TotalRowCount = totalRowCount;
+        GridRowOffset = rowOffset;
     }
 
     private Task ReloadGridFromFirstPageAsync(string? postCommitRefreshErrorMessage = null)
@@ -459,18 +515,33 @@ public partial class MainWindowViewModel : ViewModelBase
     }
 
     [RelayCommand(CanExecute = nameof(CanGoToPreviousPage))]
-    private Task PreviousPageAsync()
-    {
-        GridLoadTask = LoadGridPageAsync(Math.Max(0, GridRowOffset - MainWindowSession.GridPageSize));
-        return GridLoadTask;
-    }
+    private Task PreviousPageAsync() =>
+        NavigateToPageAsync(Math.Max(0, GridRowOffset - MainWindowSession.GridPageSize));
 
     private bool CanGoToPreviousPage() => !IsGridLoading && SelectedWorksheet is not null && GridRowOffset > 0;
 
     [RelayCommand(CanExecute = nameof(CanGoToNextPage))]
-    private Task NextPageAsync()
+    private Task NextPageAsync() =>
+        NavigateToPageAsync(GridRowOffset + MainWindowSession.GridPageSize);
+
+    private Task NavigateToPageAsync(long rowOffset)
     {
-        GridLoadTask = LoadGridPageAsync(GridRowOffset + MainWindowSession.GridPageSize);
+        if (SelectedWorksheet is { } worksheet
+            && _loadedColumnWorksheetIds.Contains(worksheet.Id)
+            && GridColumns.Count > 0)
+        {
+            _gridLoadVersion++;
+            CancelPendingGridLoad();
+            GridRowOffset = rowOffset;
+            GridPageRowCount = rowOffset >= TotalRowCount
+                ? 0
+                : (int)Math.Min(MainWindowSession.GridPageSize, TotalRowCount - rowOffset);
+            IsGridLoading = false;
+            GridLoadTask = Task.CompletedTask;
+            return Task.CompletedTask;
+        }
+
+        GridLoadTask = LoadGridPageAsync(rowOffset);
         return GridLoadTask;
     }
 
@@ -603,9 +674,11 @@ public partial class MainWindowViewModel : ViewModelBase
                 new CreateProjectRequest(ProjectName, description), cancellationToken);
 
             // One active Project at a time: switching clears the session Worksheet list and column state.
+            CancelPendingGridLoad();
             Worksheets.Clear();
             SelectedWorksheet = null;
             _columnsByWorksheet.Clear();
+            _loadedColumnWorksheetIds.Clear();
             CurrentProject = project;
             ProjectName = string.Empty;
             ProjectDescription = string.Empty;
@@ -686,6 +759,8 @@ public partial class MainWindowViewModel : ViewModelBase
             var worksheet = await _session.CreateWorksheetAsync(
                 new CreateWorksheetRequest(CurrentProject.Id, name), cancellationToken);
 
+            _columnsByWorksheet[worksheet.Id] = [];
+            _loadedColumnWorksheetIds.Add(worksheet.Id);
             Worksheets.Add(worksheet);
             ProjectExplorer.AddWorksheet(worksheet);
             SelectedWorksheet = worksheet;
@@ -883,6 +958,8 @@ public partial class MainWindowViewModel : ViewModelBase
                 columns.Add(column);
             }
 
+            _loadedColumnWorksheetIds.Add(worksheet.Id);
+
             ErrorMessage = null;
 
             // The collection now holds new instances; restore the selection by Id, since pasting keeps column Ids.
@@ -984,6 +1061,8 @@ public partial class MainWindowViewModel : ViewModelBase
             {
                 columns.Add(column);
             }
+
+            _loadedColumnWorksheetIds.Add(worksheet.Id);
 
             ErrorMessage = null;
 

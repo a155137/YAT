@@ -13,6 +13,22 @@ internal interface IWorksheetViewportQuerySource
         long rowOffset,
         IReadOnlyList<Guid> columnIds,
         CancellationToken cancellationToken);
+
+    Task<WorksheetColumnWindow> LoadColumnWindowAsync(
+        Guid worksheetId,
+        long rowOffset,
+        IReadOnlyList<WorksheetColumn> columns,
+        long totalRowCount,
+        CancellationToken cancellationToken)
+    {
+        var columnIds = new Guid[columns.Count];
+        for (var i = 0; i < columns.Count; i++)
+        {
+            columnIds[i] = columns[i].Id;
+        }
+
+        return LoadColumnWindowAsync(worksheetId, rowOffset, columnIds, cancellationToken);
+    }
 }
 
 internal sealed class MainWindowSessionViewportQuerySource : IWorksheetViewportQuerySource
@@ -33,6 +49,14 @@ internal sealed class MainWindowSessionViewportQuerySource : IWorksheetViewportQ
         IReadOnlyList<Guid> columnIds,
         CancellationToken cancellationToken) =>
         _session.LoadWorksheetColumnWindowAsync(worksheetId, rowOffset, columnIds, cancellationToken);
+
+    public Task<WorksheetColumnWindow> LoadColumnWindowAsync(
+        Guid worksheetId,
+        long rowOffset,
+        IReadOnlyList<WorksheetColumn> columns,
+        long totalRowCount,
+        CancellationToken cancellationToken) =>
+        _session.LoadWorksheetColumnWindowAsync(worksheetId, rowOffset, columns, totalRowCount, cancellationToken);
 }
 
 // Coordinates bounded row/column-window loading for a single active worksheet page on the UI thread.
@@ -129,7 +153,56 @@ public sealed class WorksheetViewportDataCoordinator : IWorksheetViewportDataPro
             return;
         }
 
+        if (_metadata is not null)
+        {
+            var pageRowCount = rowOffset >= _metadata.TotalRowCount
+                ? 0
+                : (int)Math.Min(MainWindowSession.GridPageSize, _metadata.TotalRowCount - rowOffset);
+            ApplyPageMetadata(new WorksheetPageMetadata(
+                _worksheetId,
+                _metadata.TotalRowCount,
+                rowOffset,
+                pageRowCount,
+                _metadata.Columns));
+            return;
+        }
+
         ResetAndLoadMetadata(_worksheetId, rowOffset);
+    }
+
+    // Applies already-loaded worksheet metadata (columns and row counts) from the view model,
+    // avoiding redundant metadata queries when switching worksheets, paging, or refreshing after edits.
+    public void ApplyPageMetadata(WorksheetPageMetadata metadata)
+    {
+        ArgumentNullException.ThrowIfNull(metadata);
+        if (_disposed || _retired)
+        {
+            return;
+        }
+
+        var pending = _worksheetId == metadata.WorksheetId ? _pendingViewport : null;
+        _generation++;
+        CancelActiveQuery();
+
+        _worksheetId = metadata.WorksheetId;
+        _rowOffset = metadata.RowOffset;
+        _metadata = metadata;
+        _isMetadataLoading = false;
+        _activeBlockIndex = null;
+        _pendingViewport = null;
+        _protectedFirstBlock = -1;
+        _protectedLastBlock = -1;
+        _cache.Clear();
+        _lru.Clear();
+        _failedBlocks.Clear();
+        LastErrorMessage = null;
+
+        ViewportDataChanged?.Invoke(this, EventArgs.Empty);
+
+        if (pending is { } p && metadata.Columns.Count > 0 && metadata.RowCount > 0)
+        {
+            RequestVisibleColumns(p.FirstCol, p.LastCol);
+        }
     }
 
     // Called after paste, column add/delete, or project/worksheet data mutation.
@@ -454,10 +527,10 @@ public sealed class WorksheetViewportDataCoordinator : IWorksheetViewportDataPro
         }
 
         var count = Math.Min(BlockColumnCount, _metadata.Columns.Count - startCol);
-        var columnIds = new Guid[count];
+        var blockColumns = new WorksheetColumn[count];
         for (var i = 0; i < count; i++)
         {
-            columnIds[i] = _metadata.Columns[startCol + i].Id;
+            blockColumns[i] = _metadata.Columns[startCol + i];
         }
 
         var cts = new CancellationTokenSource();
@@ -469,7 +542,8 @@ public sealed class WorksheetViewportDataCoordinator : IWorksheetViewportDataPro
             var window = await _querySource.LoadColumnWindowAsync(
                 _metadata.WorksheetId,
                 _metadata.RowOffset,
-                columnIds,
+                blockColumns,
+                _metadata.TotalRowCount,
                 cts.Token);
 
             if (_disposed || _retired || generation != _generation || _metadata is null)
