@@ -163,7 +163,10 @@ internal static class FtImportProfileCloner
                     FilePart = fn.FilePart is null ? null : fn.FilePart with { },
                     RetestStageMappings = fn.RetestStageMappings is null
                         ? null
-                        : Array.AsReadOnly(fn.RetestStageMappings.Select(m => m is null ? null! : m with { }).ToArray())
+                        : Array.AsReadOnly(fn.RetestStageMappings.Select(m => m is null ? null! : m with { }).ToArray()),
+                    ManualRules = fn.ManualRules is null
+                        ? null
+                        : Array.AsReadOnly(fn.ManualRules.Select(r => r is null ? null! : r with { }).ToArray())
                 },
             StructureRules = st is null
                 ? null!

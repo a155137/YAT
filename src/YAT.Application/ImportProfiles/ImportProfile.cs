@@ -6,8 +6,9 @@ public sealed record ImportProfile
 {
     public const int SchemaVersionV1 = 1;
     public const int SchemaVersionV2 = 2;
+    public const int SchemaVersionV3 = 3;
     public const int CurrentSchemaVersion = SchemaVersionV1;
-    public const int MaxSupportedSchemaVersion = SchemaVersionV2;
+    public const int MaxSupportedSchemaVersion = SchemaVersionV3;
 
     public required Guid Id { get; init; }
 
@@ -25,14 +26,54 @@ public sealed record ImportProfile
 
     public bool RequiresSchemaV2() => FilenameRules?.RequiresSchemaV2() ?? false;
 
-    public int ResolveRequiredSchemaVersion() =>
-        Math.Max(SchemaVersion, RequiresSchemaV2() ? SchemaVersionV2 : SchemaVersionV1);
+    public bool RequiresSchemaV3() => FilenameRules?.RequiresSchemaV3() ?? false;
+
+    public int ResolveRequiredSchemaVersion()
+    {
+        var required = RequiresSchemaV3()
+            ? SchemaVersionV3
+            : (RequiresSchemaV2() ? SchemaVersionV2 : SchemaVersionV1);
+        return Math.Max(SchemaVersion, required);
+    }
 }
 
 public enum FilenameRuleMode
 {
     Structured,
-    Regex
+    Regex,
+    ManualRegex
+}
+
+public enum ManualFilenameRuleRole
+{
+    Original,
+    Retest
+}
+
+public enum ManualRetestSemantics
+{
+    None,
+    Numbered,
+    Unnumbered
+}
+
+public sealed record ManualFilenameRule
+{
+    public required string Id { get; init; }
+
+    public required string Name { get; init; }
+
+    public required ManualFilenameRuleRole Role { get; init; }
+
+    public required string Pattern { get; init; }
+
+    public bool IsEnabled { get; init; } = true;
+
+    public ManualRetestSemantics RetestSemantics { get; init; } = ManualRetestSemantics.None;
+
+    public string? FixedTestStage { get; init; }
+
+    public bool IgnoreCase { get; init; } = false;
 }
 
 public enum FilenameFieldKind
@@ -120,9 +161,16 @@ public sealed record FilenameRuleSet
     // Schema V2 capability: optional deterministic TestStage mappings applied once to Retest filenames only.
     public IReadOnlyList<FilenameStageMapping>? RetestStageMappings { get; init; }
 
+    // Schema V3 capability: independent ManualRegex mode with multiple explicit Original and Retest rules.
+    public IReadOnlyList<ManualFilenameRule>? ManualRules { get; init; }
+
     public bool RequiresSchemaV2() =>
         (RetestStageMappings is { Count: > 0 })
         || (Retest?.AllowUnnumberedRegexRetest == true);
+
+    public bool RequiresSchemaV3() =>
+        Mode == FilenameRuleMode.ManualRegex
+        || (ManualRules is { Count: > 0 });
 }
 
 public enum RowMatchKind

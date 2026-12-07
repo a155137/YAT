@@ -32,6 +32,11 @@ public sealed record ImportProfileValidationResult(IReadOnlyList<ImportProfileVa
 // Validates configuration consistency only; does not inspect datalog files.
 public sealed class ImportProfileValidator
 {
+    public const int MaxManualRuleCount = 64;
+    public const int MaxManualRulePatternLength = 1024;
+    public const int MaxManualRuleIdLength = 64;
+    public const int MaxManualRuleNameLength = 128;
+
     private static readonly TimeSpan RegexValidationTimeout = TimeSpan.FromSeconds(1);
 
     public ImportProfileValidationResult Validate(ImportProfile profile)
@@ -67,6 +72,13 @@ public sealed class ImportProfileValidator
                 ImportProfileValidationCode.UnsupportedSchemaVersion,
                 nameof(ImportProfile.SchemaVersion),
                 $"Profile schema version {profile.SchemaVersion} is not supported; supported versions are {ImportProfile.SchemaVersionV1}..{ImportProfile.MaxSupportedSchemaVersion}."));
+        }
+        else if (profile.RequiresSchemaV3() && profile.SchemaVersion < ImportProfile.SchemaVersionV3)
+        {
+            errors.Add(new(
+                ImportProfileValidationCode.UnsupportedSchemaVersion,
+                nameof(ImportProfile.SchemaVersion),
+                $"Profile uses Schema V3 filename capabilities and requires SchemaVersion {ImportProfile.SchemaVersionV3}."));
         }
         else if (profile.RequiresSchemaV2() && profile.SchemaVersion < ImportProfile.SchemaVersionV2)
         {
@@ -110,6 +122,21 @@ public sealed class ImportProfileValidator
         {
             errors.Add(new(ImportProfileValidationCode.InvalidFilenameRules, nameof(FilenameRuleSet.Mode), "Invalid filename rule mode."));
             return;
+        }
+
+        if (rules.Mode == FilenameRuleMode.ManualRegex)
+        {
+            ValidateManualRules(rules.ManualRules, errors);
+            ValidateStageMappings(rules.RetestStageMappings, errors);
+            return;
+        }
+
+        if (rules.ManualRules is { Count: > 0 })
+        {
+            errors.Add(new(
+                ImportProfileValidationCode.InvalidFilenameRules,
+                nameof(FilenameRuleSet.ManualRules),
+                $"ManualRules are only allowed when Mode is {FilenameRuleMode.ManualRegex}."));
         }
 
         if (rules.Mode == FilenameRuleMode.Regex)
@@ -161,6 +188,201 @@ public sealed class ImportProfileValidator
 
             ValidateFilenameField(rules.Retest.RoleField, $"{nameof(FilenameRuleSet.Retest)}.{nameof(FilenameRetestRule.RoleField)}", required: false, errors);
             ValidateFilenameField(rules.Retest.RetestRoundField, $"{nameof(FilenameRuleSet.Retest)}.{nameof(FilenameRetestRule.RetestRoundField)}", required: false, errors);
+        }
+    }
+
+    private static void ValidateManualRules(
+        IReadOnlyList<ManualFilenameRule>? manualRules,
+        List<ImportProfileValidationError> errors)
+    {
+        if (manualRules is null || manualRules.Count == 0)
+        {
+            errors.Add(new(
+                ImportProfileValidationCode.InvalidFilenameRules,
+                nameof(FilenameRuleSet.ManualRules),
+                "At least one manual filename rule is required when Mode is ManualRegex."));
+            return;
+        }
+
+        if (manualRules.Count > MaxManualRuleCount)
+        {
+            errors.Add(new(
+                ImportProfileValidationCode.InvalidFilenameRules,
+                nameof(FilenameRuleSet.ManualRules),
+                $"ManualRules count ({manualRules.Count}) exceeds the maximum allowed limit of {MaxManualRuleCount}."));
+        }
+
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var enabledOriginalCount = 0;
+
+        for (var i = 0; i < manualRules.Count; i++)
+        {
+            var rule = manualRules[i];
+            var field = $"{nameof(FilenameRuleSet.ManualRules)}[{i}]";
+            if (rule is null)
+            {
+                errors.Add(new(ImportProfileValidationCode.InvalidFilenameRules, field, "Manual filename rule must not be null."));
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(rule.Id))
+            {
+                errors.Add(new(ImportProfileValidationCode.InvalidFilenameRules, $"{field}.{nameof(ManualFilenameRule.Id)}", "Manual rule Id is required."));
+            }
+            else if (rule.Id.Length > MaxManualRuleIdLength)
+            {
+                errors.Add(new(ImportProfileValidationCode.InvalidFilenameRules, $"{field}.{nameof(ManualFilenameRule.Id)}", $"Manual rule Id exceeds {MaxManualRuleIdLength} characters."));
+            }
+            else if (!seenIds.Add(rule.Id))
+            {
+                errors.Add(new(ImportProfileValidationCode.InvalidFilenameRules, $"{field}.{nameof(ManualFilenameRule.Id)}", $"Duplicate manual rule Id '{rule.Id}'."));
+            }
+
+            if (string.IsNullOrWhiteSpace(rule.Name))
+            {
+                errors.Add(new(ImportProfileValidationCode.InvalidFilenameRules, $"{field}.{nameof(ManualFilenameRule.Name)}", "Manual rule Name is required."));
+            }
+            else if (rule.Name.Length > MaxManualRuleNameLength)
+            {
+                errors.Add(new(ImportProfileValidationCode.InvalidFilenameRules, $"{field}.{nameof(ManualFilenameRule.Name)}", $"Manual rule Name exceeds {MaxManualRuleNameLength} characters."));
+            }
+
+            var roleValid = Enum.IsDefined(rule.Role);
+            if (!roleValid)
+            {
+                errors.Add(new(ImportProfileValidationCode.InvalidFilenameRules, $"{field}.{nameof(ManualFilenameRule.Role)}", "Invalid manual filename rule role."));
+            }
+
+            var semanticsValid = Enum.IsDefined(rule.RetestSemantics);
+            if (!semanticsValid)
+            {
+                errors.Add(new(ImportProfileValidationCode.InvalidFilenameRules, $"{field}.{nameof(ManualFilenameRule.RetestSemantics)}", "Invalid manual retest semantics."));
+            }
+
+            if (roleValid && semanticsValid)
+            {
+                if (rule.Role == ManualFilenameRuleRole.Original && rule.RetestSemantics != ManualRetestSemantics.None)
+                {
+                    errors.Add(new(
+                        ImportProfileValidationCode.InvalidFilenameRules,
+                        $"{field}.{nameof(ManualFilenameRule.RetestSemantics)}",
+                        "Original manual rule must use RetestSemantics.None."));
+                }
+                else if (rule.Role == ManualFilenameRuleRole.Retest && rule.RetestSemantics == ManualRetestSemantics.None)
+                {
+                    errors.Add(new(
+                        ImportProfileValidationCode.InvalidFilenameRules,
+                        $"{field}.{nameof(ManualFilenameRule.RetestSemantics)}",
+                        "Retest manual rule must explicitly specify Numbered or Unnumbered RetestSemantics."));
+                }
+            }
+
+            var hasFixedTestStage = rule.FixedTestStage is not null;
+            if (hasFixedTestStage)
+            {
+                if (string.IsNullOrWhiteSpace(rule.FixedTestStage)
+                    || !string.Equals(rule.FixedTestStage, rule.FixedTestStage.Trim(), StringComparison.Ordinal))
+                {
+                    errors.Add(new(
+                        ImportProfileValidationCode.InvalidFilenameRules,
+                        $"{field}.{nameof(ManualFilenameRule.FixedTestStage)}",
+                        "FixedTestStage must not be empty, whitespace-only, or contain leading/trailing whitespace."));
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(rule.Pattern))
+            {
+                errors.Add(new(ImportProfileValidationCode.InvalidFilenameRules, $"{field}.{nameof(ManualFilenameRule.Pattern)}", "Manual rule Pattern is required."));
+            }
+            else if (rule.Pattern.Length > MaxManualRulePatternLength)
+            {
+                errors.Add(new(
+                    ImportProfileValidationCode.InvalidFilenameRules,
+                    $"{field}.{nameof(ManualFilenameRule.Pattern)}",
+                    $"Manual rule Pattern length ({rule.Pattern.Length}) exceeds the maximum allowed limit of {MaxManualRulePatternLength}."));
+            }
+            else
+            {
+                try
+                {
+                    var options = RegexOptions.CultureInvariant | (rule.IgnoreCase ? RegexOptions.IgnoreCase : RegexOptions.None);
+                    var regex = new Regex(rule.Pattern, options, RegexValidationTimeout);
+                    var groupNames = new HashSet<string>(regex.GetGroupNames(), StringComparer.Ordinal);
+                    if (!groupNames.Contains("lot_id"))
+                    {
+                        errors.Add(new(
+                            ImportProfileValidationCode.InvalidFilenameRules,
+                            $"{field}.{nameof(ManualFilenameRule.Pattern)}",
+                            "Manual rule Pattern must define the 'lot_id' named capture group."));
+                    }
+
+                    var hasTestStageGroup = groupNames.Contains("test_stage");
+                    if (hasFixedTestStage && hasTestStageGroup)
+                    {
+                        errors.Add(new(
+                            ImportProfileValidationCode.InvalidFilenameRules,
+                            $"{field}.{nameof(ManualFilenameRule.FixedTestStage)}",
+                            "Manual rule cannot specify both FixedTestStage and a 'test_stage' capture group."));
+                    }
+                    else if (!hasFixedTestStage && !hasTestStageGroup)
+                    {
+                        errors.Add(new(
+                            ImportProfileValidationCode.InvalidFilenameRules,
+                            $"{field}.{nameof(ManualFilenameRule.Pattern)}",
+                            "Manual rule must define either a 'test_stage' named capture group or FixedTestStage."));
+                    }
+
+                    if (roleValid && semanticsValid)
+                    {
+                        var hasRetestRound = groupNames.Contains("retest_round");
+                        if (rule.Role == ManualFilenameRuleRole.Original && hasRetestRound)
+                        {
+                            errors.Add(new(
+                                ImportProfileValidationCode.InvalidFilenameRules,
+                                $"{field}.{nameof(ManualFilenameRule.Pattern)}",
+                                "Original manual rule must not define a 'retest_round' capture group."));
+                        }
+                        else if (rule.Role == ManualFilenameRuleRole.Retest
+                            && rule.RetestSemantics == ManualRetestSemantics.Numbered
+                            && !hasRetestRound)
+                        {
+                            errors.Add(new(
+                                ImportProfileValidationCode.InvalidFilenameRules,
+                                $"{field}.{nameof(ManualFilenameRule.Pattern)}",
+                                "Numbered Retest manual rule must define a 'retest_round' named capture group."));
+                        }
+                        else if (rule.Role == ManualFilenameRuleRole.Retest
+                            && rule.RetestSemantics == ManualRetestSemantics.Unnumbered
+                            && hasRetestRound)
+                        {
+                            errors.Add(new(
+                                ImportProfileValidationCode.InvalidFilenameRules,
+                                $"{field}.{nameof(ManualFilenameRule.Pattern)}",
+                                "Unnumbered Retest manual rule must not define a 'retest_round' capture group."));
+                        }
+                    }
+                }
+                catch (ArgumentException ex)
+                {
+                    errors.Add(new(
+                        ImportProfileValidationCode.InvalidFilenameRules,
+                        $"{field}.{nameof(ManualFilenameRule.Pattern)}",
+                        $"Invalid regex in {field}.{nameof(ManualFilenameRule.Pattern)}: {ex.Message}"));
+                }
+            }
+
+            if (rule.IsEnabled && roleValid && rule.Role == ManualFilenameRuleRole.Original)
+            {
+                enabledOriginalCount++;
+            }
+        }
+
+        if (enabledOriginalCount == 0)
+        {
+            errors.Add(new(
+                ImportProfileValidationCode.InvalidFilenameRules,
+                nameof(FilenameRuleSet.ManualRules),
+                "ManualRegex mode requires at least one enabled Original rule."));
         }
     }
 

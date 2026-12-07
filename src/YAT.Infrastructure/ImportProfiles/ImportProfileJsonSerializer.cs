@@ -34,6 +34,13 @@ public static class ImportProfileJsonSerializer
                 $"Profile schema version {profile.SchemaVersion} is not supported; supported versions are {ImportProfile.SchemaVersionV1}..{ImportProfile.MaxSupportedSchemaVersion}.");
         }
 
+        if (profile.RequiresSchemaV3() && profile.SchemaVersion < ImportProfile.SchemaVersionV3)
+        {
+            throw new ImportProfileStoreException(
+                ImportProfileStoreError.UnsupportedSchemaVersion,
+                $"Profile uses Schema V3 filename capabilities and cannot be serialized as SchemaVersion {profile.SchemaVersion}.");
+        }
+
         if (profile.RequiresSchemaV2() && profile.SchemaVersion < ImportProfile.SchemaVersionV2)
         {
             throw new ImportProfileStoreException(
@@ -84,6 +91,13 @@ public static class ImportProfileJsonSerializer
             if (profile is null)
             {
                 throw new ImportProfileStoreException(ImportProfileStoreError.MalformedJson, "The profile JSON deserialized to null.");
+            }
+
+            if (profile.RequiresSchemaV3() && profile.SchemaVersion < ImportProfile.SchemaVersionV3)
+            {
+                throw new ImportProfileStoreException(
+                    ImportProfileStoreError.UnsupportedSchemaVersion,
+                    $"Profile declares SchemaVersion {profile.SchemaVersion} but uses Schema V3 filename capabilities.");
             }
 
             if (profile.RequiresSchemaV2() && profile.SchemaVersion < ImportProfile.SchemaVersionV2)

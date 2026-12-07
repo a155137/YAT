@@ -125,7 +125,7 @@ public sealed class ImportProfileValidationTests
 
     [Theory]
     [InlineData(0)]
-    [InlineData(3)]
+    [InlineData(4)]
     public void InvalidSchemaVersionIsRejected(int schemaVersion)
     {
         var profile = CreateRepresentativeProfile() with { SchemaVersion = schemaVersion };

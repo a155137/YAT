@@ -486,4 +486,75 @@ public sealed class JsonImportProfileStoreTests : IDisposable
         Assert.Equal(YAT.Application.FtImport.FtTestRole.Retest, mRet.Value!.TestRole);
         Assert.Equal(1, mRet.Value.RetestRound);
     }
+
+    [Fact]
+    public void SchemaV3ManualRegexProfile_RoundTrips_AndRejectsSchemaDowngradeOrUnsupportedVersion()
+    {
+        var baseProfile = CreateProfile(name: "ManualRegexV3");
+        var v3Profile = baseProfile with
+        {
+            SchemaVersion = ImportProfile.SchemaVersionV3,
+            FilenameRules = baseProfile.FilenameRules with
+            {
+                Mode = FilenameRuleMode.ManualRegex,
+                ManualRules =
+                [
+                    new ManualFilenameRule
+                    {
+                        Id = "orig-1",
+                        Name = "Original",
+                        Role = ManualFilenameRuleRole.Original,
+                        Pattern = @"^(?<lot_id>[A-Z0-9]+)_(?<test_stage>FT\d+)\.csv$",
+                        IsEnabled = true,
+                        RetestSemantics = ManualRetestSemantics.None,
+                        IgnoreCase = false
+                    },
+                    new ManualFilenameRule
+                    {
+                        Id = "rt-1",
+                        Name = "Numbered Retest",
+                        Role = ManualFilenameRuleRole.Retest,
+                        Pattern = @"^(?<lot_id>[A-Z0-9]+)_R(?<retest_round>\d+)\.csv$",
+                        IsEnabled = false,
+                        RetestSemantics = ManualRetestSemantics.Numbered,
+                        FixedTestStage = "FT1",
+                        IgnoreCase = true
+                    }
+                ]
+            }
+        };
+
+        var bytes = ImportProfileJsonSerializer.Serialize(v3Profile);
+        var roundTripped = ImportProfileJsonSerializer.Deserialize(bytes);
+
+        Assert.Equal(ImportProfile.SchemaVersionV3, roundTripped.SchemaVersion);
+        Assert.Equal(FilenameRuleMode.ManualRegex, roundTripped.FilenameRules.Mode);
+        Assert.Equal(2, roundTripped.FilenameRules.ManualRules!.Count);
+        Assert.Equal("orig-1", roundTripped.FilenameRules.ManualRules[0].Id);
+        Assert.True(roundTripped.FilenameRules.ManualRules[0].IsEnabled);
+        Assert.Null(roundTripped.FilenameRules.ManualRules[0].FixedTestStage);
+        Assert.False(roundTripped.FilenameRules.ManualRules[0].IgnoreCase);
+        Assert.Equal("rt-1", roundTripped.FilenameRules.ManualRules[1].Id);
+        Assert.False(roundTripped.FilenameRules.ManualRules[1].IsEnabled);
+        Assert.Equal(ManualRetestSemantics.Numbered, roundTripped.FilenameRules.ManualRules[1].RetestSemantics);
+        Assert.Equal("FT1", roundTripped.FilenameRules.ManualRules[1].FixedTestStage);
+        Assert.True(roundTripped.FilenameRules.ManualRules[1].IgnoreCase);
+
+        // Downgrading schemaVersion to V2 or V1 while using ManualRegex must be rejected on serialize and deserialize.
+        foreach (var lowerVersion in new[] { ImportProfile.SchemaVersionV1, ImportProfile.SchemaVersionV2 })
+        {
+            var downgraded = v3Profile with { SchemaVersion = lowerVersion };
+            var serEx = Assert.Throws<ImportProfileStoreException>(() => ImportProfileJsonSerializer.Serialize(downgraded));
+            Assert.Equal(ImportProfileStoreError.UnsupportedSchemaVersion, serEx.Error);
+
+            var jsonText = System.Text.Encoding.UTF8.GetString(bytes).Replace("\"schemaVersion\": 3", $"\"schemaVersion\": {lowerVersion}");
+            var deserEx = Assert.Throws<ImportProfileStoreException>(() => ImportProfileJsonSerializer.Deserialize(System.Text.Encoding.UTF8.GetBytes(jsonText)));
+            Assert.Equal(ImportProfileStoreError.UnsupportedSchemaVersion, deserEx.Error);
+        }
+
+        // Unsupported V4 must be rejected.
+        var v4Json = System.Text.Encoding.UTF8.GetString(bytes).Replace("\"schemaVersion\": 3", "\"schemaVersion\": 4");
+        var v4Ex = Assert.Throws<ImportProfileStoreException>(() => ImportProfileJsonSerializer.Deserialize(System.Text.Encoding.UTF8.GetBytes(v4Json)));
+        Assert.Equal(ImportProfileStoreError.UnsupportedSchemaVersion, v4Ex.Error);
+    }
 }
