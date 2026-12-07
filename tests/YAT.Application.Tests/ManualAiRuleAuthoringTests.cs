@@ -158,6 +158,21 @@ public sealed class ManualAiRuleAuthoringTests
     }
 
     [Fact]
+    public void PromptBuilder_IncludesPlainLanguageClarificationGuidance_WithoutAssumingRetestMarkerMeaning()
+    {
+        var prompt = new ManualAiPromptBuilder().BuildPrompt();
+
+        Assert.Contains("ordinary semiconductor testing terminology", prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("actual filename examples", prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("internal YAT fields", prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("do NOT repeat questions", prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("distinguish a retest round/pass from a retest stage identifier", prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("do NOT assume markers like `R1` always mean retest round 1", prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("which Original test files/stage the Retest files belong to", prompt, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("confirm with the user BEFORE generating", prompt, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void BatchValidation_WithActualMatcher_DistinguishesOutcomesProducesWarningsCancellationAndCorrectionReport()
     {
         var pkg = CreateSamplePackage();

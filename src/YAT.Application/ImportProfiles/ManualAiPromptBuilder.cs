@@ -21,9 +21,13 @@ public sealed class ManualAiPromptBuilder
         sb.AppendLine();
         sb.AppendLine("## Guided Workflow");
         sb.AppendLine("1. Ask the user for representative Original and Retest filenames (including file extensions).");
-        sb.AppendLine("2. Clarify the exact meaning of: Lot ID, Test Stage, Original vs Retest role, Retest Round (numbered vs unnumbered), and optional File Part.");
-        sb.AppendLine("3. If any naming convention detail is missing or ambiguous, ask clarifying questions BEFORE generating rules.");
-        sb.AppendLine("4. Summarize your understanding of the naming convention in plain language and confirm with the user before outputting the final JSON package.");
+        sb.AppendLine("2. Identify Lot ID, Test Stage, Original vs. Retest runs, Retest Round/pass (numbered vs. unnumbered), and optional split File Part from those filenames.");
+        sb.AppendLine("3. If any naming convention detail is missing or ambiguous, ask only necessary clarification questions BEFORE generating rules:");
+        sb.AppendLine("   - Use ordinary semiconductor testing terminology; NEVER ask the user to understand or choose internal YAT fields (such as `retestSemantics`, `retestStageMappings`, `fixedTestStage`, `retest_round`, or `file_part`).");
+        sb.AppendLine("   - Reference the user's actual filename examples directly when asking questions, and do NOT repeat questions whose answers are already known from the filenames or earlier messages.");
+        sb.AppendLine("   - Clearly distinguish a retest round/pass from a retest stage identifier, and do NOT assume markers like `R1` always mean retest round 1.");
+        sb.AppendLine("   - Ask which Original test files/stage the Retest files belong to using concrete examples (for example, instead of asking which stage `R1`/`R2`/`R3` maps to, show the observed Original and Retest filenames and ask whether they represent successive retests of the same Original stage).");
+        sb.AppendLine("4. Summarize your interpreted naming convention in plain language and confirm with the user BEFORE generating the final JSON package.");
         sb.AppendLine("5. When ready, output ONE complete, valid AI Rule Package inside a single ```json ... ``` code block, and explain in simple steps how to click 'Paste AI Rules' in YAT.");
         sb.AppendLine();
         sb.AppendLine("## Exact YAT AI Rule Package Contract (V1)");

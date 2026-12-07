@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Data;
 using Avalonia.Data.Converters;
+using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -477,6 +478,31 @@ internal sealed class ImportProfileBuilderWindow : Window
                 }
             });
 
+        var autoModeRadio = new RadioButton
+        {
+            Name = "AutoModeRadioButton",
+            GroupName = "FilenameIdentificationMethod",
+            Content = "Auto Mode (Default — guided visual rule detection from sample files)"
+        };
+        autoModeRadio.Bind(RadioButton.IsCheckedProperty, new Binding(nameof(ImportProfileBuilderViewModel.IsAutoModeSelected)) { Source = vm, Mode = BindingMode.TwoWay });
+
+        var manualModeRadio = new RadioButton
+        {
+            Name = "ManualModeRadioButton",
+            GroupName = "FilenameIdentificationMethod",
+            Content = "Advanced Manual Mode (AI-Assisted / Custom Regex — works without sample files)"
+        };
+        manualModeRadio.Bind(RadioButton.IsCheckedProperty, new Binding(nameof(ImportProfileBuilderViewModel.IsManualModeSelected)) { Source = vm, Mode = BindingMode.TwoWay });
+
+        var origSampleHeader = new TextBlock { FontWeight = FontWeight.SemiBold, FontSize = 13 };
+        origSampleHeader.Bind(TextBlock.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.IsOriginalSampleRequired))
+        {
+            Source = vm,
+            Converter = new FuncValueConverter<bool, string>(req => req
+                ? "Original Sample File (Required)"
+                : "Original Sample File (Optional in Advanced Manual Mode)")
+        });
+
         return new StackPanel
         {
             Spacing = 12,
@@ -492,15 +518,33 @@ internal sealed class ImportProfileBuilderWindow : Window
                         nameBox
                     }
                 }),
-                CreateCard(vm.IsOriginalSampleRequired ? "Original Sample File (Required)" : "Original Sample File (Optional)", new StackPanel
+                CreateCard("Filename Identification Method", new StackPanel
                 {
                     Spacing = 6,
                     Children =
                     {
-                        new TextBlock { Text = "Drives live preview and suggests accepted file extensions. Never saved into the Profile.", Opacity = 0.72, FontSize = 12, TextWrapping = TextWrapping.Wrap },
-                        origRow
+                        new TextBlock { Text = "Choose Auto Mode for standard delimited filenames, or Advanced Manual Mode for complex formats.", Opacity = 0.72, FontSize = 12, TextWrapping = TextWrapping.Wrap },
+                        autoModeRadio,
+                        manualModeRadio
                     }
                 }),
+                new Border
+                {
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(48, 128, 128, 128)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(12),
+                    Child = new StackPanel
+                    {
+                        Spacing = 8,
+                        Children =
+                        {
+                            origSampleHeader,
+                            new TextBlock { Text = "Drives live preview and suggests accepted file extensions. Never saved into the Profile.", Opacity = 0.72, FontSize = 12, TextWrapping = TextWrapping.Wrap },
+                            origRow
+                        }
+                    }
+                },
                 CreateCard("Retest Sample File (Optional)", new StackPanel
                 {
                     Spacing = 6,
@@ -883,17 +927,481 @@ internal sealed class ImportProfileBuilderWindow : Window
         };
         manualSettingsPanel.Bind(IsVisibleProperty, new Binding(nameof(ImportProfileBuilderViewModel.IsManualSettingsExpanded)) { Source = vm });
 
+        var autoContainer = new StackPanel
+        {
+            Name = "AutoFilenameModePanel",
+            Spacing = 12,
+            Children =
+            {
+                headerRow,
+                BuildVisualSelectionCard(vm),
+                comparisonGrid,
+                manualSettingsPanel,
+                BuildBatchValidationExpander(vm)
+            }
+        };
+        autoContainer.Bind(IsVisibleProperty, new Binding(nameof(ImportProfileBuilderViewModel.IsAutoModeSelected)) { Source = vm });
+
+        var manualContainer = BuildManualModePanel(vm);
+        manualContainer.Bind(IsVisibleProperty, new Binding(nameof(ImportProfileBuilderViewModel.IsManualRegexMode)) { Source = vm });
+
         return new StackPanel
         {
             Spacing = 12,
             Children =
             {
                 CreateErrorBanner("FilenameErrorsBanner", "FilenameErrorsText", nameof(ImportProfileBuilderViewModel.FilenameErrors), vm),
-                headerRow,
-                BuildVisualSelectionCard(vm),
-                comparisonGrid,
-                manualSettingsPanel,
-                BuildBatchValidationExpander(vm)
+                autoContainer,
+                manualContainer
+            }
+        };
+    }
+
+    private Control BuildManualModePanel(ImportProfileBuilderViewModel vm)
+    {
+        var manual = vm.ManualMode;
+
+        var copyPromptBtn = new Button { Name = "CopyAiPromptButton", Content = "Copy AI Prompt" };
+        copyPromptBtn.Click += async (_, _) =>
+        {
+            if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+            {
+                await clipboard.SetTextAsync(manual.BuildAiPrompt());
+                manual.ActionFeedbackText = "Copied self-contained AI Prompt to clipboard (no confidential filenames included).";
+            }
+        };
+
+        var pasteAiBtn = new Button { Name = "PasteAiRulesButton", Content = "Paste AI Rules" };
+        pasteAiBtn.Click += async (_, _) =>
+        {
+            if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+            {
+                var text = await clipboard.TryGetTextAsync();
+                await manual.PreviewPastedAiPackageAsync(text);
+            }
+        };
+
+        var feedbackText = new TextBlock
+        {
+            Name = "ManualActionFeedbackText",
+            FontSize = 11.5,
+            Foreground = Brushes.DodgerBlue,
+            TextWrapping = TextWrapping.Wrap
+        };
+        feedbackText.Bind(TextBlock.TextProperty, new Binding(nameof(ManualFilenameModeViewModel.ActionFeedbackText)) { Source = manual });
+        feedbackText.Bind(IsVisibleProperty, new Binding(nameof(ManualFilenameModeViewModel.ActionFeedbackText))
+        {
+            Source = manual,
+            Converter = new FuncValueConverter<string?, bool>(s => !string.IsNullOrWhiteSpace(s))
+        });
+
+        // AI Package Preview Card
+        var previewHost = new ContentControl { Name = "AiPackagePreviewContent" };
+        previewHost.Bind(ContentControl.ContentProperty, new Binding(nameof(ManualFilenameModeViewModel.PendingPreview))
+        {
+            Source = manual,
+            Converter = new FuncValueConverter<ManualAiPackagePreview?, Control?>(preview =>
+            {
+                if (preview is null) return null;
+
+                var stack = new StackPanel { Spacing = 6 };
+                if (!preview.IsValidPackage)
+                {
+                    stack.Children.Add(new TextBlock { Text = preview.VerificationStatusText, Foreground = Brushes.IndianRed, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
+                    foreach (var err in preview.PackageErrors.Take(10))
+                    {
+                        stack.Children.Add(new TextBlock { Text = "• " + err, Foreground = Brushes.IndianRed, FontSize = 11.5, TextWrapping = TextWrapping.Wrap });
+                    }
+                    return stack;
+                }
+
+                stack.Children.Add(new TextBlock { Text = preview.VerificationStatusText, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
+                stack.Children.Add(new TextBlock { Text = $"Extensions: {string.Join(", ", preview.Package!.AcceptedExtensions)}", FontSize = 11.5 });
+                foreach (var desc in preview.RuleDescriptions)
+                {
+                    stack.Children.Add(new TextBlock { Text = "• " + desc, FontSize = 11.5, TextWrapping = TextWrapping.Wrap });
+                }
+                foreach (var map in preview.StageMappingDescriptions)
+                {
+                    stack.Children.Add(new TextBlock { Text = "Stage Mapping: " + map, FontSize = 11.5, Opacity = 0.85 });
+                }
+                if (preview.ExampleValidation is { Entries.Count: > 0 } exVal)
+                {
+                    stack.Children.Add(new TextBlock { Text = "Preview Examples:", FontWeight = FontWeight.SemiBold, FontSize = 11.5, Margin = new Thickness(0, 4, 0, 0) });
+                    foreach (var entry in exVal.Entries.Take(10))
+                    {
+                        var rowText = entry.ExtractionSucceeded
+                            ? $"  • [{entry.Outcome}] {entry.FileName} -> Lot={entry.LotId} | Stage={entry.TestStage} | Role={entry.RetestRole} | Rnd={entry.RetestRound?.ToString() ?? "-"} | Part={entry.FilePart?.ToString() ?? "-"}"
+                            : $"  • [{entry.Outcome}] {entry.FileName} -> {entry.Diagnostic}";
+                        stack.Children.Add(new TextBlock
+                        {
+                            Text = rowText,
+                            FontSize = 11,
+                            Foreground = entry.ExtractionSucceeded && entry.ExpectedValuesMatched != false ? Brushes.ForestGreen : Brushes.IndianRed,
+                            TextWrapping = TextWrapping.Wrap
+                        });
+                    }
+                }
+                return stack;
+            })
+        });
+
+        var previewCard = CreateCard("AI Rule Package Preview (Confirm Before Applying)", new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                previewHost,
+                new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    Children =
+                    {
+                        new Button { Name = "ApplyAiPackageButton", Content = "Apply Filename Rules", Command = manual.ConfirmApplyAiPackageCommand },
+                        new Button { Name = "CancelAiPackageButton", Content = "Cancel", Command = manual.CancelAiPackagePreviewCommand }
+                    }
+                }
+            }
+        });
+        previewCard.Name = "AiPackagePreviewCard";
+        previewCard.Bind(IsVisibleProperty, new Binding(nameof(ManualFilenameModeViewModel.HasPendingPreview)) { Source = manual });
+
+        // Concise Rule Summary Card
+        var summaryText = new TextBlock { Name = "ManualRuleSummaryText", FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        summaryText.Bind(TextBlock.TextProperty, new Binding(nameof(ManualFilenameModeViewModel.RuleSummaryText)) { Source = manual });
+
+        // Collapsed Advanced Rule Settings Expander
+        var rulesList = new ItemsControl
+        {
+            Name = "ManualRulesListControl",
+            ItemsSource = manual.Rules,
+            ItemTemplate = new FuncDataTemplate<ManualFilenameRuleDraft>((rule, _) =>
+            {
+                if (rule is null)
+                {
+                    return new StackPanel();
+                }
+
+                var enabledBox = new CheckBox { Content = "Enabled" };
+                enabledBox.Bind(CheckBox.IsCheckedProperty, new Binding(nameof(ManualFilenameRuleDraft.IsEnabled)) { Source = rule, Mode = BindingMode.TwoWay });
+
+                var idBox = new TextBox { Width = 100, PlaceholderText = "Rule ID" };
+                idBox.Bind(TextBox.TextProperty, new Binding(nameof(ManualFilenameRuleDraft.Id)) { Source = rule, Mode = BindingMode.TwoWay });
+
+                var nameBox = new TextBox { Width = 150, PlaceholderText = "Rule Name" };
+                nameBox.Bind(TextBox.TextProperty, new Binding(nameof(ManualFilenameRuleDraft.Name)) { Source = rule, Mode = BindingMode.TwoWay });
+
+                var roleCombo = new ComboBox { Width = 100, ItemsSource = manual.AvailableRoles };
+                roleCombo.Bind(ComboBox.SelectedItemProperty, new Binding(nameof(ManualFilenameRuleDraft.Role)) { Source = rule, Mode = BindingMode.TwoWay });
+
+                var retestCombo = new ComboBox { Width = 120, ItemsSource = manual.AvailableRetestSemantics };
+                retestCombo.Bind(ComboBox.SelectedItemProperty, new Binding(nameof(ManualFilenameRuleDraft.RetestSemantics)) { Source = rule, Mode = BindingMode.TwoWay });
+
+                var fixedStageBox = new TextBox { Width = 110, PlaceholderText = "Fixed Stage (opt)" };
+                fixedStageBox.Bind(TextBox.TextProperty, new Binding(nameof(ManualFilenameRuleDraft.FixedTestStage)) { Source = rule, Mode = BindingMode.TwoWay });
+
+                var ignoreCaseBox = new CheckBox { Content = "Ignore Case" };
+                ignoreCaseBox.Bind(CheckBox.IsCheckedProperty, new Binding(nameof(ManualFilenameRuleDraft.IgnoreCase)) { Source = rule, Mode = BindingMode.TwoWay });
+
+                var patternBox = new TextBox { PlaceholderText = @".NET Regex (e.g. (?<lot_id>[A-Z0-9]+)_(?<test_stage>FT\d+)\.csv)", FontFamily = new FontFamily("Consolas, Courier New, monospace") };
+                patternBox.Bind(TextBox.TextProperty, new Binding(nameof(ManualFilenameRuleDraft.Pattern)) { Source = rule, Mode = BindingMode.TwoWay });
+
+                var removeBtn = new Button { Content = "Remove", Command = manual.RemoveRuleCommand, CommandParameter = rule, Padding = new Thickness(8, 2) };
+
+                return new Border
+                {
+                    BorderBrush = new SolidColorBrush(Color.FromArgb(40, 128, 128, 128)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(8),
+                    Margin = new Thickness(0, 3),
+                    Child = new StackPanel
+                    {
+                        Spacing = 6,
+                        Children =
+                        {
+                            new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 4, Children = { enabledBox, idBox, nameBox, roleCombo, retestCombo, fixedStageBox, ignoreCaseBox, removeBtn } },
+                            patternBox
+                        }
+                    }
+                };
+            })
+        };
+
+        var mappingsList = new ItemsControl
+        {
+            Name = "ManualStageMappingsListControl",
+            ItemsSource = manual.StageMappings,
+            ItemTemplate = new FuncDataTemplate<ManualStageMappingDraft>((m, _) =>
+            {
+                if (m is null)
+                {
+                    return new StackPanel();
+                }
+
+                var kindCombo = new ComboBox { Width = 100, ItemsSource = manual.AvailableMappingKinds };
+                kindCombo.Bind(ComboBox.SelectedItemProperty, new Binding(nameof(ManualStageMappingDraft.Kind)) { Source = m, Mode = BindingMode.TwoWay });
+
+                var fromBox = new TextBox { Width = 120, PlaceholderText = "Retest Stage" };
+                fromBox.Bind(TextBox.TextProperty, new Binding(nameof(ManualStageMappingDraft.RetestStage)) { Source = m, Mode = BindingMode.TwoWay });
+
+                var toBox = new TextBox { Width = 120, PlaceholderText = "Canonical Stage" };
+                toBox.Bind(TextBox.TextProperty, new Binding(nameof(ManualStageMappingDraft.CanonicalStage)) { Source = m, Mode = BindingMode.TwoWay });
+
+                var removeBtn = new Button { Content = "Remove", Command = manual.RemoveStageMappingCommand, CommandParameter = m, Padding = new Thickness(8, 2) };
+
+                return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(0, 2), Children = { kindCombo, fromBox, new TextBlock { Text = "->", VerticalAlignment = VerticalAlignment.Center }, toBox, removeBtn } };
+            })
+        };
+
+        var manualExtInput = new TextBox { Width = 160, PlaceholderText = ".csv, .Reg.zip" };
+        manualExtInput.Bind(TextBox.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.NewExtensionText)) { Source = vm, Mode = BindingMode.TwoWay });
+
+        var manualExtList = new ItemsControl
+        {
+            ItemsSource = vm.AcceptedExtensions,
+            ItemsPanel = new FuncTemplate<Panel?>(() => new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 4 }),
+            ItemTemplate = new FuncDataTemplate<string>((ext, _) =>
+            {
+                if (ext is null)
+                {
+                    return new StackPanel();
+                }
+
+                return new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 4,
+                    Children =
+                    {
+                        new TextBlock { Text = ext, VerticalAlignment = VerticalAlignment.Center },
+                        new Button { Content = "×", Command = vm.RemoveExtensionCommand, CommandParameter = ext, Padding = new Thickness(5, 1) }
+                    }
+                };
+            })
+        };
+
+        var advancedExpander = new Expander
+        {
+            Name = "ManualAdvancedSettingsExpander",
+            Header = "Advanced Rule Settings (Extensions, Regex Rules & Stage Mappings)",
+            Content = new StackPanel
+            {
+                Spacing = 10,
+                Margin = new Thickness(0, 6, 0, 0),
+                Children =
+                {
+                    new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 6, LineSpacing = 4, Children = { new TextBlock { Text = "Extensions:", VerticalAlignment = VerticalAlignment.Center }, manualExtInput, new Button { Content = "Add", Command = vm.AddExtensionCommand }, manualExtList } },
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 8,
+                        Children =
+                        {
+                            new Button { Name = "AddOriginalRuleButton", Content = "+ Original Rule", Command = manual.AddOriginalRuleCommand },
+                            new Button { Name = "AddRetestRuleButton", Content = "+ Retest Rule", Command = manual.AddRetestRuleCommand }
+                        }
+                    },
+                    rulesList,
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 8,
+                        Children =
+                        {
+                            new TextBlock { Text = "Retest Stage Mappings:", FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center },
+                            new Button { Name = "AddStageMappingButton", Content = "+ Stage Mapping", Command = manual.AddStageMappingCommand }
+                        }
+                    },
+                    mappingsList
+                }
+            }
+        };
+        advancedExpander.Bind(Expander.IsExpandedProperty, new Binding(nameof(ManualFilenameModeViewModel.IsAdvancedSettingsExpanded)) { Source = manual, Mode = BindingMode.TwoWay });
+
+        // Batch Validation Card
+        var pasteBox = new TextBox
+        {
+            Name = "ManualBatchPasteTextBox",
+            AcceptsReturn = true,
+            Height = 58,
+            PlaceholderText = "Paste filenames (one per line) or select files without reading datalog contents..."
+        };
+        pasteBox.Bind(TextBox.TextProperty, new Binding(nameof(ManualFilenameModeViewModel.BatchPasteText)) { Source = manual, Mode = BindingMode.TwoWay });
+
+        var selectFilesBtn = new Button { Name = "ManualSelectBatchFilesButton", Content = "Select Files..." };
+        selectFilesBtn.Click += async (_, _) =>
+        {
+            var top = TopLevel.GetTopLevel(this);
+            if (top?.StorageProvider is null) return;
+            var files = await top.StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions
+            {
+                Title = "Select Sample Datalog Filenames (Names Only)",
+                AllowMultiple = true
+            });
+            if (files.Count > 0)
+            {
+                manual.AddBatchFileNames(files.Select(f => f.Name));
+            }
+        };
+
+        var batchSummaryText = new TextBlock { Name = "ManualBatchSummaryText", FontWeight = FontWeight.SemiBold, FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        batchSummaryText.Bind(TextBlock.TextProperty, new Binding(nameof(ManualFilenameModeViewModel.BatchSummaryText)) { Source = manual });
+
+        var warningsText = new TextBlock { Name = "ManualBatchWarningsText", Foreground = Brushes.DarkOrange, FontSize = 11.5, TextWrapping = TextWrapping.Wrap };
+        warningsText.Bind(TextBlock.TextProperty, new Binding(nameof(ManualFilenameModeViewModel.BatchSemanticWarningsText)) { Source = manual });
+        warningsText.Bind(IsVisibleProperty, new Binding(nameof(ManualFilenameModeViewModel.BatchSemanticWarningsText))
+        {
+            Source = manual,
+            Converter = new FuncValueConverter<string?, bool>(s => !string.IsNullOrWhiteSpace(s))
+        });
+
+        var inputList = new ListBox
+        {
+            Name = "ManualBatchInputListBox",
+            MaxHeight = 130,
+            ItemsSource = manual.BatchInputItems,
+            ItemTemplate = new FuncDataTemplate<BatchValidationInputRow>((row, _) =>
+            {
+                if (row is null)
+                {
+                    return new StackPanel();
+                }
+
+                var expLot = new TextBox { Width = 62, PlaceholderText = "Exp Lot" };
+                expLot.Bind(TextBox.TextProperty, new Binding(nameof(BatchValidationInputRow.ExpectedLotId)) { Source = row, Mode = BindingMode.TwoWay });
+                var expStage = new TextBox { Width = 58, PlaceholderText = "Exp Stg" };
+                expStage.Bind(TextBox.TextProperty, new Binding(nameof(BatchValidationInputRow.ExpectedTestStage)) { Source = row, Mode = BindingMode.TwoWay });
+                var expRole = new TextBox { Width = 58, PlaceholderText = "Role" };
+                expRole.Bind(TextBox.TextProperty, new Binding(nameof(BatchValidationInputRow.ExpectedRetestRole)) { Source = row, Mode = BindingMode.TwoWay });
+                var expRound = new TextBox { Width = 42, PlaceholderText = "Rnd" };
+                expRound.Bind(TextBox.TextProperty, new Binding(nameof(BatchValidationInputRow.ExpectedRetestRound)) { Source = row, Mode = BindingMode.TwoWay });
+                var expPart = new TextBox { Width = 42, PlaceholderText = "Part" };
+                expPart.Bind(TextBox.TextProperty, new Binding(nameof(BatchValidationInputRow.ExpectedFilePart)) { Source = row, Mode = BindingMode.TwoWay });
+
+                return new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 4,
+                    Children =
+                    {
+                        new TextBlock { Text = row.FileName, Width = 140, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis },
+                        expLot, expStage, expRole, expRound, expPart,
+                        new Button { Content = "×", Command = manual.RemoveBatchInputItemCommand, CommandParameter = row, Padding = new Thickness(6, 1) }
+                    }
+                };
+            })
+        };
+
+        var resultsList = new ListBox
+        {
+            Name = "ManualBatchResultsListBox",
+            MaxHeight = 200,
+            ItemsSource = manual.BatchResults,
+            ItemTemplate = new FuncDataTemplate<ManualBatchValidationRow>((res, _) =>
+            {
+                if (res is null)
+                {
+                    return new StackPanel();
+                }
+
+                return new StackPanel
+                {
+                    Spacing = 2,
+                    Children =
+                    {
+                        new TextBlock
+                        {
+                            Text = $"[{res.OutcomeBadge}] {res.FileName} -> Lot={res.LotId} | Stage={res.TestStage} | Role={res.Role} | Rnd={res.RetestRound} | Part={res.FilePart}",
+                            FontSize = 11.5,
+                            FontWeight = FontWeight.SemiBold,
+                            Foreground = res.Outcome == BatchFilenameOutcome.Matched ? Brushes.ForestGreen : Brushes.IndianRed,
+                            TextWrapping = TextWrapping.Wrap
+                        },
+                        new TextBlock
+                        {
+                            Text = $"Rule: {res.MatchedRuleText} | Expected: {res.ExpectedStatusText}{(string.IsNullOrEmpty(res.DiagnosticText) ? string.Empty : $" | {res.DiagnosticText}")}",
+                            FontSize = 11,
+                            Opacity = 0.85,
+                            TextWrapping = TextWrapping.Wrap
+                        }
+                    }
+                };
+            })
+        };
+
+        var includeContextBox = new CheckBox { Name = "IncludeRulesContextCheckBox", Content = "Include current rule context in report" };
+        includeContextBox.Bind(CheckBox.IsCheckedProperty, new Binding(nameof(ManualFilenameModeViewModel.IncludeRulesContextInReport)) { Source = manual, Mode = BindingMode.TwoWay });
+
+        var copyReportBtn = new Button { Name = "CopyValidationReportButton", Content = "Copy Validation Report" };
+        copyReportBtn.Click += async (_, _) =>
+        {
+            if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+            {
+                await clipboard.SetTextAsync(manual.BuildCorrectionReport());
+            }
+        };
+
+        var reportPrivacyText = new TextBlock
+        {
+            Name = "ReportPrivacySummaryText",
+            FontSize = 11,
+            Opacity = 0.78,
+            TextWrapping = TextWrapping.Wrap
+        };
+        reportPrivacyText.Bind(TextBlock.TextProperty, new Binding(nameof(ManualFilenameModeViewModel.ReportPrivacySummaryText)) { Source = manual });
+
+        var batchCard = CreateCard("Filename Validation & AI Correction", new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                pasteBox,
+                new WrapPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    ItemSpacing = 6,
+                    LineSpacing = 4,
+                    Children =
+                    {
+                        new Button { Name = "ManualAddBatchLinesButton", Content = "Add Lines", Command = manual.AddBatchLinesCommand },
+                        selectFilesBtn,
+                        new Button { Name = "ManualValidateBatchButton", Content = "Validate Filenames", Command = manual.ValidateBatchCommand },
+                        new Button { Name = "ManualCancelBatchButton", Content = "Cancel", Command = manual.CancelBatchValidationCommand },
+                        new Button { Name = "ManualClearBatchButton", Content = "Clear", Command = manual.ClearBatchInputCommand }
+                    }
+                },
+                inputList,
+                batchSummaryText,
+                warningsText,
+                resultsList,
+                new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 10, LineSpacing = 4, Children = { copyReportBtn, includeContextBox } },
+                reportPrivacyText
+            }
+        });
+        batchCard.Name = "ManualBatchValidationCard";
+
+        return new StackPanel
+        {
+            Name = "AdvancedManualModePanel",
+            Spacing = 10,
+            Children =
+            {
+                CreateCard("AI-Assisted Filename Rules (Recommended)", new StackPanel
+                {
+                    Spacing = 8,
+                    Children =
+                    {
+                        new TextBlock { Text = "1. Copy AI Prompt and paste into your external AI assistant. 2. Paste the returned rule package back into YAT.", Opacity = 0.78, FontSize = 12, TextWrapping = TextWrapping.Wrap },
+                        new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { copyPromptBtn, pasteAiBtn } },
+                        feedbackText
+                    }
+                }),
+                previewCard,
+                CreateCard("Current Filename Rules", summaryText),
+                advancedExpander,
+                batchCard
             }
         };
     }

@@ -186,6 +186,8 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
             ? ProfileBuilderStep.BinRulesAndValidation
             : ProfileBuilderStep.SampleFile;
 
+        ManualMode = new ManualFilenameModeViewModel(this);
+
         if (request.ExistingProfile is { } existing)
         {
             LoadFromProfile(existing);
@@ -198,6 +200,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         Preview = new ImportProfileSamplePreviewViewModel(this, previewService, previewUiDispatch, previewDebounce);
         Preview.PropertyChanged += OnPreviewPropertyChanged;
         VisualMapping = new VisualFilenameMappingViewModel(this);
+        ManualMode.RefreshSummary();
         SubscribeDraftChanges();
         RefreshFilenameIdentificationPreview();
         RefreshObservedSampleBins();
@@ -207,6 +210,8 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
     public ImportProfileSamplePreviewViewModel Preview { get; }
 
     public VisualFilenameMappingViewModel VisualMapping { get; }
+
+    public ManualFilenameModeViewModel ManualMode { get; }
 
     public ImportProfileEditorMode Mode { get; }
 
@@ -232,7 +237,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
 
     public bool IsEditMode => Mode == ImportProfileEditorMode.Edit;
 
-    public bool IsOriginalSampleRequired => Mode == ImportProfileEditorMode.Create;
+    public bool IsOriginalSampleRequired => Mode == ImportProfileEditorMode.Create && !IsManualRegexMode;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsStep1SampleFile))]
@@ -304,11 +309,64 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsStructuredMode))]
     [NotifyPropertyChangedFor(nameof(IsRegexMode))]
+    [NotifyPropertyChangedFor(nameof(IsManualRegexMode))]
+    [NotifyPropertyChangedFor(nameof(IsAutoModeSelected))]
+    [NotifyPropertyChangedFor(nameof(IsManualModeSelected))]
+    [NotifyPropertyChangedFor(nameof(IsOriginalSampleRequired))]
+    [NotifyPropertyChangedFor(nameof(SchemaVersionText))]
     public partial FilenameRuleMode FilenameMode { get; set; } = FilenameRuleMode.Structured;
 
     public bool IsStructuredMode => FilenameMode == FilenameRuleMode.Structured;
 
     public bool IsRegexMode => FilenameMode == FilenameRuleMode.Regex;
+
+    public bool IsManualRegexMode => FilenameMode == FilenameRuleMode.ManualRegex;
+
+    public bool IsAutoModeSelected
+    {
+        get => FilenameMode != FilenameRuleMode.ManualRegex;
+        set
+        {
+            if (value && FilenameMode == FilenameRuleMode.ManualRegex)
+            {
+                FilenameMode = FilenameRuleMode.Structured;
+            }
+            else if (!value && FilenameMode != FilenameRuleMode.ManualRegex)
+            {
+                FilenameMode = FilenameRuleMode.ManualRegex;
+            }
+        }
+    }
+
+    public bool IsManualModeSelected
+    {
+        get => FilenameMode == FilenameRuleMode.ManualRegex;
+        set => IsAutoModeSelected = !value;
+    }
+
+    partial void OnFilenameModeChanged(FilenameRuleMode value)
+    {
+        if (value == FilenameRuleMode.ManualRegex)
+        {
+            SchemaVersion = Math.Max(SchemaVersion, ImportProfile.SchemaVersionV3);
+        }
+        else if (Mode == ImportProfileEditorMode.Create)
+        {
+            SchemaVersion = FilenameRulesRequiresV2() ? ImportProfile.SchemaVersionV2 : ImportProfile.SchemaVersionV1;
+        }
+
+        ManualMode?.CancelPendingPreview();
+        ManualMode?.CancelBatchValidation();
+        ManualMode?.RefreshSummary();
+        InvalidateValidationResults();
+        RefreshFilenameIdentificationPreview();
+    }
+
+    public void NotifyManualRulesChanged()
+    {
+        InvalidateValidationResults();
+        RefreshFilenameIdentificationPreview();
+    }
 
     // Each character in this string is a segment delimiter (e.g. "_" or "._").
     [ObservableProperty]
@@ -731,18 +789,23 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
             }
         }
 
+        var isManual = FilenameMode == FilenameRuleMode.ManualRegex;
+        var resolvedSchema = isManual
+            ? Math.Max(SchemaVersion, ImportProfile.SchemaVersionV3)
+            : Math.Max(SchemaVersion, FilenameRulesRequiresV2() ? ImportProfile.SchemaVersionV2 : ImportProfile.SchemaVersionV1);
+
         return new ImportProfile
         {
             Id = ProfileId,
             Name = ProfileName,
-            SchemaVersion = Math.Max(SchemaVersion, FilenameRulesRequiresV2() ? ImportProfile.SchemaVersionV2 : ImportProfile.SchemaVersionV1),
+            SchemaVersion = resolvedSchema,
             FilenameRules = new FilenameRuleSet
             {
                 AcceptedExtensions = AcceptedExtensions.ToArray(),
                 Mode = FilenameMode,
                 SegmentDelimiters = delimiters,
-                LotId = LotIdField.ToModel()!,
-                TestStage = TestStageField.ToModel()!,
+                LotId = LotIdField.ToModel() ?? new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 0 },
+                TestStage = TestStageField.ToModel() ?? new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 1 },
                 Retest = new FilenameRetestRule
                 {
                     RoleField = RetestRoleField.ToModel(),
@@ -753,7 +816,8 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
                 },
                 FilePart = FilePartField.ToModel(),
                 AdvancedRegexPattern = string.IsNullOrWhiteSpace(AdvancedRegexPattern) ? null : AdvancedRegexPattern,
-                RetestStageMappings = RetestStageMappings
+                RetestStageMappings = isManual ? ManualMode.BuildStageMappings() : RetestStageMappings,
+                ManualRules = isManual ? ManualMode.BuildManualRules() : null
             },
             StructureRules = new DatalogStructureRuleSet
             {
@@ -1044,6 +1108,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
     public void Dispose()
     {
         VisualMapping.Dispose();
+        ManualMode.Dispose();
         Preview.PropertyChanged -= OnPreviewPropertyChanged;
         Preview.Dispose();
     }
@@ -1192,7 +1257,10 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
                     or nameof(ConfigurationStatusText) or nameof(HasObservedSampleBins) or nameof(SampleValidationStatusText)
                     or nameof(NewExtensionText) or nameof(NewGoodBinText) or nameof(NewNonRetestFailBinText)
                     or nameof(NewMissingMarkerText)
-                    or nameof(IsStructuredMode) or nameof(IsRegexMode) or nameof(ShowCustomDelimiter)
+                    or nameof(IsStructuredMode) or nameof(IsRegexMode) or nameof(IsManualRegexMode)
+                    or nameof(IsAutoModeSelected) or nameof(IsManualModeSelected)
+                    or nameof(IsOriginalSampleRequired) or nameof(SchemaVersionText)
+                    or nameof(ShowCustomDelimiter)
                     or nameof(IsManualSettingsExpanded) or nameof(SchemaVersion)
                     or nameof(HasV2Capabilities) or nameof(ManualV2SummaryText)
                     => DraftChangeImpact.None,
@@ -1333,6 +1401,7 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         AdvancedRegexPattern = string.Empty;
         AllowUnnumberedRegexRetest = null;
         RetestStageMappings = null;
+        ManualMode.ResetDefaults();
 
         DelimiterPreset = DelimiterPreset.Comma;
         HeaderRow.Kind = RowMatchKind.FixedRowIndex;
@@ -1374,7 +1443,12 @@ public sealed partial class ImportProfileBuilderViewModel : ObservableObject, ID
         AdvancedRegexPattern = profile.FilenameRules.AdvancedRegexPattern ?? string.Empty;
         AllowUnnumberedRegexRetest = profile.FilenameRules.Retest.AllowUnnumberedRegexRetest;
         RetestStageMappings = profile.FilenameRules.RetestStageMappings?.ToArray();
-        SchemaVersion = Math.Max(profile.SchemaVersion, FilenameRulesRequiresV2() ? ImportProfile.SchemaVersionV2 : ImportProfile.SchemaVersionV1);
+        ManualMode.LoadFromRuleSet(profile.FilenameRules);
+        SchemaVersion = Math.Max(
+            profile.SchemaVersion,
+            profile.RequiresSchemaV3()
+                ? ImportProfile.SchemaVersionV3
+                : (FilenameRulesRequiresV2() ? ImportProfile.SchemaVersionV2 : ImportProfile.SchemaVersionV1));
 
         LoadDelimiter(profile.StructureRules.Delimiter);
         HeaderRow.LoadFrom(profile.StructureRules.HeaderRow);
