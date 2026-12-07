@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using YAT.Application.Abstractions.Persistence;
 using YAT.Application.Features.Projects.CreateProject;
 using YAT.Application.Features.Worksheets.CreateWorksheet;
@@ -240,15 +241,25 @@ public sealed class ProjectWorkspace : IDisposable
         session is null ? Task.CompletedTask : Task.Run(() => Retire(session), CancellationToken.None);
 
     // Disposes a session that is no longer current, then deletes its storage if it was temporary. Cleanup failures of
-    // temporary storage are ignored: the project is already closed and nothing references its files any more.
-    private static void Retire(ProjectSession? session)
+    // disposal or temporary storage are isolated and traced so they never destabilize an already-published session;
+    // temporary storage is not deleted if connection disposal safety is uncertain.
+    internal static void Retire(ProjectSession? session)
     {
         if (session is null)
         {
             return;
         }
 
-        session.Dispose();
+        try
+        {
+            session.Dispose();
+        }
+        catch (Exception exception)
+        {
+            Trace.TraceError($"Retiring previous project session failed during disposal: {exception}");
+            return;
+        }
+
         if (session.Database is { IsTemporary: true } database)
         {
             try
@@ -257,6 +268,7 @@ public sealed class ProjectWorkspace : IDisposable
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
+                Trace.TraceError($"Deleting temporary project storage failed after retirement: {exception}");
             }
         }
     }

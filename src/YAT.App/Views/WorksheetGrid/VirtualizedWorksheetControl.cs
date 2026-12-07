@@ -198,18 +198,8 @@ internal sealed class VirtualizedWorksheetCanvas : Control, IDisposable
 
     public void Attach(MainWindowViewModel? viewModel, IWorksheetViewportDataProvider? dataProvider)
     {
-        if (_viewModel is not null)
-        {
-            _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
-        }
+        DetachSources();
 
-        if (_dataProvider is not null)
-        {
-            _dataProvider.ViewportDataChanged -= OnViewportDataChanged;
-        }
-
-        _headerDrag.End();
-        _resizingColumn = null;
         if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
         {
             ContextMenu = null;
@@ -232,6 +222,24 @@ internal sealed class VirtualizedWorksheetCanvas : Control, IDisposable
         SyncSelectionFromViewModel();
         RequestVisibleColumnsForCurrentViewport();
         InvalidateVisual();
+    }
+
+    private void DetachSources()
+    {
+        if (_viewModel is not null)
+        {
+            _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+            _viewModel = null;
+        }
+
+        if (_dataProvider is not null)
+        {
+            _dataProvider.ViewportDataChanged -= OnViewportDataChanged;
+            _dataProvider = null;
+        }
+
+        _headerDrag.End();
+        _resizingColumn = null;
     }
 
     private void OnContextRequested(object? sender, ContextRequestedEventArgs e)
@@ -507,7 +515,7 @@ internal sealed class VirtualizedWorksheetCanvas : Control, IDisposable
         }
 
         _disposed = true;
-        Attach(null, null);
+        DetachSources();
         ReleaseRenderer();
     }
 

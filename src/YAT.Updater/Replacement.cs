@@ -62,6 +62,12 @@ internal sealed class Replacement
     // Test seam: called once the installation is committed, before its cleanup.
     internal Action? AfterCommit { get; init; }
 
+    internal int CleanupAttempts { get; init; } = 5;
+
+    internal TimeSpan CleanupDelay { get; init; } = TimeSpan.FromMilliseconds(50);
+
+    internal Action<string>? BeforeDeleteDirectory { get; init; }
+
     private string JournalPath => ReleaseInstallation.JournalPath(_installation);
 
     private string BackupFolder => ReleaseInstallation.BackupFolder(_installation);
@@ -215,7 +221,7 @@ internal sealed class Replacement
         }
 
         // The old release is back. The staging folder and the (now empty) backup go; the journal last.
-        StagedRelease.Remove(ReleaseInstallation.StagingFolder(_installation, journal.To));
+        StagedRelease.Remove(ReleaseInstallation.StagingFolder(_installation, journal.To), _log);
         if (Directory.Exists(BackupFolder) && Directory.EnumerateFiles(BackupFolder, "*", SearchOption.AllDirectories).Any())
         {
             _log.Write("Rollback left files in the backup folder; they are kept.");
@@ -289,7 +295,7 @@ internal sealed class Replacement
         try
         {
             DeleteTree(BackupFolder);
-            StagedRelease.Remove(ReleaseInstallation.StagingFolder(_installation, journal.To));
+            StagedRelease.Remove(ReleaseInstallation.StagingFolder(_installation, journal.To), _log);
             foreach (var move in journal.Moves.Where(move => move.Kind == MoveKind.Backup))
             {
                 var parts = move.Path.Split('/');
@@ -490,6 +496,18 @@ internal sealed class Replacement
             return;
         }
 
-        Directory.Delete(folder, recursive: true);
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                BeforeDeleteDirectory?.Invoke(folder);
+                Directory.Delete(folder, recursive: true);
+                return;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && attempt < CleanupAttempts && Directory.Exists(folder))
+            {
+                Thread.Sleep(CleanupDelay);
+            }
+        }
     }
 }

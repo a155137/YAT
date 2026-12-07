@@ -99,8 +99,8 @@ internal sealed class StagedRelease
     }
 
     // The staging folder of a version, removed (it is the updater's own; nothing else is ever in it) - and the folder of
-    // staging folders with it when no other is left.
-    public static void Remove(string folder)
+    // staging folders with it when no other is left. Retries briefly on transient handle locks.
+    public static void Remove(string folder, UpdaterLog? log = null)
     {
         try
         {
@@ -112,7 +112,7 @@ internal sealed class StagedRelease
                     return;
                 }
 
-                Directory.Delete(folder, recursive: true);
+                DeleteDirectoryWithRetry(folder);
             }
 
             var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(folder));
@@ -121,12 +121,47 @@ internal sealed class StagedRelease
                 var parentInfo = new DirectoryInfo(parent);
                 if (parentInfo.LinkTarget is null && !parentInfo.Attributes.HasFlag(FileAttributes.ReparsePoint) && !Directory.EnumerateFileSystemEntries(parent).Any())
                 {
-                    Directory.Delete(parent);
+                    DeleteEmptyDirectoryWithRetry(parent);
                 }
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
+            log?.Write($"Cleanup of '{folder}' did not finish: {exception.Message}");
+        }
+    }
+
+    private static void DeleteDirectoryWithRetry(string folder)
+    {
+        const int attempts = 5;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                Directory.Delete(folder, recursive: true);
+                return;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && attempt < attempts && Directory.Exists(folder))
+            {
+                Thread.Sleep(50);
+            }
+        }
+    }
+
+    private static void DeleteEmptyDirectoryWithRetry(string folder)
+    {
+        const int attempts = 5;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                Directory.Delete(folder);
+                return;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException && attempt < attempts && Directory.Exists(folder))
+            {
+                Thread.Sleep(50);
+            }
         }
     }
 

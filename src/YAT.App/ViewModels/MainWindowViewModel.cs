@@ -1071,7 +1071,10 @@ public partial class MainWindowViewModel : ViewModelBase
                 ClearColumnSelection();
 
                 // Show the result once: grid columns, row count and the first page, all re-read from storage.
-                await ReloadGridFromFirstPageAsync();
+                await ReloadGridFromFirstPageAsync(
+                    deletedColumnIds.Length == 1
+                        ? "The column was deleted, but the worksheet view could not be refreshed."
+                        : "The columns were deleted, but the worksheet view could not be refreshed.");
             }
         }
         catch (OperationCanceledException) when (!persisted)
@@ -1080,6 +1083,11 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         catch (OperationCanceledException)
         {
+            if (ReferenceEquals(SelectedWorksheetColumns, columns))
+            {
+                ClearGridMetadata();
+            }
+
             ErrorMessage = deletedColumnIds.Length == 1
                 ? "The column was deleted, but refreshing the worksheet view was canceled."
                 : "The columns were deleted, but refreshing the worksheet view was canceled.";
@@ -1090,6 +1098,11 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         catch (ProjectStorageException ex)
         {
+            if (persisted && ReferenceEquals(SelectedWorksheetColumns, columns))
+            {
+                ClearGridMetadata();
+            }
+
             ErrorMessage = persisted
                 ? (deletedColumnIds.Length == 1
                     ? "The column was deleted, but the worksheet view could not be refreshed."
@@ -1102,6 +1115,11 @@ public partial class MainWindowViewModel : ViewModelBase
         }
         catch (RawDataStorageException)
         {
+            if (persisted && ReferenceEquals(SelectedWorksheetColumns, columns))
+            {
+                ClearGridMetadata();
+            }
+
             // Storage details stay out of the UI.
             ErrorMessage = persisted
                 ? (deletedColumnIds.Length == 1

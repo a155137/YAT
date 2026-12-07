@@ -515,6 +515,67 @@ public sealed class InstallTests : IDisposable
     }
 
     [Fact]
+    public void F02_DeleteTree_TransientDeletionFailure_RetriesAndCleansDirectory()
+    {
+        var backupDir = ReleaseInstallation.BackupFolder(_sandbox.Installation);
+        Directory.CreateDirectory(backupDir);
+        File.WriteAllBytes(Path.Combine(backupDir, "transient.txt"), Bytes("temp"));
+
+        var attempts = 0;
+        var replacement = new Replacement(_sandbox.Installation, _sandbox.Log, QuickMover, _host.FileVersionOf)
+        {
+            CleanupAttempts = 4,
+            CleanupDelay = TimeSpan.FromMilliseconds(5),
+            BeforeDeleteDirectory = _ =>
+            {
+                attempts++;
+                if (attempts < 3)
+                {
+                    throw new IOException("Simulated transient directory lock.");
+                }
+            }
+        };
+
+        replacement.DeleteTree(backupDir);
+
+        Assert.Equal(3, attempts);
+        Assert.False(Directory.Exists(backupDir));
+    }
+
+    [Fact]
+    public void F02_Rollback_PersistentCleanupFailure_LogsFailure_AndPreservesOldRelease()
+    {
+        var moves = MoveCount();
+        using var sandbox = new InstallTests();
+        var attempts = 0;
+        var replacement = new Replacement(sandbox._sandbox.Installation, sandbox._sandbox.Log, QuickMover, sandbox._host.FileVersionOf)
+        {
+            CleanupAttempts = 3,
+            CleanupDelay = TimeSpan.FromMilliseconds(5),
+            BeforeMove = (index, _) =>
+            {
+                if (index == moves - 2)
+                {
+                    throw new IOException("Simulated move failure.");
+                }
+            },
+            BeforeDeleteDirectory = _ =>
+            {
+                attempts++;
+                throw new IOException("Simulated persistent directory lock.");
+            }
+        };
+
+        var plan = InstallPlan.Create(InstalledRelease.Read(sandbox._sandbox.Installation, V2), StagedRelease.Prepare(sandbox._sandbox.Installation, sandbox._sandbox.Updates, V3, sandbox._sandbox.Log), sandbox._sandbox.Log);
+        var ex = Assert.Throws<InstallFailedException>(() => replacement.Install(plan, StagedRelease.Prepare(sandbox._sandbox.Installation, sandbox._sandbox.Updates, V3, sandbox._sandbox.Log)));
+
+        Assert.True(ex.Restored);
+        Assert.Equal(3, attempts);
+        sandbox.AssertOld();
+        Assert.Contains(sandbox._sandbox.Lines, line => line.Contains("Cleanup after the rollback did not finish", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void AnUnreadableJournalIsKeptAndReported()
     {
         Directory.CreateDirectory(WorkFolder);

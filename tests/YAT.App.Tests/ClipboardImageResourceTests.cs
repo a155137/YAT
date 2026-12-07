@@ -6,6 +6,7 @@ using YAT.app.Clipboard;
 
 namespace YAT.App.Tests;
 
+[Collection(AvaloniaDispatcherCollection.Name)]
 public sealed class ClipboardImageResourceTests
 {
     private static readonly Lock InitLock = new();

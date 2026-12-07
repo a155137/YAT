@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using YAT.Application.Abstractions.Persistence;
 using YAT.Application.Analyses;
 using YAT.Application.Exceptions;
@@ -194,14 +195,7 @@ public sealed class MainWindowSession
                 cancellationToken),
             cancellationToken);
 
-        try
-        {
-            ProjectModified?.Invoke(this, EventArgs.Empty);
-        }
-        catch (Exception ex) when (onPostCommitNotificationError is not null)
-        {
-            onPostCommitNotificationError(ex);
-        }
+        NotifyProjectModified(onPostCommitNotificationError);
 
         return committed;
     }
@@ -217,27 +211,29 @@ public sealed class MainWindowSession
         IProgress<FtImportProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        Exception? notificationError = null;
+        List<Exception>? notificationErrors = null;
         var result = await _ftStreamingImport.ImportAsync(
             (name, cols, writeRows, ct) => CreateWorksheetWithStreamingDataCoreAsync(
                 name,
                 cols,
                 writeRows,
-                ex => notificationError = ex,
+                ex => (notificationErrors ??= []).Add(ex),
                 ct),
             worksheetName,
             preparedPlan,
             progress,
             cancellationToken);
 
-        if (result.IsSuccess && notificationError is not null)
+        if (result.IsSuccess && notificationErrors is { Count: > 0 })
         {
-            var warning = new FtImportDiagnostic(
-                FtImportDiagnosticSeverity.Warning,
-                FtImportDiagnosticCode.ProgressObserverFailed,
-                $"Post-commit ProjectModified handler threw {notificationError.GetType().Name}: {notificationError.Message}");
-            var warnings = result.Warnings.Concat([warning]).ToArray();
-            var all = result.AllDiagnostics.Concat([warning]).ToArray();
+            var extraWarnings = notificationErrors
+                .Select(notificationError => new FtImportDiagnostic(
+                    FtImportDiagnosticSeverity.Warning,
+                    FtImportDiagnosticCode.ProgressObserverFailed,
+                    $"Post-commit ProjectModified handler threw {notificationError.GetType().Name}: {notificationError.Message}"))
+                .ToArray();
+            var warnings = result.Warnings.Concat(extraWarnings).ToArray();
+            var all = result.AllDiagnostics.Concat(extraWarnings).ToArray();
             return result with
             {
                 Warnings = Array.AsReadOnly(warnings),
@@ -390,11 +386,34 @@ public sealed class MainWindowSession
     }
 
     // An operation that changes the project: ProjectModified is raised once it has completed successfully.
+    // Individual subscriber exceptions are isolated so later subscribers still run and committed results are preserved.
     private async Task<T> RunModifyingAsync<T>(Func<Task<T>> operation, CancellationToken cancellationToken)
     {
         var result = await RunExclusiveAsync(operation, cancellationToken);
-        ProjectModified?.Invoke(this, EventArgs.Empty);
+        NotifyProjectModified();
         return result;
+    }
+
+    private void NotifyProjectModified(Action<Exception>? onNotificationError = null)
+    {
+        var handlers = ProjectModified;
+        if (handlers is null)
+        {
+            return;
+        }
+
+        foreach (var handler in handlers.GetInvocationList().Cast<EventHandler>())
+        {
+            try
+            {
+                handler(this, EventArgs.Empty);
+            }
+            catch (Exception ex)
+            {
+                Trace.TraceError($"Post-commit ProjectModified handler threw {ex.GetType().Name}: {ex.Message}");
+                onNotificationError?.Invoke(ex);
+            }
+        }
     }
 
     // 0 for a worksheet without columns, otherwise one past the highest existing index.
