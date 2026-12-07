@@ -87,13 +87,23 @@ public sealed record FilenameCandidateGenerationResult(
         new(false, [], errorMessage, diagnostics ?? []);
 }
 
+public enum BatchFilenameOutcome
+{
+    Matched,
+    Unmatched,
+    Ambiguous,
+    Error
+}
+
 public sealed record BatchFilenameValidationItem(
     string FileName,
     string? ExpectedLotId = null,
     string? ExpectedTestStage = null,
     FtTestRole? ExpectedRetestRole = null,
     int? ExpectedRetestRound = null,
-    int? ExpectedFilePart = null);
+    int? ExpectedFilePart = null,
+    bool CheckExpectedRetestRoundNull = false,
+    bool CheckExpectedFilePartNull = false);
 
 public sealed record BatchFilenameValidationEntry(
     string FileName,
@@ -107,7 +117,11 @@ public sealed record BatchFilenameValidationEntry(
     string? Diagnostic,
     bool HasExpectedValues,
     bool? ExpectedValuesMatched,
-    IReadOnlyList<string> Mismatches);
+    IReadOnlyList<string> Mismatches,
+    BatchFilenameOutcome Outcome = BatchFilenameOutcome.Matched,
+    FilenameRuleDiagnosticRef? MatchedRule = null,
+    IReadOnlyList<FilenameRuleDiagnosticRef>? ConflictingRules = null,
+    IReadOnlyList<string>? Warnings = null);
 
 public sealed record BatchFilenameValidationResult(
     int TotalCount,
@@ -116,4 +130,8 @@ public sealed record BatchFilenameValidationResult(
     int ExpectedCheckedCount,
     int ExpectedMatchedCount,
     int ExpectedMismatchedCount,
-    IReadOnlyList<BatchFilenameValidationEntry> Entries);
+    IReadOnlyList<BatchFilenameValidationEntry> Entries,
+    int UnmatchedCount = 0,
+    int AmbiguousCount = 0,
+    int ErrorCount = 0,
+    IReadOnlyList<string>? SemanticWarnings = null);
