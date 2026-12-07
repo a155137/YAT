@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using YAT.Application.ImportProfiles;
@@ -33,15 +34,27 @@ public enum FilenameMatchErrorCode
     PatternMismatch
 }
 
+public sealed record FilenameRuleDiagnosticRef(string Id, string Name);
+
 public sealed record FilenameMatchResult(
     bool IsSuccess,
     MatchedDatalogFilename? Value,
     FilenameMatchErrorCode? ErrorCode,
-    string? ErrorMessage)
+    string? ErrorMessage,
+    FilenameRuleDiagnosticRef? MatchedRule = null,
+    IReadOnlyList<FilenameRuleDiagnosticRef>? ConflictingRules = null)
 {
-    public static FilenameMatchResult Success(MatchedDatalogFilename value) => new(true, value, null, null);
+    public static FilenameMatchResult Success(
+        MatchedDatalogFilename value,
+        FilenameRuleDiagnosticRef? matchedRule = null) =>
+        new(true, value, null, null, matchedRule, null);
 
-    public static FilenameMatchResult Failure(FilenameMatchErrorCode code, string message) => new(false, null, code, message);
+    public static FilenameMatchResult Failure(
+        FilenameMatchErrorCode code,
+        string message,
+        FilenameRuleDiagnosticRef? matchedRule = null,
+        IReadOnlyList<FilenameRuleDiagnosticRef>? conflictingRules = null) =>
+        new(false, null, code, message, matchedRule, conflictingRules);
 }
 
 public sealed record FilenameSegmentBreakdown(
@@ -54,23 +67,33 @@ public sealed record FilenameSegmentBreakdown(
 // Contains no OSAT-specific hardcoded rules.
 public sealed class FilenameRuleMatcher
 {
+    private const int MaxCachedRegexCount = 256;
     private static readonly TimeSpan DefaultRegexTimeout = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan DefaultPerFilenameBudget = TimeSpan.FromSeconds(1);
     private readonly ImportProfileValidator _validator = new();
     private readonly TimeSpan _regexTimeout;
+    private readonly TimeSpan _perFilenameBudget;
+    private readonly Lock _regexCacheLock = new();
+    private readonly Dictionary<(string Pattern, RegexOptions Options), Regex> _regexCache = new();
 
     public FilenameRuleMatcher()
-        : this(DefaultRegexTimeout)
+        : this(DefaultRegexTimeout, DefaultPerFilenameBudget)
     {
     }
 
-    public FilenameRuleMatcher(TimeSpan regexTimeout)
+    public FilenameRuleMatcher(TimeSpan regexTimeout, TimeSpan? perFilenameBudget = null)
     {
         _regexTimeout = regexTimeout;
+        _perFilenameBudget = perFilenameBudget ?? DefaultPerFilenameBudget;
     }
 
-    public FilenameMatchResult Match(ImportProfile profile, string fileNameOrPath)
+    public FilenameMatchResult Match(ImportProfile profile, string fileNameOrPath) =>
+        MatchWithCancellation(profile, fileNameOrPath, CancellationToken.None);
+
+    public FilenameMatchResult MatchWithCancellation(ImportProfile profile, string fileNameOrPath, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(profile);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var validation = _validator.Validate(profile);
         if (!validation.IsValid)
@@ -107,9 +130,12 @@ public sealed class FilenameRuleMatcher
         }
 
         var isSchemaV2 = profile.SchemaVersion >= ImportProfile.SchemaVersionV2;
-        return rules.Mode == FilenameRuleMode.Regex
-            ? MatchRegex(fileName, stem, matchedExt, rules, isSchemaV2)
-            : MatchStructured(fileName, stem, matchedExt, rules, isSchemaV2);
+        return rules.Mode switch
+        {
+            FilenameRuleMode.ManualRegex => MatchManualRegex(fileName, matchedExt, rules, cancellationToken),
+            FilenameRuleMode.Regex => MatchRegex(fileName, stem, matchedExt, rules, isSchemaV2),
+            _ => MatchStructured(fileName, stem, matchedExt, rules, isSchemaV2)
+        };
     }
 
     public FilenameSegmentBreakdown ExtractSegments(
@@ -547,6 +573,229 @@ public sealed class FilenameRuleMatcher
             role,
             retestRound,
             filePart));
+    }
+
+    private FilenameMatchResult MatchManualRegex(
+        string fileName,
+        string matchedExt,
+        FilenameRuleSet rules,
+        CancellationToken cancellationToken)
+    {
+        var enabledRules = rules.ManualRules!.Where(r => r.IsEnabled).ToArray();
+        var budgetStopwatch = Stopwatch.StartNew();
+        var matches = new List<(ManualFilenameRule Rule, Match Match)>();
+
+        foreach (var rule in enabledRules)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (budgetStopwatch.Elapsed >= _perFilenameBudget)
+            {
+                return FilenameMatchResult.Failure(
+                    FilenameMatchErrorCode.RegexTimeout,
+                    $"Filename '{fileName}' exceeded the overall manual rule evaluation budget.",
+                    new FilenameRuleDiagnosticRef(rule.Id, rule.Name));
+            }
+
+            var options = RegexOptions.CultureInvariant | (rule.IgnoreCase ? RegexOptions.IgnoreCase : RegexOptions.None);
+            var regex = GetOrCreateFullStringRegex(rule.Pattern, options);
+
+            try
+            {
+                var match = regex.Match(fileName);
+                if (budgetStopwatch.Elapsed >= _perFilenameBudget)
+                {
+                    return FilenameMatchResult.Failure(
+                        FilenameMatchErrorCode.RegexTimeout,
+                        $"Filename '{fileName}' exceeded the overall manual rule evaluation budget.",
+                        new FilenameRuleDiagnosticRef(rule.Id, rule.Name));
+                }
+
+                if (match.Success)
+                {
+                    matches.Add((rule, match));
+                }
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                return FilenameMatchResult.Failure(
+                    FilenameMatchErrorCode.RegexTimeout,
+                    $"Manual rule '{rule.Name}' ({rule.Id}) timed out while evaluating '{fileName}'.",
+                    new FilenameRuleDiagnosticRef(rule.Id, rule.Name));
+            }
+        }
+
+        if (matches.Count == 0)
+        {
+            return FilenameMatchResult.Failure(
+                FilenameMatchErrorCode.PatternMismatch,
+                $"Filename '{fileName}' did not match any enabled manual rule.");
+        }
+
+        if (matches.Count > 1)
+        {
+            var conflicts = matches
+                .Select(m => new FilenameRuleDiagnosticRef(m.Rule.Id, m.Rule.Name))
+                .ToArray();
+            var conflictDesc = string.Join(", ", conflicts.Select(c => $"{c.Name} ({c.Id})"));
+            return FilenameMatchResult.Failure(
+                FilenameMatchErrorCode.AmbiguousMatch,
+                $"Filename '{fileName}' matched multiple manual rules: {conflictDesc}.",
+                conflictingRules: conflicts);
+        }
+
+        var (matchedRule, matched) = matches[0];
+        var ruleRef = new FilenameRuleDiagnosticRef(matchedRule.Id, matchedRule.Name);
+
+        if (!TryExtractStrictManualGroup(matched, "lot_id", ruleRef, required: true, out var lotId, out var lotError))
+        {
+            return lotError!;
+        }
+
+        string testStage;
+        if (matchedRule.FixedTestStage is not null)
+        {
+            testStage = matchedRule.FixedTestStage;
+        }
+        else
+        {
+            if (!TryExtractStrictManualGroup(matched, "test_stage", ruleRef, required: true, out var capturedStage, out var stageError))
+            {
+                return stageError!;
+            }
+
+            testStage = capturedStage!;
+        }
+
+        int? filePart = null;
+        if (!TryExtractStrictManualGroup(matched, "file_part", ruleRef, required: false, out var partText, out var partExtractError))
+        {
+            return partExtractError!;
+        }
+
+        if (partText is not null)
+        {
+            if (!TryParsePositiveInt(partText, "file_part", out var parsedPart, out var partNumError))
+            {
+                return partNumError! with { MatchedRule = ruleRef };
+            }
+
+            filePart = parsedPart;
+        }
+
+        FtTestRole role;
+        int? retestRound = null;
+        if (matchedRule.Role == ManualFilenameRuleRole.Original)
+        {
+            role = FtTestRole.Original;
+        }
+        else
+        {
+            role = FtTestRole.Retest;
+            if (matchedRule.RetestSemantics == ManualRetestSemantics.Numbered)
+            {
+                if (!TryExtractStrictManualGroup(matched, "retest_round", ruleRef, required: true, out var roundText, out var roundExtractError))
+                {
+                    return roundExtractError!;
+                }
+
+                if (!TryParsePositiveInt(roundText!, "retest_round", out var parsedRound, out var roundNumError))
+                {
+                    return roundNumError! with { MatchedRule = ruleRef };
+                }
+
+                retestRound = parsedRound;
+            }
+        }
+
+        var canonicalStage = ApplyRetestStageMapping(testStage, role, isSchemaV2: true, rules.RetestStageMappings);
+
+        return FilenameMatchResult.Success(
+            new MatchedDatalogFilename(
+                fileName,
+                matchedExt,
+                lotId!,
+                canonicalStage,
+                role,
+                retestRound,
+                filePart),
+            ruleRef);
+    }
+
+    internal static string BuildFullStringPattern(string pattern) => $@"\A(?:{pattern})\z";
+
+    private Regex GetOrCreateFullStringRegex(string pattern, RegexOptions options)
+    {
+        var key = (pattern, options);
+        lock (_regexCacheLock)
+        {
+            if (_regexCache.TryGetValue(key, out var cached))
+            {
+                return cached;
+            }
+        }
+
+        var compiled = new Regex(BuildFullStringPattern(pattern), options, _regexTimeout);
+        lock (_regexCacheLock)
+        {
+            if (_regexCache.Count >= MaxCachedRegexCount)
+            {
+                _regexCache.Clear();
+            }
+
+            _regexCache[key] = compiled;
+        }
+
+        return compiled;
+    }
+
+    private static bool TryExtractStrictManualGroup(
+        Match match,
+        string groupName,
+        FilenameRuleDiagnosticRef ruleRef,
+        bool required,
+        out string? value,
+        out FilenameMatchResult? error)
+    {
+        value = null;
+        error = null;
+
+        var group = match.Groups[groupName];
+        if (!group.Success || string.IsNullOrEmpty(group.Value))
+        {
+            if (!required)
+            {
+                return true;
+            }
+
+            error = FilenameMatchResult.Failure(
+                FilenameMatchErrorCode.FieldExtractionFailed,
+                $"Manual rule '{ruleRef.Name}' ({ruleRef.Id}) did not capture a non-empty '{groupName}' group.",
+                ruleRef);
+            return false;
+        }
+
+        if (group.Captures.Count > 1)
+        {
+            error = FilenameMatchResult.Failure(
+                FilenameMatchErrorCode.AmbiguousMatch,
+                $"Manual rule '{ruleRef.Name}' ({ruleRef.Id}) captured '{groupName}' multiple times ({group.Captures.Count}).",
+                ruleRef);
+            return false;
+        }
+
+        var captured = group.Value;
+        if (string.IsNullOrWhiteSpace(captured)
+            || !string.Equals(captured, captured.Trim(), StringComparison.Ordinal))
+        {
+            error = FilenameMatchResult.Failure(
+                FilenameMatchErrorCode.FieldExtractionFailed,
+                $"Manual rule '{ruleRef.Name}' ({ruleRef.Id}) captured invalid or untrimmed whitespace in '{groupName}'.",
+                ruleRef);
+            return false;
+        }
+
+        value = captured;
+        return true;
     }
 
     public static string ApplyRetestStageMapping(

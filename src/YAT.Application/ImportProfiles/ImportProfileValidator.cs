@@ -306,7 +306,7 @@ public sealed class ImportProfileValidator
                 try
                 {
                     var options = RegexOptions.CultureInvariant | (rule.IgnoreCase ? RegexOptions.IgnoreCase : RegexOptions.None);
-                    var regex = new Regex(rule.Pattern, options, RegexValidationTimeout);
+                    var regex = new Regex(FtImport.FilenameRuleMatcher.BuildFullStringPattern(rule.Pattern), options, RegexValidationTimeout);
                     var groupNames = new HashSet<string>(regex.GetGroupNames(), StringComparer.Ordinal);
                     if (!groupNames.Contains("lot_id"))
                     {

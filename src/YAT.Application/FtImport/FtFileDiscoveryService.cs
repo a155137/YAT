@@ -232,7 +232,7 @@ public sealed class FtFileDiscoveryService
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var matchResult = _matcher.Match(snapshot, candidate.FullPath);
+            var matchResult = _matcher.MatchWithCancellation(snapshot, candidate.FullPath, cancellationToken);
             if (matchResult.IsSuccess && matchResult.Value is { } matched)
             {
                 var logicalKey = new FtLogicalFileKey(
@@ -285,7 +285,8 @@ public sealed class FtFileDiscoveryService
                     Match: null,
                     LogicalKey: null,
                     HasLogicalCollision: false,
-                    IdentificationDiagnostic: diag));
+                    IdentificationDiagnostic: diag,
+                    MatchErrorCode: matchResult.ErrorCode));
             }
         }
 

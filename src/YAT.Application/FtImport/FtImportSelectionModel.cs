@@ -198,6 +198,23 @@ public sealed class FtImportSelectionModel
                 SourcePath: unresolved.SourcePath));
         }
 
+        // In ManualRegex mode, reject severe matching errors (AmbiguousMatch, RegexTimeout, FieldExtractionFailed, InvalidNumericField)
+        // even when the affected file is unselected, so it cannot be silently omitted from an incomplete import plan.
+        if (Discovery.ProfileSnapshot.FilenameRules.Mode == FilenameRuleMode.ManualRegex)
+        {
+            foreach (var severe in Discovery.Files.Where(f =>
+                !f.IsIdentified
+                && !_selectedFileIds.Contains(f.Id)
+                && IsSevereMatchError(f.MatchErrorCode)))
+            {
+                errors.Add(new FtImportDiagnostic(
+                    FtImportDiagnosticSeverity.Error,
+                    FtImportDiagnosticCode.FilenameMatchFailed,
+                    $"Affected file '{severe.FileName}' failed with severe matching error ({severe.MatchErrorCode}): {severe.IdentificationDiagnostic?.Message ?? "Filename rule match failed."}",
+                    SourcePath: severe.SourcePath));
+            }
+        }
+
         var identifiedSelected = selectedFiles.Where(f => f.IsIdentified && f.Match is not null).ToList();
 
         // Reject unresolved logical file collisions within the selected subset.
@@ -441,6 +458,12 @@ public sealed class FtImportSelectionModel
             Warnings: planDiagnostics,
             AllDiagnostics: planDiagnostics);
     }
+
+    private static bool IsSevereMatchError(FilenameMatchErrorCode? errorCode) =>
+        errorCode is FilenameMatchErrorCode.AmbiguousMatch
+            or FilenameMatchErrorCode.RegexTimeout
+            or FilenameMatchErrorCode.FieldExtractionFailed
+            or FilenameMatchErrorCode.InvalidNumericField;
 
     private FtSelectionState ComputeState(IReadOnlyList<FtDiscoveredFile> files)
     {

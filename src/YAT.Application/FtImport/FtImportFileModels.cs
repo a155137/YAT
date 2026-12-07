@@ -78,7 +78,8 @@ public sealed record FtDiscoveredFile(
     MatchedDatalogFilename? Match,
     FtLogicalFileKey? LogicalKey,
     bool HasLogicalCollision,
-    FtImportDiagnostic? IdentificationDiagnostic);
+    FtImportDiagnostic? IdentificationDiagnostic,
+    FilenameMatchErrorCode? MatchErrorCode = null);
 
 public sealed record FtRetestRoundGroup(
     int? RetestRound,
