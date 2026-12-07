@@ -262,12 +262,12 @@ public class StatisticsPanelRenderingTests
 
         using var bitmap = Render(model, theme: theme);
         var panelPixels = PixelsIn(bitmap, layout.StatisticsPanelArea).ToHashSet();
-        var legendPixels = PixelsIn(bitmap, layout.LegendArea).ToHashSet();
 
+        Assert.True(layout.MergedLegendWithStatistics);
+        Assert.True(layout.LegendArea.IsEmpty);
         for (var series = 0; series < 3; series++)
         {
             Assert.Contains(theme.SeriesColor(series), panelPixels);
-            Assert.Contains(theme.SeriesColor(series), legendPixels);
         }
     }
 

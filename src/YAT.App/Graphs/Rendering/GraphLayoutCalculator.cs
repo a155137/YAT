@@ -20,9 +20,36 @@ public static class GraphLayoutCalculator
 
     // The most of the content a legend may take (Task #044): of the width beside the plot, of the height above or below
     // it. A legend that needs more shows what fits and "… N more".
-    public const float MaximumLegendShareBeside = 0.35f;
+    public const float MaximumLegendShareBeside = 0.42f;
 
     public const float MaximumLegendShareAboveOrBelow = 0.3f;
+
+    // Returns true when a right-side legend and a grouped statistics panel represent the exact same series in the same
+    // order (matching SeriesIndex and Label), allowing them to share one color-coded statistics table.
+    public static bool CanMergeLegendWithStatistics(GraphRenderModel model)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        if (model.LegendPosition != GraphLegendPosition.Right
+            || model.Legend is not { } legend
+            || model.StatisticsPanel is not { IsGrouped: true } panel
+            || legend.Entries.Count != panel.Rows.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < legend.Entries.Count; i++)
+        {
+            var entry = legend.Entries[i];
+            var row = panel.Rows[i];
+            if (row.SeriesIndex != entry.SeriesIndex
+                || !string.Equals(entry.Label, row.Label, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     public static GraphLayout Calculate(SKRect canvas, GraphRenderModel model, GraphLayoutMetrics metrics)
     {
@@ -42,7 +69,8 @@ public static class GraphLayoutCalculator
             canvas.Bottom - metrics.OuterPadding);
 
         var titleHeight = HasText(model.Title) ? metrics.TitleHeight : 0f;
-        var legendWidth = model.Legend is null ? 0f : metrics.LegendWidth;
+        var merged = CanMergeLegendWithStatistics(model);
+        var legendWidth = (model.Legend is null || merged) ? 0f : metrics.LegendWidth;
 
         // The legend and the statistics panel share one column on the right, as wide as the wider of the two. The panel
         // is never dropped to make room: it is only kept from taking more than its share of the width, so on a narrow
@@ -66,7 +94,7 @@ public static class GraphLayoutCalculator
 
         // A legend on another side, or one its single column on the right cannot hold whole (Task #044), is arranged in
         // the room its side gives it. Every other layout below is the one a graph has always had.
-        if (model.Legend is { } legend
+        if (!merged && model.Legend is { } legend
             && NeedsArranging(model, legend, metrics, content, topBand, bottomBand, panelWidth))
         {
             return Arranged(
@@ -105,7 +133,10 @@ public static class GraphLayoutCalculator
             new SKRect(content.Left, plotArea.Top, plotArea.Left, plotArea.Bottom),
             legendArea,
             panelArea,
-            labelArea);
+            labelArea)
+        {
+            MergedLegendWithStatistics = merged
+        };
     }
 
     // The column right of the plot, as tall as the plot: the legend on top, the statistics panel below it.

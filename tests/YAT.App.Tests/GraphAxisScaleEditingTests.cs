@@ -103,7 +103,7 @@ public class GraphAxisScaleEditingTests
             }
         }
 
-        Assert.Contains(nowhere, entry => entry.What == "legend");
+        Assert.Contains(nowhere, entry => entry.What == (layout.MergedLegendWithStatistics ? "statistics" : "legend"));
         foreach (var (what, point) in nowhere)
         {
             Assert.True(GraphAxisHitTest.Find(axes, point) is null, $"{type}: the {what} at {point} picked an axis");

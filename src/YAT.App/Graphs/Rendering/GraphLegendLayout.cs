@@ -124,6 +124,27 @@ public static class GraphLegendLayout
 
         // Every column the entries need, as wide as its widest cell; then as many of them as the room's width holds.
         var needed = (count + perColumn - 1) / perColumn;
+        var effectiveCap = cellCap;
+        if (needed >= 2)
+        {
+            // When multiple columns are needed, allow compacting per-column width (down to 110px) so at least 2 columns
+            // can fit side by side when room permits, rather than truncating into 1 wide column.
+            var twoColumnShare = (innerWidth - ColumnGap) / 2f;
+            if (twoColumnShare >= 110f && twoColumnShare < effectiveCap)
+            {
+                var widestFirstCol = 0f;
+                for (var index = 0; index < Math.Min(perColumn, count); index++)
+                {
+                    widestFirstCol = Math.Max(widestFirstCol, CellWidth(labelWidths[index], cellCap));
+                }
+
+                if (widestFirstCol > twoColumnShare)
+                {
+                    effectiveCap = twoColumnShare;
+                }
+            }
+        }
+
         var widths = new List<float>(needed);
         var used = 0f;
         for (var column = 0; column < needed; column++)
@@ -132,7 +153,7 @@ public static class GraphLegendLayout
             var width = 0f;
             for (var index = first; index < Math.Min(first + perColumn, count); index++)
             {
-                width = Math.Max(width, CellWidth(labelWidths[index], cellCap));
+                width = Math.Max(width, CellWidth(labelWidths[index], effectiveCap));
             }
 
             var next = used + (column > 0 ? ColumnGap : 0) + width;

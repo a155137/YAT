@@ -316,16 +316,20 @@ public class GraphAppearanceTests
         using var image = Draw(built);
         var layout = Layout(built);
 
+        var swatchArea = layout.MergedLegendWithStatistics ? layout.StatisticsPanelArea : layout.LegendArea;
         foreach (var color in Three.Colors)
         {
-            Assert.True(CountOf(image, Skia(color), layout.LegendArea) > 20, $"{type}: legend swatch {color}");
+            if (!layout.LegendArea.IsEmpty)
+            {
+                Assert.True(CountOf(image, Skia(color), layout.LegendArea) > 20, $"{type}: legend swatch {color}");
+            }
             if (!layout.StatisticsPanelArea.IsEmpty)
             {
                 Assert.True(CountOf(image, Skia(color), layout.StatisticsPanelArea) > 20, $"{type}: statistics swatch {color}");
             }
         }
 
-        Assert.Equal(0, CountOf(image, GraphThemes.Light.SeriesColor(0), layout.LegendArea));
+        Assert.Equal(0, CountOf(image, GraphThemes.Light.SeriesColor(0), swatchArea));
     }
 
     // The palette changes colours only: series, their order, the legend and the statistics are the graph's.
@@ -391,7 +395,8 @@ public class GraphAppearanceTests
             // Around the plot, in its corners, in the legend's and the panel's boxes: the graph background.
             Assert.Equal(Skia(Navy), image.GetPixel(0, 0));
             Assert.Equal(Skia(Navy), image.GetPixel(image.Width - 1, image.Height - 1));
-            Assert.True(CountOf(image, Skia(Navy), layout.LegendArea, 2) > 0);
+            var sidebarArea = !layout.LegendArea.IsEmpty ? layout.LegendArea : layout.StatisticsPanelArea;
+            Assert.True(CountOf(image, Skia(Navy), sidebarArea, 2) > 0);
             Assert.Equal(0, CountOf(image, Skia(Navy), layout.PlotArea, 2));
 
             // In the plot: the plot background, and nothing of the theme's own.

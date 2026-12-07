@@ -186,8 +186,9 @@ public class GraphCjkRenderingTests
         var widestAsBoxes = built.Frame.Legend.Entries.Max(entry => font.MeasureText(entry.Label));
 
         Assert.True(widest > widestAsBoxes);
-        Assert.True(layout.LegendArea.Width >= widest + 11f + 5f + 16f - 0.01f,
-            $"legend {layout.LegendArea.Width} is narrower than its widest entry {widest} with swatch and padding");
+        var sidebarArea = layout.MergedLegendWithStatistics ? layout.StatisticsPanelArea : layout.LegendArea;
+        Assert.True(sidebarArea.Width >= widest + 11f + 5f + 16f - 0.01f,
+            $"legend {sidebarArea.Width} is narrower than its widest entry {widest} with swatch and padding");
     }
 
     // Box plot categories are X tick labels: the room kept for the last one to overhang the plot follows the width

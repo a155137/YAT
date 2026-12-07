@@ -283,6 +283,12 @@ internal sealed class GraphWindow : Window
     {
         EndPan();
         var point = e.GetPosition(_canvas);
+        if (_canvas.InSidebar(point))
+        {
+            e.Handled = true;
+            return;
+        }
+
         var label = _canvas.LabelAt(point);
         var axis = label is null ? _canvas.AxisAt(point) : null;
         switch (DoubleClickTarget(label, axis, _axes.Graph.Definition))
@@ -322,6 +328,23 @@ internal sealed class GraphWindow : Window
     private void OnGraphAreaWheel(object? sender, PointerWheelEventArgs e)
     {
         var point = e.GetPosition(_canvas);
+        if (_canvas.ScrollableSidebarAt(point) is { } scrollable)
+        {
+            e.Handled = true;
+            var delta = -(float)e.Delta.Y * 28f;
+            var state = _canvas.SidebarState;
+            _canvas.SidebarState = scrollable.Region == GraphSidebarRegion.Legend
+                ? state with { LegendScrollOffset = Math.Clamp(scrollable.Metrics.ScrollOffset + delta, 0f, scrollable.Metrics.MaxScrollOffset) }
+                : state with { StatisticsScrollOffset = Math.Clamp(scrollable.Metrics.ScrollOffset + delta, 0f, scrollable.Metrics.MaxScrollOffset) };
+            return;
+        }
+
+        if (_canvas.InSidebar(point))
+        {
+            e.Handled = true;
+            return;
+        }
+
         var label = _canvas.LabelAt(point);
         var (zooms, axis) = WheelTarget(label, label is null ? _canvas.AxisAt(point) : null, _canvas.InPlot(point), _view.Graph.Definition);
         if (zooms && _canvas.PlotAreaAt(point) is { } plotArea)
@@ -337,7 +360,18 @@ internal sealed class GraphWindow : Window
     {
         EndPan();
         var point = e.GetPosition(_canvas);
-        if (e.GetCurrentPoint(_canvas).Properties.IsLeftButtonPressed && _canvas.InPlot(point) && _canvas.PlotAreaAt(point) is { } plotArea)
+        var properties = e.GetCurrentPoint(_canvas).Properties;
+        if (properties.IsLeftButtonPressed && _canvas.SidebarMoreAt(point) is { } region)
+        {
+            var state = _canvas.SidebarState;
+            _canvas.SidebarState = region == GraphSidebarRegion.Legend
+                ? state with { LegendExpanded = !state.LegendExpanded, LegendScrollOffset = 0f }
+                : state with { StatisticsExpanded = !state.StatisticsExpanded, StatisticsScrollOffset = 0f };
+            e.Handled = true;
+            return;
+        }
+
+        if (properties.IsLeftButtonPressed && _canvas.InPlot(point) && _canvas.PlotAreaAt(point) is { } plotArea)
         {
             _press = (plotArea, new SKPoint((float)point.X, (float)point.Y));
         }

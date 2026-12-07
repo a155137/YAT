@@ -37,6 +37,10 @@ internal sealed class GraphCanvas : Control
         AvaloniaProperty.Register<GraphCanvas, GraphAppearanceOptions>(
             nameof(Appearance), GraphAppearanceOptions.Default);
 
+    public static readonly StyledProperty<GraphSidebarViewState> SidebarStateProperty =
+        AvaloniaProperty.Register<GraphCanvas, GraphSidebarViewState>(
+            nameof(SidebarState), GraphSidebarViewState.Default);
+
     private readonly SkiaGraphRenderer _renderer = new();
 
     // The theme last resolved, and what it was resolved from: the same theme for the same variant and appearance, so a
@@ -45,7 +49,7 @@ internal sealed class GraphCanvas : Control
 
     static GraphCanvas()
     {
-        AffectsRender<GraphCanvas>(ModelProperty, PlotProperty, PanelsProperty, AppearanceProperty);
+        AffectsRender<GraphCanvas>(ModelProperty, PlotProperty, PanelsProperty, AppearanceProperty, SidebarStateProperty);
     }
 
     public GraphCanvas()
@@ -79,6 +83,13 @@ internal sealed class GraphCanvas : Control
     {
         get => GetValue(AppearanceProperty);
         set => SetValue(AppearanceProperty, value);
+    }
+
+    // View-only interactive state for legend and statistics sidebars (expand/collapse and vertical scroll).
+    public GraphSidebarViewState SidebarState
+    {
+        get => GetValue(SidebarStateProperty);
+        set => SetValue(SidebarStateProperty, value ?? GraphSidebarViewState.Default);
     }
 
     // The theme this graph is being drawn in right now, its appearance put on it. An export takes it once, so that a
@@ -151,11 +162,69 @@ internal sealed class GraphCanvas : Control
     internal SKRect? PlotAreaAt(Point point) =>
         PanelAt(point) is { } panel ? PlotAreaOf(panel.Frame, panel.Bounds) : null;
 
+    internal bool InSidebar(Point point)
+    {
+        var info = CurrentSidebarInfo();
+        var at = At(point);
+        return (info.Legend is { } legend && legend.Bounds.Contains(at))
+            || (info.Statistics is { } stats && stats.Bounds.Contains(at));
+    }
+
+    internal GraphSidebarRegion? SidebarMoreAt(Point point)
+    {
+        var info = CurrentSidebarInfo();
+        var at = At(point);
+        if (info.Legend?.ToggleBounds is { } lt && lt.Contains(at))
+        {
+            return GraphSidebarRegion.Legend;
+        }
+
+        if (info.Statistics?.ToggleBounds is { } st && st.Contains(at))
+        {
+            return GraphSidebarRegion.Statistics;
+        }
+
+        return null;
+    }
+
+    internal (GraphSidebarRegion Region, GraphSidebarMetrics Metrics)? ScrollableSidebarAt(Point point)
+    {
+        var info = CurrentSidebarInfo();
+        var at = At(point);
+        if (info.Legend is { CanScroll: true } legend && legend.Bounds.Contains(at))
+        {
+            return (GraphSidebarRegion.Legend, legend);
+        }
+
+        if (info.Statistics is { CanScroll: true } stats && stats.Bounds.Contains(at))
+        {
+            return (GraphSidebarRegion.Statistics, stats);
+        }
+
+        return null;
+    }
+
+    internal GraphSidebarLayoutInfo CurrentSidebarInfo()
+    {
+        if (Model is not { } model)
+        {
+            return GraphSidebarLayoutInfo.Empty;
+        }
+
+        var frame = Panels is { Count: > 0 } ? GraphPanelLayout.OuterFrame(model) : model;
+        return SkiaGraphRenderer.SidebarLayout(frame, Whole, CurrentTheme, SidebarState);
+    }
+
     // Whether a point of this control is in the plot's body (Task #055): inside the plot area - of the panel under it, in
     // a graph in panels - and on none of the parts that are never navigated: the title, the legend, the statistics panel,
     // the reference line labels.
     internal bool InPlot(Point point)
     {
+        if (InSidebar(point))
+        {
+            return false;
+        }
+
         if (PanelAt(point) is not { } panel || PlotAreaOf(panel.Frame, panel.Bounds) is not { } plotArea)
         {
             return false;
@@ -211,7 +280,7 @@ internal sealed class GraphCanvas : Control
             return;
         }
 
-        context.Custom(new GraphDrawOperation(bounds, model, Plot, Panels, CurrentTheme, _renderer));
+        context.Custom(new GraphDrawOperation(bounds, model, Plot, Panels, CurrentTheme, SidebarState, _renderer));
     }
 
     private static GraphTheme ThemeFor(ThemeVariant variant) =>
@@ -226,6 +295,7 @@ internal sealed class GraphCanvas : Control
         private readonly IGraphPlotRenderer? _plot;
         private readonly IReadOnlyList<GraphPanel>? _panels;
         private readonly GraphTheme _theme;
+        private readonly GraphSidebarViewState _sidebarState;
         private readonly SkiaGraphRenderer _renderer;
 
         public GraphDrawOperation(
@@ -234,6 +304,7 @@ internal sealed class GraphCanvas : Control
             IGraphPlotRenderer? plot,
             IReadOnlyList<GraphPanel>? panels,
             GraphTheme theme,
+            GraphSidebarViewState sidebarState,
             SkiaGraphRenderer renderer)
         {
             Bounds = bounds;
@@ -241,6 +312,7 @@ internal sealed class GraphCanvas : Control
             _plot = plot;
             _panels = panels;
             _theme = theme;
+            _sidebarState = sidebarState;
             _renderer = renderer;
         }
 
@@ -258,7 +330,7 @@ internal sealed class GraphCanvas : Control
             }
 
             using var lease = feature.Lease();
-            GraphDrawing.Render(_renderer, lease.SkCanvas, _model, _plot, _panels, new SKRect(0, 0, (float)Bounds.Width, (float)Bounds.Height), _theme);
+            GraphDrawing.Render(_renderer, lease.SkCanvas, _model, _plot, _panels, new SKRect(0, 0, (float)Bounds.Width, (float)Bounds.Height), _theme, _sidebarState, out _);
         }
 
         public bool Equals(ICustomDrawOperation? other) =>
@@ -267,7 +339,8 @@ internal sealed class GraphCanvas : Control
             && ReferenceEquals(operation._model, _model)
             && ReferenceEquals(operation._plot, _plot)
             && ReferenceEquals(operation._panels, _panels)
-            && operation._theme == _theme;
+            && operation._theme == _theme
+            && Equals(operation._sidebarState, _sidebarState);
 
         public void Dispose()
         {

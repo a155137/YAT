@@ -213,6 +213,15 @@ public class GraphLegendPresentationTests
         var legend = layout.LegendArea;
         var plot = layout.PlotArea;
 
+        if (position == GraphLegendPosition.Right)
+        {
+            Assert.True(layout.MergedLegendWithStatistics);
+            Assert.True(legend.IsEmpty);
+            Assert.False(layout.StatisticsPanelArea.IsEmpty);
+            Assert.True(layout.StatisticsPanelArea.Left >= plot.Right);
+            return;
+        }
+
         Assert.False(legend.IsEmpty);
         Assert.True(Canvas.Contains(legend));
         Assert.False(legend.IntersectsWith(plot));
@@ -239,11 +248,11 @@ public class GraphLegendPresentationTests
         }
     }
 
-    // A legend its single column on the right holds is laid out and drawn exactly as it always was.
+    // A standalone legend its single column on the right holds is laid out and drawn as expected.
     [Fact]
     public void ALegendThatFitsOnTheRightIsLaidOutAsItAlwaysWas()
     {
-        var frame = Build(GraphType.Histogram, 4).Frame;
+        var frame = Build(GraphType.ScatterPlot, 4).Frame;
         var layout = SkiaGraphRenderer.Layout(frame, Canvas, GraphThemes.Light);
 
         Assert.Null(layout.LegendArrangement);
@@ -262,6 +271,15 @@ public class GraphLegendPresentationTests
         var frame = Attach(built.Frame, GraphType.ProbabilityPlot, Options(GraphLegendMode.Auto, position));
         var layout = SkiaGraphRenderer.Layout(frame, Canvas, GraphThemes.Light);
         var content = new SKRect(Canvas.Left + 12, Canvas.Top + 12, Canvas.Right - 12, Canvas.Bottom - 12);
+
+        if (position == GraphLegendPosition.Right && statistics)
+        {
+            Assert.True(layout.MergedLegendWithStatistics);
+            Assert.True(layout.LegendArea.IsEmpty);
+            Assert.False(layout.StatisticsPanelArea.IsEmpty);
+            return;
+        }
+
         var arrangement = layout.LegendArrangement!;
 
         Assert.True(arrangement.HiddenCount > 0);
@@ -309,7 +327,7 @@ public class GraphLegendPresentationTests
     [MemberData(nameof(Positions))]
     public void TheSwatchesAreDrawnInTheLegendsAreaOnItsSide(GraphLegendPosition position)
     {
-        var built = Build(GraphType.EmpiricalCdf, 30);
+        var built = Build(GraphType.EmpiricalCdf, 30, statistics: false);
         var frame = Attach(built.Frame, GraphType.EmpiricalCdf, Options(GraphLegendMode.Auto, position));
         var layout = SkiaGraphRenderer.Layout(frame, Canvas, GraphThemes.Dark);
         using var bitmap = new SKBitmap((int)Canvas.Width, (int)Canvas.Height);
@@ -326,8 +344,8 @@ public class GraphLegendPresentationTests
     [Fact]
     public void ThePngCarriesTheLegendAsPresented()
     {
-        var built = Build(GraphType.Histogram, 12);
-        var state = new GraphPresentationState(built.Frame, GraphTypeDefinitions.For(GraphType.Histogram), GraphLabelOptions.Default);
+        var built = Build(GraphType.ScatterPlot, 12);
+        var state = new GraphPresentationState(built.Frame, GraphTypeDefinitions.For(GraphType.ScatterPlot), GraphLabelOptions.Default);
         var service = new GraphExportService();
         byte[] Png(GraphPresentationState graph) => service.RenderPng(new GraphExportSnapshot(graph.Frame, built.Plot, GraphThemes.Light));
 

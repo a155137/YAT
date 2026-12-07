@@ -24,11 +24,22 @@ public sealed class SkiaGraphRenderer
     private const float EdgeTolerance = 0.5f;
 
     // plot: what this graph type draws inside the plot area, or null for a graph frame with nothing in it.
-    public void Render(SKCanvas canvas, GraphRenderModel model, SKRect bounds, GraphTheme theme, IGraphPlotRenderer? plot = null)
+    public void Render(SKCanvas canvas, GraphRenderModel model, SKRect bounds, GraphTheme theme, IGraphPlotRenderer? plot = null) =>
+        Render(canvas, model, bounds, theme, plot, sidebarState: null, out _);
+
+    public void Render(
+        SKCanvas canvas,
+        GraphRenderModel model,
+        SKRect bounds,
+        GraphTheme theme,
+        IGraphPlotRenderer? plot,
+        GraphSidebarViewState? sidebarState,
+        out GraphSidebarLayoutInfo sidebarInfo)
     {
         ArgumentNullException.ThrowIfNull(canvas);
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(theme);
+        sidebarInfo = GraphSidebarLayoutInfo.Empty;
 
         if (!IsFinite(bounds) || bounds.Width <= 0 || bounds.Height <= 0)
         {
@@ -71,8 +82,9 @@ public sealed class SkiaGraphRenderer
         DrawAxisTitles(canvas, model, layout, theme, fill, axisTitleFont);
         DrawTitle(canvas, model, layout, theme, fill, titleFont);
         DrawReferenceLabels(canvas, model, layout, transform, theme, fill, tickFont);
-        DrawLegend(canvas, model, layout, theme, fill, stroke, tickFont);
-        DrawStatisticsPanel(canvas, model, layout, theme, fill, stroke, tickFont);
+        var legendMetrics = DrawLegend(canvas, model, layout, theme, fill, stroke, tickFont, sidebarState);
+        var statsMetrics = DrawStatisticsPanel(canvas, model, layout, theme, fill, stroke, tickFont, sidebarState);
+        sidebarInfo = new GraphSidebarLayoutInfo(legendMetrics, statsMetrics);
     }
 
     // How wide a tick label is drawn in this theme.
@@ -90,6 +102,31 @@ public sealed class SkiaGraphRenderer
         using var axisTitleFont = Font(theme.AxisTitleFontSize);
         using var tickFont = Font(theme.TickLabelFontSize);
         return Arrange(bounds, model, titleFont, axisTitleFont, tickFont, out _);
+    }
+
+    internal static GraphSidebarLayoutInfo SidebarLayout(
+        GraphRenderModel model,
+        SKRect bounds,
+        GraphTheme theme,
+        GraphSidebarViewState? sidebarState)
+    {
+        if (!IsFinite(bounds) || bounds.Width <= 0 || bounds.Height <= 0)
+        {
+            return GraphSidebarLayoutInfo.Empty;
+        }
+
+        using var titleFont = Font(theme.TitleFontSize);
+        using var axisTitleFont = Font(theme.AxisTitleFontSize);
+        using var tickFont = Font(theme.TickLabelFontSize);
+        var layout = Arrange(bounds, model, titleFont, axisTitleFont, tickFont, out _);
+        if (!layout.HasPlotArea)
+        {
+            return GraphSidebarLayoutInfo.Empty;
+        }
+
+        var legend = ComputeLegendMetrics(model, layout, tickFont, sidebarState);
+        var stats = ComputeStatisticsMetrics(model, layout, tickFont, sidebarState);
+        return new GraphSidebarLayoutInfo(legend, stats);
     }
 
     // The layout of this model on this canvas. Reference line labels need a band above the plot whose height depends on
@@ -464,25 +501,83 @@ public sealed class SkiaGraphRenderer
 
     // The legend foundation: the reserved area with one row per series, drawn only when the model has series. There is
     // no interaction, and an empty legend is never laid out.
-    private static void DrawLegend(
+    private const float ScrollbarWidth = 4f;
+    private const float ScrollbarMargin = 2f;
+    private const string ShowLessText = "▲ Show less";
+
+    private static GraphSidebarMetrics? ComputeLegendMetrics(
+        GraphRenderModel model,
+        GraphLayout layout,
+        SKFont font,
+        GraphSidebarViewState? sidebarState)
+    {
+        if (model.Legend is null || layout.LegendArea.IsEmpty)
+        {
+            return null;
+        }
+
+        if (layout.LegendArrangement is not { } arrangement)
+        {
+            var rowHeight = Math.Max(LineHeight(font), LegendSwatchSize);
+            var box = layout.LegendArea;
+            box.Bottom = Math.Min(box.Top + LegendBoxHeight(model.Legend, font), layout.LegendArea.Bottom);
+            return new GraphSidebarMetrics(box, null, false, false, false, 0f, 0f, box.Height, box.Height);
+        }
+
+        var canExpand = arrangement.HiddenCount > 0;
+        var expanded = sidebarState is { LegendExpanded: true } && canExpand;
+        var area = layout.LegendArea;
+        if (!expanded)
+        {
+            SKRect? toggle = null;
+            if (canExpand && sidebarState is not null)
+            {
+                var moreCell = arrangement.Cells.FirstOrDefault(c => c.IsMore);
+                if (moreCell is not null)
+                {
+                    var bounds = moreCell.Bounds;
+                    bounds.Offset(area.Left, area.Top);
+                    toggle = bounds;
+                }
+            }
+
+            return new GraphSidebarMetrics(area, toggle, false, canExpand, false, 0f, 0f, area.Height, area.Height);
+        }
+
+        var rHeight = Math.Max(LineHeight(font), LegendSwatchSize);
+        var hasTitle = arrangement.TitleWidth > 0 && !string.IsNullOrWhiteSpace(model.Legend.Title);
+        var titleHeight = hasTitle ? rHeight + GraphLegendLayout.EntrySpacing : 0f;
+        var footerHeight = rHeight + GraphLegendLayout.EntrySpacing;
+        var viewportTop = area.Top + GraphLegendLayout.Padding + titleHeight;
+        var footerTop = area.Bottom - GraphLegendLayout.Padding - rHeight;
+        var viewportHeight = Math.Max(0f, footerTop - GraphLegendLayout.EntrySpacing - viewportTop);
+        var count = model.Legend.Entries.Count;
+        var contentHeight = (count * rHeight) + (Math.Max(count - 1, 0) * GraphLegendLayout.EntrySpacing);
+        var maxScroll = Math.Max(0f, contentHeight - viewportHeight);
+        var scroll = Math.Clamp(sidebarState!.LegendScrollOffset, 0f, maxScroll);
+        var toggleBounds = new SKRect(area.Left + GraphLegendLayout.Padding, footerTop, area.Right - GraphLegendLayout.Padding, area.Bottom - GraphLegendLayout.Padding);
+        return new GraphSidebarMetrics(area, toggleBounds, true, true, maxScroll > 0f, scroll, maxScroll, viewportHeight, contentHeight);
+    }
+
+    private static GraphSidebarMetrics? DrawLegend(
         SKCanvas canvas,
         GraphRenderModel model,
         GraphLayout layout,
         GraphTheme theme,
         SKPaint fill,
         SKPaint stroke,
-        SKFont font)
+        SKFont font,
+        GraphSidebarViewState? sidebarState)
     {
         if (model.Legend is null || layout.LegendArea.IsEmpty)
         {
-            return;
+            return null;
         }
 
         // A legend on another side, or too big for the single column it always had, as the layout arranged it.
         if (layout.LegendArrangement is { } arrangement)
         {
-            DrawArrangedLegend(canvas, model.Legend, layout.LegendArea, arrangement, theme, fill, stroke, font);
-            return;
+            return DrawArrangedLegend(canvas, model.Legend, layout.LegendArea, arrangement, theme, fill, stroke, font, sidebarState);
         }
 
         var fontMetrics = font.Metrics;
@@ -540,13 +635,14 @@ public sealed class SkiaGraphRenderer
         }
 
         canvas.RestoreToCount(restore);
+        return new GraphSidebarMetrics(box, null, false, false, false, 0f, 0f, box.Height, box.Height);
     }
 
     // A legend as GraphLegendLayout arranged it (Task #044): its box, the title across its top or leading its first
     // row, and each cell - a swatch and a label, or "… N more" for the entries that did not fit. A label longer than
     // its cell is cut short with an ellipsis rather than cut through a glyph; colours, labels and their order are the
     // legend's own.
-    private static void DrawArrangedLegend(
+    private static GraphSidebarMetrics DrawArrangedLegend(
         SKCanvas canvas,
         GraphLegendModel legend,
         SKRect box,
@@ -554,9 +650,12 @@ public sealed class SkiaGraphRenderer
         GraphTheme theme,
         SKPaint fill,
         SKPaint stroke,
-        SKFont font)
+        SKFont font,
+        GraphSidebarViewState? sidebarState)
     {
         var fontMetrics = font.Metrics;
+        var canExpand = arrangement.HiddenCount > 0;
+        var expanded = sidebarState is { LegendExpanded: true } && canExpand;
 
         stroke.Color = theme.LegendBorder;
         stroke.StrokeWidth = 1f;
@@ -564,6 +663,76 @@ public sealed class SkiaGraphRenderer
 
         var restore = canvas.Save();
         canvas.ClipRect(box);
+
+        if (expanded)
+        {
+            var rowHeight = Math.Max(LineHeight(font), LegendSwatchSize);
+            var hasTitle = arrangement.TitleWidth > 0 && !string.IsNullOrWhiteSpace(legend.Title);
+            var top = box.Top + GraphLegendLayout.Padding;
+            var left = box.Left + GraphLegendLayout.Padding;
+            if (hasTitle)
+            {
+                fill.Color = theme.Text;
+                GraphTextFallback.DrawText(
+                    canvas,
+                    Ellipsize(legend.Title!, font, box.Width - (GraphLegendLayout.Padding * 2f)),
+                    left,
+                    top - fontMetrics.Ascent,
+                    SKTextAlign.Left,
+                    font,
+                    fill);
+                top += rowHeight + GraphLegendLayout.EntrySpacing;
+            }
+
+            var footerTop = box.Bottom - GraphLegendLayout.Padding - rowHeight;
+            var viewportRect = new SKRect(
+                box.Left + GraphLegendLayout.Padding,
+                top,
+                box.Right - GraphLegendLayout.Padding,
+                Math.Max(top, footerTop - GraphLegendLayout.EntrySpacing));
+            var contentHeight = (legend.Entries.Count * rowHeight) + (Math.Max(legend.Entries.Count - 1, 0) * GraphLegendLayout.EntrySpacing);
+            var maxScroll = Math.Max(0f, contentHeight - viewportRect.Height);
+            var scroll = Math.Clamp(sidebarState!.LegendScrollOffset, 0f, maxScroll);
+            var labelWidth = Math.Max(1f, viewportRect.Width - LegendSwatchSize - LegendEntrySpacing - (maxScroll > 0 ? ScrollbarWidth + ScrollbarMargin + 2f : 0f));
+
+            var vpSave = canvas.Save();
+            canvas.ClipRect(viewportRect);
+            var rowTop = viewportRect.Top - scroll;
+            foreach (var entry in legend.Entries)
+            {
+                if (rowTop + rowHeight >= viewportRect.Top && rowTop <= viewportRect.Bottom)
+                {
+                    var centerY = rowTop + (rowHeight / 2f);
+                    fill.Color = theme.SeriesColor(entry.SeriesIndex);
+                    var half = LegendSwatchSize / 2f;
+                    canvas.DrawRect(new SKRect(left, centerY - half, left + LegendSwatchSize, centerY + half), fill);
+
+                    fill.Color = theme.SecondaryText;
+                    GraphTextFallback.DrawText(
+                        canvas,
+                        Ellipsize(entry.Label, font, labelWidth),
+                        left + LegendSwatchSize + LegendEntrySpacing,
+                        CenteredBaseline(centerY, fontMetrics),
+                        SKTextAlign.Left,
+                        font,
+                        fill);
+                }
+
+                rowTop += rowHeight + GraphLegendLayout.EntrySpacing;
+            }
+
+            canvas.RestoreToCount(vpSave);
+
+            if (maxScroll > 0f)
+            {
+                DrawScrollbar(canvas, viewportRect, scroll, maxScroll, contentHeight, theme, fill);
+            }
+
+            var toggleBounds = new SKRect(left, footerTop, box.Right - GraphLegendLayout.Padding, box.Bottom - GraphLegendLayout.Padding);
+            DrawShowLess(canvas, theme, fill, font, left, CenteredBaseline(toggleBounds.MidY, fontMetrics), toggleBounds.Width);
+            canvas.RestoreToCount(restore);
+            return new GraphSidebarMetrics(box, toggleBounds, true, true, maxScroll > 0f, scroll, maxScroll, viewportRect.Height, contentHeight);
+        }
 
         if (arrangement.TitleWidth > 0 && !string.IsNullOrWhiteSpace(legend.Title))
         {
@@ -578,6 +747,7 @@ public sealed class SkiaGraphRenderer
                 fill);
         }
 
+        SKRect? moreToggleBounds = null;
         foreach (var cell in arrangement.Cells)
         {
             var bounds = cell.Bounds;
@@ -586,9 +756,14 @@ public sealed class SkiaGraphRenderer
 
             if (cell.IsMore)
             {
-                fill.Color = theme.SecondaryText;
+                fill.Color = sidebarState is not null ? theme.SeriesColor(0) : theme.SecondaryText;
                 var more = Ellipsize(MoreText(arrangement.HiddenCount), font, cell.LabelWidth);
                 GraphTextFallback.DrawText(canvas, more, bounds.Left, baseline, SKTextAlign.Left, font, fill);
+                if (sidebarState is not null)
+                {
+                    moreToggleBounds = bounds;
+                }
+
                 continue;
             }
 
@@ -611,6 +786,7 @@ public sealed class SkiaGraphRenderer
         }
 
         canvas.RestoreToCount(restore);
+        return new GraphSidebarMetrics(box, moreToggleBounds, false, canExpand, false, 0f, 0f, box.Height, box.Height);
     }
 
     // "… 12 more": what stands for the entries of a legend that did not fit. With digitsOnly, the widest it can be for
@@ -890,20 +1066,96 @@ public sealed class SkiaGraphRenderer
     private static string[] UngroupedValues(GraphStatisticsPanel panel, GraphStatisticsRow row) =>
         [.. panel.Items.Select(item => StatisticText(row, item))];
 
-    private static void DrawStatisticsPanel(
+    private static GraphSidebarMetrics? ComputeStatisticsMetrics(
+        GraphRenderModel model,
+        GraphLayout layout,
+        SKFont font,
+        GraphSidebarViewState? sidebarState)
+    {
+        var panel = model.StatisticsPanel;
+        var area = layout.StatisticsPanelArea;
+        if (panel is null || area.IsEmpty || area.Height <= 0)
+        {
+            return null;
+        }
+
+        var rowHeight = Math.Max(LineHeight(font), LegendSwatchSize);
+        var stacked = panel.IsGrouped && !FitsAsTable(panel, font, area.Width - (LegendPadding * 2f));
+        var headerLines = panel.IsGrouped && !stacked ? 2 : 1;
+        var dataLines = panel.IsGrouped ? panel.Rows.Count : panel.Items.Count;
+        bool overflow;
+        int shownData;
+        int lines;
+        var partial = 0;
+        var more = 0;
+        if (stacked)
+        {
+            (shownData, partial, more) = FitStatisticsBlocks(panel, area.Height, rowHeight);
+            overflow = more > 0;
+            lines = headerLines + (shownData * (1 + panel.Items.Count)) + (partial > 0 ? partial + 2 : 0)
+                + (overflow ? 1 : 0);
+        }
+        else
+        {
+            (shownData, _) = FitStatisticsLines(panel, area.Height, rowHeight);
+            overflow = shownData < dataLines;
+            lines = headerLines + shownData;
+        }
+
+        var box = area;
+        var expanded = sidebarState is { StatisticsExpanded: true } && overflow;
+        if (!expanded)
+        {
+            box.Bottom = Math.Min(box.Top + (LegendPadding * 2f) + (lines * rowHeight) + (Math.Max(lines - 1, 0) * LegendEntrySpacing), area.Bottom);
+            SKRect? toggle = null;
+            if (overflow && sidebarState is not null)
+            {
+                var moreTop = box.Bottom - LegendPadding - rowHeight;
+                toggle = new SKRect(box.Left + LegendPadding, moreTop, box.Right - LegendPadding, box.Bottom - LegendPadding);
+            }
+
+            return new GraphSidebarMetrics(box, toggle, false, overflow, false, 0f, 0f, box.Height, box.Height);
+        }
+
+        var headerHeight = (headerLines * rowHeight) + (headerLines * LegendEntrySpacing);
+        var viewportTop = box.Top + LegendPadding + headerHeight;
+        var footerTop = box.Bottom - LegendPadding - rowHeight;
+        var viewportHeight = Math.Max(0f, footerTop - LegendEntrySpacing - viewportTop);
+        var contentHeight = ComputeStatisticsContentHeight(panel, stacked, rowHeight);
+        var maxScroll = Math.Max(0f, contentHeight - viewportHeight);
+        var scroll = Math.Clamp(sidebarState!.StatisticsScrollOffset, 0f, maxScroll);
+        var toggleBounds = new SKRect(box.Left + LegendPadding, footerTop, box.Right - LegendPadding, box.Bottom - LegendPadding);
+        return new GraphSidebarMetrics(box, toggleBounds, true, true, maxScroll > 0f, scroll, maxScroll, viewportHeight, contentHeight);
+    }
+
+    private static float ComputeStatisticsContentHeight(GraphStatisticsPanel panel, bool stacked, float rowHeight)
+    {
+        if (stacked)
+        {
+            var blockRows = 1 + panel.Items.Count;
+            var totalRows = panel.Rows.Count * blockRows;
+            return (totalRows * rowHeight) + (Math.Max(totalRows - 1, 0) * LegendEntrySpacing);
+        }
+
+        var count = panel.IsGrouped ? panel.Rows.Count : panel.Items.Count;
+        return (count * rowHeight) + (Math.Max(count - 1, 0) * LegendEntrySpacing);
+    }
+
+    private static GraphSidebarMetrics? DrawStatisticsPanel(
         SKCanvas canvas,
         GraphRenderModel model,
         GraphLayout layout,
         GraphTheme theme,
         SKPaint fill,
         SKPaint stroke,
-        SKFont font)
+        SKFont font,
+        GraphSidebarViewState? sidebarState)
     {
         var panel = model.StatisticsPanel;
         var area = layout.StatisticsPanelArea;
         if (panel is null || area.IsEmpty || area.Height <= 0)
         {
-            return;
+            return null;
         }
 
         var rowHeight = Math.Max(LineHeight(font), LegendSwatchSize);
@@ -934,8 +1186,12 @@ public sealed class SkiaGraphRenderer
             lines = headerLines + shownData;
         }
 
+        var expanded = sidebarState is { StatisticsExpanded: true } && overflow;
         var box = area;
-        box.Bottom = Math.Min(box.Top + (LegendPadding * 2f) + (lines * rowHeight) + (Math.Max(lines - 1, 0) * LegendEntrySpacing), area.Bottom);
+        if (!expanded)
+        {
+            box.Bottom = Math.Min(box.Top + (LegendPadding * 2f) + (lines * rowHeight) + (Math.Max(lines - 1, 0) * LegendEntrySpacing), area.Bottom);
+        }
 
         stroke.Color = theme.LegendBorder;
         stroke.StrokeWidth = 1f;
@@ -959,14 +1215,71 @@ public sealed class SkiaGraphRenderer
             fill);
         top += rowHeight + LegendEntrySpacing;
 
+        if (expanded)
+        {
+            var footerTop = box.Bottom - LegendPadding - rowHeight;
+            var contentHeight = ComputeStatisticsContentHeight(panel, stacked, rowHeight);
+            var headerOffset = panel.IsGrouped && !stacked ? rowHeight + LegendEntrySpacing : 0f;
+            var viewportRect = new SKRect(left, top + headerOffset, right, Math.Max(top + headerOffset, footerTop - LegendEntrySpacing));
+            var maxScroll = Math.Max(0f, contentHeight - viewportRect.Height);
+            var scroll = Math.Clamp(sidebarState!.StatisticsScrollOffset, 0f, maxScroll);
+            var contentRight = maxScroll > 0f ? right - ScrollbarWidth - ScrollbarMargin - 2f : right;
+
+            if (panel.IsGrouped && !stacked)
+            {
+                DrawStatisticsTable(canvas, panel, theme, fill, font, left, contentRight, top, rowHeight, panel.Rows.Count, overflow: false, scrollOffset: scroll, viewportRect: viewportRect, interactiveMore: false);
+            }
+            else if (stacked)
+            {
+                var vpSave = canvas.Save();
+                canvas.ClipRect(viewportRect);
+                DrawStatisticsBlocks(
+                    canvas, panel, theme, fill, font, left, contentRight, top - scroll, rowHeight, panel.Rows.Count, 0, 0, interactiveMore: false);
+                canvas.RestoreToCount(vpSave);
+            }
+            else
+            {
+                var vpSave = canvas.Save();
+                canvas.ClipRect(viewportRect);
+                var names = StatisticsNames(panel);
+                var values = UngroupedValues(panel, panel.Rows[0]);
+                var rowTop = top - scroll;
+                for (var line = 0; line < dataLines; line++)
+                {
+                    if (rowTop + rowHeight >= viewportRect.Top && rowTop <= viewportRect.Bottom)
+                    {
+                        var baseline = CenteredBaseline(rowTop + (rowHeight / 2f), fontMetrics);
+                        fill.Color = theme.SecondaryText;
+                        GraphTextFallback.DrawText(canvas, names[line], left, baseline, SKTextAlign.Left, font, fill);
+                        fill.Color = theme.Text;
+                        GraphTextFallback.DrawText(canvas, values[line], contentRight, baseline, SKTextAlign.Right, font, fill);
+                    }
+
+                    rowTop += rowHeight + LegendEntrySpacing;
+                }
+
+                canvas.RestoreToCount(vpSave);
+            }
+
+            if (maxScroll > 0f)
+            {
+                DrawScrollbar(canvas, new SKRect(left, viewportRect.Top, right, viewportRect.Bottom), scroll, maxScroll, contentHeight, theme, fill);
+            }
+
+            var toggleBounds = new SKRect(left, footerTop, right, box.Bottom - LegendPadding);
+            DrawShowLess(canvas, theme, fill, font, left, CenteredBaseline(toggleBounds.MidY, fontMetrics), toggleBounds.Width);
+            canvas.RestoreToCount(restore);
+            return new GraphSidebarMetrics(box, toggleBounds, true, true, maxScroll > 0f, scroll, maxScroll, viewportRect.Height, contentHeight);
+        }
+
         if (stacked)
         {
             DrawStatisticsBlocks(
-                canvas, panel, theme, fill, font, left, right, top, rowHeight, shownData, partial, more);
+                canvas, panel, theme, fill, font, left, right, top, rowHeight, shownData, partial, more, interactiveMore: sidebarState is not null);
         }
         else if (panel.IsGrouped)
         {
-            DrawStatisticsTable(canvas, panel, theme, fill, font, left, right, top, rowHeight, shownData, overflow);
+            DrawStatisticsTable(canvas, panel, theme, fill, font, left, right, top, rowHeight, shownData, overflow, scrollOffset: 0f, viewportRect: null, interactiveMore: sidebarState is not null);
         }
         else
         {
@@ -977,7 +1290,7 @@ public sealed class SkiaGraphRenderer
                 var baseline = CenteredBaseline(top + (rowHeight / 2f), fontMetrics);
                 if (overflow && line == shownData - 1)
                 {
-                    DrawMore(canvas, theme, fill, font, left, baseline, dataLines - line);
+                    DrawMore(canvas, theme, fill, font, left, baseline, dataLines - line, interactive: sidebarState is not null);
                     break;
                 }
 
@@ -990,6 +1303,14 @@ public sealed class SkiaGraphRenderer
         }
 
         canvas.RestoreToCount(restore);
+        SKRect? moreBounds = null;
+        if (overflow && sidebarState is not null)
+        {
+            var moreTop = box.Bottom - LegendPadding - rowHeight;
+            moreBounds = new SKRect(left, moreTop, right, box.Bottom - LegendPadding);
+        }
+
+        return new GraphSidebarMetrics(box, moreBounds, false, overflow, false, 0f, 0f, box.Height, box.Height);
     }
 
     // How many data lines of the panel fit a panel area this tall - the "… k more" line included when there is one -
@@ -1066,7 +1387,8 @@ public sealed class SkiaGraphRenderer
         float rowHeight,
         int shownBlocks,
         int partial,
-        int more)
+        int more,
+        bool interactiveMore = false)
     {
         var fontMetrics = font.Metrics;
         var labelLeft = left + LegendSwatchSize + LegendEntrySpacing;
@@ -1118,7 +1440,7 @@ public sealed class SkiaGraphRenderer
         if (more > 0)
         {
             var baseline = CenteredBaseline(top + (rowHeight / 2f), fontMetrics);
-            DrawMore(canvas, theme, fill, font, left, baseline, more);
+            DrawMore(canvas, theme, fill, font, left, baseline, more, interactiveMore);
         }
     }
 
@@ -1133,7 +1455,10 @@ public sealed class SkiaGraphRenderer
         float top,
         float rowHeight,
         int shownRows,
-        bool overflow)
+        bool overflow,
+        float scrollOffset = 0f,
+        SKRect? viewportRect = null,
+        bool interactiveMore = false)
     {
         var fontMetrics = font.Metrics;
         var (_, numberWidths) = StatisticsColumns(panel, font);
@@ -1178,14 +1503,27 @@ public sealed class SkiaGraphRenderer
 
         top += rowHeight + LegendEntrySpacing;
 
+        var vpSave = viewportRect is { } vp ? canvas.Save() : -1;
+        if (viewportRect is { } clipVp)
+        {
+            canvas.ClipRect(clipVp);
+        }
+
+        top -= scrollOffset;
         for (var index = 0; index < shownRows; index++)
         {
+            if (viewportRect is { } vpBounds && (top + rowHeight < vpBounds.Top || top > vpBounds.Bottom))
+            {
+                top += rowHeight + LegendEntrySpacing;
+                continue;
+            }
+
             var centerY = top + (rowHeight / 2f);
             baseline = CenteredBaseline(centerY, fontMetrics);
 
             if (overflow && index == shownRows - 1)
             {
-                DrawMore(canvas, theme, fill, font, left, baseline, panel.Rows.Count - index);
+                DrawMore(canvas, theme, fill, font, left, baseline, panel.Rows.Count - index, interactiveMore);
                 break;
             }
 
@@ -1223,13 +1561,44 @@ public sealed class SkiaGraphRenderer
 
             top += rowHeight + LegendEntrySpacing;
         }
+
+        if (vpSave >= 0)
+        {
+            canvas.RestoreToCount(vpSave);
+        }
     }
 
     // The line that stands in for the rows that do not fit.
-    private static void DrawMore(SKCanvas canvas, GraphTheme theme, SKPaint fill, SKFont font, float left, float baseline, int hidden)
+    private static void DrawMore(SKCanvas canvas, GraphTheme theme, SKPaint fill, SKFont font, float left, float baseline, int hidden, bool interactive = false)
     {
-        fill.Color = theme.SecondaryText;
+        fill.Color = interactive ? theme.SeriesColor(0) : theme.SecondaryText;
         GraphTextFallback.DrawText(canvas, $"… {hidden} more", left, baseline, SKTextAlign.Left, font, fill);
+    }
+
+    private static void DrawShowLess(SKCanvas canvas, GraphTheme theme, SKPaint fill, SKFont font, float left, float baseline, float maxWidth)
+    {
+        fill.Color = theme.SeriesColor(0);
+        GraphTextFallback.DrawText(canvas, Ellipsize(ShowLessText, font, maxWidth), left, baseline, SKTextAlign.Left, font, fill);
+    }
+
+    private static void DrawScrollbar(SKCanvas canvas, SKRect viewport, float scrollOffset, float maxScroll, float contentHeight, GraphTheme theme, SKPaint fill)
+    {
+        if (viewport.Height <= 0 || contentHeight <= viewport.Height || maxScroll <= 0)
+        {
+            return;
+        }
+
+        var trackLeft = viewport.Right - ScrollbarWidth;
+        var trackRect = new SKRect(trackLeft, viewport.Top, viewport.Right, viewport.Bottom);
+        fill.Color = theme.Grid.WithAlpha(100);
+        canvas.DrawRoundRect(trackRect, ScrollbarWidth / 2f, ScrollbarWidth / 2f, fill);
+
+        var thumbHeight = Math.Max(16f, viewport.Height * (viewport.Height / contentHeight));
+        var availableTravel = Math.Max(0f, viewport.Height - thumbHeight);
+        var thumbTop = viewport.Top + (availableTravel * (scrollOffset / maxScroll));
+        var thumbRect = new SKRect(trackLeft, thumbTop, viewport.Right, thumbTop + thumbHeight);
+        fill.Color = theme.SecondaryText.WithAlpha(160);
+        canvas.DrawRoundRect(thumbRect, ScrollbarWidth / 2f, ScrollbarWidth / 2f, fill);
     }
 
     // The text as it fits in width: whole, or cut short with an ellipsis.

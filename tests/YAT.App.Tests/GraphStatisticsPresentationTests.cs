@@ -465,12 +465,13 @@ public class GraphStatisticsPresentationTests
 
         var with = Layout(shown);
         var without = Layout(hidden);
-        Assert.NotNull(with.LegendArrangement);
-        Assert.True(with.LegendArea.Height <= with.PlotArea.Height * 0.5f + 0.5f);
-        Assert.True(without.LegendArea.Height > with.LegendArea.Height);
+        Assert.True(with.MergedLegendWithStatistics);
+        Assert.True(with.LegendArea.IsEmpty);
+        Assert.False(without.MergedLegendWithStatistics);
+        Assert.False(without.LegendArea.IsEmpty);
     }
 
-    // A hundred series: the legend says how many more there are and so does the panel, each in its own room.
+    // A hundred series: when equivalent right-side legend is merged, the statistics panel owns the full column and counts the rest.
     [Fact]
     public void AHundredSeriesInTheLegendAndThePanel()
     {
@@ -479,12 +480,12 @@ public class GraphStatisticsPresentationTests
             var frame = Build(GraphType.ProbabilityPlot, 100, options).State.Frame;
             var layout = Layout(frame);
 
-            Assert.True(layout.LegendArrangement!.HiddenCount > 0);
+            Assert.True(layout.MergedLegendWithStatistics);
+            Assert.True(layout.LegendArea.IsEmpty);
             var (lines, more) = SkiaGraphRenderer.FitStatisticsLines(
                 frame.StatisticsPanel!, layout.StatisticsPanelArea.Height, SkiaGraphRenderer.StatisticsRowHeight(GraphThemes.Light));
             Assert.True(more > 0);
             Assert.Equal(100, lines - 1 + more);
-            Assert.False(layout.LegendArea.IntersectsWith(layout.StatisticsPanelArea));
             Assert.NotEmpty(Png(frame, Build(GraphType.ProbabilityPlot, 100, options).Plot));
         }
     }

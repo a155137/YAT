@@ -198,22 +198,35 @@ public static class GraphDrawing
         IGraphPlotRenderer? plot,
         IReadOnlyList<GraphPanel>? panels,
         SKRect bounds,
-        GraphTheme theme)
+        GraphTheme theme) =>
+        Render(renderer, canvas, frame, plot, panels, bounds, theme, sidebarState: null, out _);
+
+    public static void Render(
+        SkiaGraphRenderer renderer,
+        SKCanvas canvas,
+        GraphRenderModel frame,
+        IGraphPlotRenderer? plot,
+        IReadOnlyList<GraphPanel>? panels,
+        SKRect bounds,
+        GraphTheme theme,
+        GraphSidebarViewState? sidebarState,
+        out GraphSidebarLayoutInfo sidebarInfo)
     {
         ArgumentNullException.ThrowIfNull(renderer);
         ArgumentNullException.ThrowIfNull(canvas);
         ArgumentNullException.ThrowIfNull(frame);
         ArgumentNullException.ThrowIfNull(theme);
+        sidebarInfo = GraphSidebarLayoutInfo.Empty;
 
         if (panels is not { Count: > 0 })
         {
-            renderer.Render(canvas, frame, bounds, theme, plot);
+            renderer.Render(canvas, frame, bounds, theme, plot, sidebarState, out sidebarInfo);
             return;
         }
 
         // The whole graph first - background, title, axis titles, legend - then its plot area given back to the page and
         // shared out among the panels, each drawn as a graph of its own in its cell.
-        renderer.Render(canvas, GraphPanelLayout.OuterFrame(frame), bounds, theme, plot: null);
+        renderer.Render(canvas, GraphPanelLayout.OuterFrame(frame), bounds, theme, plot: null, sidebarState, out sidebarInfo);
         if (GraphPanelLayout.Area(frame, bounds, theme) is not { } area)
         {
             return;

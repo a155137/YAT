@@ -140,6 +140,9 @@ public sealed record GraphLayout
     // that its single column holds whole, which is drawn exactly as a legend always was.
     public GraphLegendArrangement? LegendArrangement { get; init; }
 
+    // True when an equivalent right-side legend is merged into the grouped statistics table.
+    public bool MergedLegendWithStatistics { get; init; }
+
     // Right of the plot area, below the legend when that is on the right too. Empty when the model has no statistics
     // panel.
     public SKRect StatisticsPanelArea { get; }
@@ -149,4 +152,38 @@ public sealed record GraphLayout
     public SKRect ReferenceLabelArea { get; }
 
     public bool HasPlotArea => PlotArea.Width > 0 && PlotArea.Height > 0;
+}
+
+public enum GraphSidebarRegion
+{
+    Legend,
+    Statistics
+}
+
+// View-only interactive state for graph legend and statistics sidebars. Never touches data, statistics, or BaseFrame.
+public sealed record GraphSidebarViewState(
+    bool LegendExpanded = false,
+    float LegendScrollOffset = 0f,
+    bool StatisticsExpanded = false,
+    float StatisticsScrollOffset = 0f)
+{
+    public static readonly GraphSidebarViewState Default = new();
+}
+
+public sealed record GraphSidebarMetrics(
+    SKRect Bounds,
+    SKRect? ToggleBounds,
+    bool IsExpanded,
+    bool CanExpand,
+    bool CanScroll,
+    float ScrollOffset,
+    float MaxScrollOffset,
+    float ViewportHeight,
+    float ContentHeight);
+
+public sealed record GraphSidebarLayoutInfo(
+    GraphSidebarMetrics? Legend = null,
+    GraphSidebarMetrics? Statistics = null)
+{
+    public static readonly GraphSidebarLayoutInfo Empty = new();
 }
