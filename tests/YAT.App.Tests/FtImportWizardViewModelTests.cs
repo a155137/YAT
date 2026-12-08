@@ -606,4 +606,116 @@ public sealed class FtImportWizardViewModelTests : IDisposable
         Assert.False(vm.CanGoNext);
         Assert.Empty(vm.LotGroups);
     }
+
+    [Fact]
+    public async Task UnidentifiedFiles_DisplaysCountAndSingleNonBlockingWarning_AndClearsOnSourceChange()
+    {
+        WriteCsv("all_ok", NameOf("LOTA", "F1", 1), "UNIT_ID,SOFT_BIN,SITE_NUM,M1", "1,01,0,1.0");
+        WriteCsv("mixed", NameOf("LOTA", "F1", 1), "UNIT_ID,SOFT_BIN,SITE_NUM,M1", "1,01,0,1.0");
+        WriteCsv("mixed", "UNMATCHED_EXTRA.csv", "UNIT_ID,SOFT_BIN,SITE_NUM,M1", "2,01,0,2.0");
+
+        var profile = CreateProfile("UnidentifiedCheck");
+        var (lifecycle, store, dialogs) = await StartLifecycleAsync(profile);
+
+        using var vm = new FtImportWizardViewModel(store, dialogs, lifecycle.CurrentSession!, ["Sheet1"]);
+        await vm.InitializeAsync(Token);
+
+        // 1. All files identified -> count zero, no omission warning.
+        await vm.AddFolderFromPathAsync(Path.Combine(_tempDir, "all_ok"));
+        await vm.CurrentDiscoveryTask;
+        Assert.Equal(1, vm.IdentifiedFileCount);
+        Assert.Equal(0, vm.UnidentifiedFileCount);
+        Assert.False(vm.HasUnidentifiedFiles);
+        Assert.Contains("Unidentified: 0", vm.DiscoverySummaryText, StringComparison.Ordinal);
+        Assert.DoesNotContain(vm.Step1Diagnostics, d => d.Message.Contains("will NOT be imported", StringComparison.Ordinal));
+        Assert.True(vm.CanGoNext);
+
+        // 2. Mixed valid + ordinary PatternMismatch -> count 1, single warning, reviewable, still allows Next.
+        vm.ClearSourcesCommand.Execute(null);
+        Assert.Equal(0, vm.IdentifiedFileCount);
+        Assert.Equal(0, vm.UnidentifiedFileCount);
+        Assert.Empty(vm.Step1Diagnostics);
+
+        await vm.AddFolderFromPathAsync(Path.Combine(_tempDir, "mixed"));
+        await vm.CurrentDiscoveryTask;
+        Assert.Equal(1, vm.IdentifiedFileCount);
+        Assert.Equal(1, vm.UnidentifiedFileCount);
+        Assert.True(vm.HasUnidentifiedFiles);
+        Assert.Contains("Unidentified: 1", vm.DiscoverySummaryText, StringComparison.Ordinal);
+        Assert.True(vm.CanGoNext);
+
+        var unidGroup = Assert.Single(vm.LotGroups, g => g.LotId == "Unidentified Files");
+        Assert.Single(unidGroup.Files);
+        Assert.Equal("UNMATCHED_EXTRA.csv", unidGroup.Files[0].FileName);
+
+        var warnCount = vm.Step1Diagnostics.Count(d =>
+            d.Severity == FtImportDiagnosticSeverity.Warning
+            && d.Message.Contains("will NOT be imported", StringComparison.Ordinal));
+        Assert.Equal(1, warnCount);
+
+        // 3. Repeated discovery / selection toggle does not duplicate warnings.
+        await vm.AddFolderFromPathAsync(Path.Combine(_tempDir, "mixed"));
+        await vm.CurrentDiscoveryTask;
+        Assert.Equal(1, vm.Step1Diagnostics.Count(d =>
+            d.Severity == FtImportDiagnosticSeverity.Warning
+            && d.Message.Contains("will NOT be imported", StringComparison.Ordinal)));
+
+        // 4. Clearing sources resets count and clears stale warnings.
+        vm.ClearSourcesCommand.Execute(null);
+        Assert.Equal(0, vm.IdentifiedFileCount);
+        Assert.Equal(0, vm.UnidentifiedFileCount);
+        Assert.False(vm.HasUnidentifiedFiles);
+        Assert.Empty(vm.Step1Diagnostics);
+    }
+
+    [Fact]
+    public async Task SevereMatchingError_BlocksImportPlan_EvenWithValidFiles()
+    {
+        WriteCsv("severe", "LOT1_FT1.csv", "UNIT_ID,SOFT_BIN,SITE_NUM,M1", "1,01,0,1.0");
+        WriteCsv("severe", "LOT1_FT1_R0.csv", "UNIT_ID,SOFT_BIN,SITE_NUM,M1", "2,01,0,2.0");
+
+        var baseProfile = CreateProfile("SevereCheck");
+        var manualV3 = baseProfile with
+        {
+            SchemaVersion = ImportProfile.SchemaVersionV3,
+            FilenameRules = baseProfile.FilenameRules with
+            {
+                AcceptedExtensions = [".csv"],
+                Mode = FilenameRuleMode.ManualRegex,
+                ManualRules =
+                [
+                    new ManualFilenameRule
+                    {
+                        Id = "o",
+                        Name = "Orig",
+                        Role = ManualFilenameRuleRole.Original,
+                        Pattern = @"(?<lot_id>LOT\d+)_(?<test_stage>FT\d+)\.csv",
+                        RetestSemantics = ManualRetestSemantics.None,
+                        IsEnabled = true
+                    },
+                    new ManualFilenameRule
+                    {
+                        Id = "r",
+                        Name = "Retest",
+                        Role = ManualFilenameRuleRole.Retest,
+                        Pattern = @"(?<lot_id>LOT\d+)_(?<test_stage>FT\d+)_R(?<retest_round>\d+)\.csv",
+                        RetestSemantics = ManualRetestSemantics.Numbered,
+                        IsEnabled = true
+                    }
+                ]
+            }
+        };
+
+        var (lifecycle, store, dialogs) = await StartLifecycleAsync(manualV3);
+        using var vm = new FtImportWizardViewModel(store, dialogs, lifecycle.CurrentSession!, ["Sheet1"]);
+        await vm.InitializeAsync(Token);
+
+        await vm.AddFolderFromPathAsync(Path.Combine(_tempDir, "severe"));
+        await vm.CurrentDiscoveryTask;
+
+        Assert.False(vm.CanGoNext);
+        Assert.Contains(vm.Step1Diagnostics, d =>
+            d.Severity == FtImportDiagnosticSeverity.Error
+            && d.Message.Contains("InvalidNumericField", StringComparison.Ordinal));
+    }
 }

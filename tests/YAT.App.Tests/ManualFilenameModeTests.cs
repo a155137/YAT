@@ -2,8 +2,11 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using YAT.App.Tests.TestDoubles;
+using YAT.Application.Abstractions.ImportProfiles;
 using YAT.Application.FtImport;
 using YAT.Application.ImportProfiles;
+using YAT.app.FtImport;
 using YAT.app.ImportProfiles;
 using YAT.app.ViewModels;
 using YAT.app.Views;
@@ -522,5 +525,178 @@ public sealed class ManualFilenameModeUiTests
                 window.Close();
             }
         });
+    }
+
+    private sealed class StubWizardProfileStore(params ImportProfile[] profiles) : IImportProfileStore
+    {
+        public ImportProfileStoreSnapshot Enumerate() => new(profiles, []);
+        public ImportProfile? Load(Guid id) => profiles.FirstOrDefault(p => p.Id == id);
+        public void Create(ImportProfile profile) { }
+        public void Update(ImportProfile profile) { }
+        public void Delete(Guid id) { }
+    }
+
+    private sealed class StubWizardDialogs : IFtImportWizardDialogs
+    {
+        public Task<IReadOnlyList<string>> PickDatalogFilesAsync(IReadOnlyList<string>? acceptedExtensions = null) => Task.FromResult<IReadOnlyList<string>>([]);
+        public Task<string?> PickDatalogFolderAsync() => Task.FromResult<string?>(null);
+        public Task<string?> PickExternalHeaderCsvAsync() => Task.FromResult<string?>(null);
+        public Task<string?> ReadClipboardTextAsync() => Task.FromResult<string?>(null);
+    }
+
+    private sealed class StubWizardClipboard : YAT.app.Clipboard.IClipboardTextReader, YAT.app.Clipboard.IClipboardTextWriter
+    {
+        public Task<string?> ReadTextAsync(CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
+        public Task WriteTextAsync(string text, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    }
+
+    private sealed class StubWizardLifecycleDialogs : YAT.app.Lifecycle.IProjectLifecycleDialogs
+    {
+        public Task<YAT.app.Lifecycle.SaveChangesChoice> AskSaveChangesAsync(string projectName, bool closing) => Task.FromResult(YAT.app.Lifecycle.SaveChangesChoice.Discard);
+        public Task<string?> PickProjectToOpenAsync() => Task.FromResult<string?>(null);
+        public Task<string?> PickSaveLocationAsync(string suggestedFileName) => Task.FromResult<string?>(null);
+        public Task<bool> ConfirmOverwriteAsync(string destinationPath) => Task.FromResult(true);
+        public Task ShowErrorAsync(string message) => Task.CompletedTask;
+    }
+
+    [Fact(Explicit = true)]
+    public void CapturesStep1UnidentifiedVisibilityScreenshots()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "yat-ft-e03f-ui", Guid.NewGuid().ToString("N"));
+        var zeroDir = Path.Combine(tempRoot, "zero");
+        var nonzeroDir = Path.Combine(tempRoot, "nonzero");
+        Directory.CreateDirectory(zeroDir);
+        Directory.CreateDirectory(nonzeroDir);
+
+        File.WriteAllText(Path.Combine(zeroDir, "01_LOT1_F1_1.csv"), "UNIT_ID,SOFT_BIN,SITE_NUM,M1\n1,01,0,1.0\n");
+        File.WriteAllText(Path.Combine(nonzeroDir, "01_LOT1_F1_1.csv"), "UNIT_ID,SOFT_BIN,SITE_NUM,M1\n1,01,0,1.0\n");
+        File.WriteAllText(Path.Combine(nonzeroDir, "UNMATCHED_EXTRA.csv"), "UNIT_ID,SOFT_BIN,SITE_NUM,M1\n2,01,0,2.0\n");
+
+        var outDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..", "artifacts", "ft-e03f"));
+        Directory.CreateDirectory(outDir);
+
+        try
+        {
+            UiRunner.Value.Run(() =>
+            {
+                var pkgParsed = new ManualAiRulePackageParser().Parse("""
+                    {
+                      "packageType": "yat.manual_filename_rules",
+                      "packageVersion": 1,
+                      "acceptedExtensions": [".csv"],
+                      "manualRules": [
+                        {
+                          "id": "orig",
+                          "name": "Orig",
+                          "role": "original",
+                          "pattern": "\\d{2}_(?<lot_id>LOT\\d+)_(?<test_stage>F\\d+)_(?<file_part>\\d+)\\.csv",
+                          "isEnabled": true,
+                          "retestSemantics": "none",
+                          "ignoreCase": false
+                        }
+                      ]
+                    }
+                    """);
+                Assert.True(pkgParsed.IsSuccess);
+
+                var baseProfile = pkgParsed.Package!.ToValidationProfile();
+                var profile = baseProfile with
+                {
+                    Name = "FT-E03F Step1 Visibility Profile",
+                    StructureRules = new DatalogStructureRuleSet
+                    {
+                        Delimiter = ",",
+                        HeaderRow = new RowIdentifier { Kind = RowMatchKind.FixedRowIndex, RowNumber = 1 },
+                        DataStartRow = new RowIdentifier { Kind = RowMatchKind.FixedRowIndex, RowNumber = 2 },
+                        BinColumn = new ColumnSelector { Kind = ColumnSelectorKind.HeaderName, HeaderName = "SOFT_BIN" },
+                        SiteColumn = new ColumnSelector { Kind = ColumnSelectorKind.HeaderName, HeaderName = "SITE_NUM" }
+                    },
+                    BinRules = new BinRuleSet { GoodBins = ["01"], NonRetestFailBins = ["99"] },
+                    MissingValueRules = new MissingValueRuleSet { Markers = [""], Policy = MissingValuePolicy.UseMissing }
+                };
+
+                var composition = new YAT.app.Composition.CompositionRoot(TimeProvider.System, Path.Combine(tempRoot, "projects"));
+                using var workspace = composition.CreateProjectWorkspace();
+                var clipboard = new StubWizardClipboard();
+                var lifecycle = composition.CreateProjectLifecycle(workspace, clipboard, clipboard, new StubWizardLifecycleDialogs());
+
+                void WaitWithPump(Task task)
+                {
+                    while (!task.IsCompleted)
+                    {
+                        Dispatcher.UIThread.RunJobs();
+                        Thread.Sleep(15);
+                    }
+                    task.GetAwaiter().GetResult();
+                    Dispatcher.UIThread.RunJobs();
+                }
+
+                WaitWithPump(lifecycle.StartAsync());
+
+                using var vm = new FtImportWizardViewModel(
+                    new StubWizardProfileStore(profile),
+                    new StubWizardDialogs(),
+                    lifecycle.CurrentSession!,
+                    ["Sheet1"]);
+
+                var window = new FtImportWizardWindow(vm)
+                {
+                    Width = 980,
+                    Height = 720,
+                    Position = new PixelPoint(-20000, -20000),
+                    ShowInTaskbar = false
+                };
+
+                void PumpLayout()
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    window.Measure(new Size(980, 720));
+                    window.Arrange(new Rect(0, 0, 980, 720));
+                    window.UpdateLayout();
+                    Dispatcher.UIThread.RunJobs();
+                }
+
+                try
+                {
+                    window.Show();
+                    WaitWithPump(vm.InitializeAsync());
+
+                    WaitWithPump(vm.AddFolderFromPathAsync(zeroDir));
+                    WaitWithPump(vm.CurrentDiscoveryTask);
+                    PumpLayout();
+                    Assert.Equal(0, vm.UnidentifiedFileCount);
+                    Assert.DoesNotContain(vm.Step1Diagnostics, d => d.Message.Contains("will NOT be imported", StringComparison.Ordinal));
+                    using (var rtb = new RenderTargetBitmap(new PixelSize(980, 720), new Vector(96, 96)))
+                    {
+                        rtb.Render(window);
+#pragma warning disable CS0618
+                        rtb.Save(Path.Combine(outDir, "step1_unidentified_zero.png"));
+#pragma warning restore CS0618
+                    }
+
+                    vm.ClearSourcesCommand.Execute(null);
+                    WaitWithPump(vm.AddFolderFromPathAsync(nonzeroDir));
+                    WaitWithPump(vm.CurrentDiscoveryTask);
+                    PumpLayout();
+                    Assert.Equal(1, vm.UnidentifiedFileCount);
+                    Assert.Contains(vm.Step1Diagnostics, d => d.Message.Contains("will NOT be imported", StringComparison.Ordinal));
+                    using (var rtb = new RenderTargetBitmap(new PixelSize(980, 720), new Vector(96, 96)))
+                    {
+                        rtb.Render(window);
+#pragma warning disable CS0618
+                        rtb.Save(Path.Combine(outDir, "step1_unidentified_nonzero.png"));
+#pragma warning restore CS0618
+                    }
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
     }
 }

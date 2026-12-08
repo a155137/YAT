@@ -283,17 +283,31 @@ internal sealed class FtImportWizardWindow : Window
 
         var diagnosticsPanel = CreateDiagnosticsList("Step1DiagnosticsList", viewModel.Step1Diagnostics, nameof(FtImportWizardViewModel.HasStep1Diagnostics), viewModel);
 
+        var discoverySummaryText = new TextBlock
+        {
+            Name = "DiscoverySummaryTextBlock",
+            FontSize = 11.5,
+            Opacity = 0.85,
+            TextWrapping = TextWrapping.Wrap
+        };
+        discoverySummaryText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.DiscoverySummaryText))
+        {
+            Source = viewModel
+        });
+
         var grid = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,*,Auto,Auto"),
+            RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto"),
             RowSpacing = 10
         };
         grid.Children.Add(controlsBar);
-        Grid.SetRow(filesHost, 1);
+        Grid.SetRow(discoverySummaryText, 1);
+        grid.Children.Add(discoverySummaryText);
+        Grid.SetRow(filesHost, 2);
         grid.Children.Add(filesHost);
-        Grid.SetRow(externalHeaderSection, 2);
+        Grid.SetRow(externalHeaderSection, 3);
         grid.Children.Add(externalHeaderSection);
-        Grid.SetRow(diagnosticsPanel, 3);
+        Grid.SetRow(diagnosticsPanel, 4);
         grid.Children.Add(diagnosticsPanel);
         return grid;
     }

@@ -222,6 +222,34 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     public ObservableCollection<ExternalHeaderParseDiagnostic> ExternalHeaderDiagnostics { get; } = [];
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasUnidentifiedFiles))]
+    [NotifyPropertyChangedFor(nameof(DiscoverySummaryText))]
+    private int _identifiedFileCount;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasUnidentifiedFiles))]
+    [NotifyPropertyChangedFor(nameof(DiscoverySummaryText))]
+    private int _unidentifiedFileCount;
+
+    public bool HasUnidentifiedFiles => UnidentifiedFileCount > 0;
+
+    public string DiscoverySummaryText
+    {
+        get
+        {
+            if (IdentifiedFileCount == 0 && UnidentifiedFileCount == 0)
+            {
+                return "No datalog files discovered.";
+            }
+
+            var lotCount = _fileSelectionModel?.Discovery.LotGroups.Count ?? 0;
+            return UnidentifiedFileCount == 0
+                ? $"Matched: {IdentifiedFileCount} file(s) across {lotCount} lot(s) | Unidentified: 0"
+                : $"Matched: {IdentifiedFileCount} file(s) across {lotCount} lot(s) | Unidentified: {UnidentifiedFileCount} (excluded — review 'Unidentified Files')";
+        }
+    }
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsExternalHeaderEnabled))]
     [NotifyPropertyChangedFor(nameof(IsExternalHeaderDisabled))]
     [NotifyPropertyChangedFor(nameof(IsExternalHeaderReplace))]
@@ -1287,6 +1315,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         CancelBackgroundOperations();
         var generation = ++_discoveryGeneration;
         var cts = new CancellationTokenSource();
+        var token = cts.Token;
         _backgroundCts = cts;
         var explicitCopy = _explicitFilePaths.ToArray();
         var folderCopy = _folderPaths.ToArray();
@@ -1309,15 +1338,17 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
                     }
                 }
 
-                return _discoveryService.Discover(profile, mergedExplicit, primaryFolder, cts.Token);
-            }, cts.Token);
+                return _discoveryService.Discover(profile, mergedExplicit, primaryFolder, token);
+            }, token);
 
-            if (generation != _discoveryGeneration || cts.IsCancellationRequested)
+            if (generation != _discoveryGeneration || token.IsCancellationRequested)
             {
                 return;
             }
 
             _fileSelectionModel = new FtImportSelectionModel(discovery);
+            IdentifiedFileCount = discovery.Files.Count(f => f.IsIdentified);
+            UnidentifiedFileCount = discovery.Files.Count(f => !f.IsIdentified);
 
             var stages = discovery.Files
                 .Where(f => f.IsIdentified && f.Match is not null)
@@ -1355,7 +1386,9 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
             StatusMessage = discovery.Files.Count == 0
                 ? "No supported datalog files were found."
-                : $"Discovered {discovery.Files.Count} file(s) across {discovery.LotGroups.Count} lot(s).";
+                : UnidentifiedFileCount == 0
+                    ? $"Discovered {discovery.Files.Count} file(s) across {discovery.LotGroups.Count} lot(s)."
+                    : $"Discovered {discovery.Files.Count} file(s) across {discovery.LotGroups.Count} lot(s) ({UnidentifiedFileCount} unidentified, excluded from import).";
         }
         catch (OperationCanceledException)
         {
@@ -1533,6 +1566,15 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         foreach (var diag in _currentPlanResult.AllDiagnostics)
         {
             Step1Diagnostics.Add(diag);
+        }
+
+        var unidentifiedCount = _fileSelectionModel.Discovery.Files.Count(f => !f.IsIdentified);
+        if (unidentifiedCount > 0)
+        {
+            Step1Diagnostics.Add(new FtImportDiagnostic(
+                FtImportDiagnosticSeverity.Warning,
+                FtImportDiagnosticCode.FilenameMatchFailed,
+                $"{unidentifiedCount} unidentified file(s) will NOT be imported. Expand 'Unidentified Files' above to review excluded filenames."));
         }
 
         OnPropertyChanged(nameof(HasStep1Diagnostics));
@@ -1717,8 +1759,11 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
             _suppressStageCallback = false;
         }
 
+        IdentifiedFileCount = 0;
+        UnidentifiedFileCount = 0;
         LotGroups.Clear();
         Step1Diagnostics.Clear();
+        OnPropertyChanged(nameof(DiscoverySummaryText));
         OnPropertyChanged(nameof(HasStep1Diagnostics));
         NotifyStepStateChanged();
     }
