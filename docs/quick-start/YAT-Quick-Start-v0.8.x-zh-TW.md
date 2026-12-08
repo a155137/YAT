@@ -1,0 +1,192 @@
+<div align="center"><img src="images/yat-logo.png" alt="YAT Logo" width="56" /></div>
+
+# YAT 快速入門指南（Quick Start Guide）
+
+**版本 v0.8.x｜基於 YAT v0.8.0 功能實作｜適用於半導體產品工程師（Product Engineer）**
+
+---
+
+## 01 — 開始使用（Getting Started）
+
+**YAT** 是專為半導體產品與測試資料分析設計的 Windows 離線桌面工具，協助工程師快速完成 **FT Datalog 批次匯入與驗證**、**工作表檢視與 Excel 匯出**、**統計圖表繪製** 與 **PowerPoint 報告彙整**。
+
+### 系統需求與啟動方式
+- **支援作業系統**：Windows 10 / Windows 11（64 位元 `win-x64`）。
+- **免安裝執行環境**：YAT 採用 **自包含部署（Self-contained Deployment）**，已內建所需 .NET Runtime，無需額外安裝 .NET SDK 或 Runtime。
+- **安裝與啟動**：
+  1. 前往官方發行頁面下載 `YAT-v0.8.0-win-x64.zip`（或最新 `v0.8.x` 發行套件）：[https://github.com/a155137/YAT/releases](https://github.com/a155137/YAT/releases)
+  2. 將壓縮檔完整解壓縮至具備寫入權限的本機資料夾（切勿直接於壓縮預覽視窗內執行）。
+  3. 雙擊 `YAT.exe` 即可啟動應用程式。
+
+### 自動更新與手動更新流程
+- **自動檢查**：YAT 每日於啟動時自動檢查一次更新；若有新版本，將跳出更新通知視窗，需由使用者明確確認後才會下載並安裝。
+- **手動檢查**：隨時於主選單點選 **`Help > Check for Updates...`** 開啟更新視窗：
+  1. 檢視 `Current version`、`Available version` 與 `Release Notes`。
+  2. 點選 **`Download`** 下載更新套件（完整包或差異更新包）。
+  3. 驗證完成後點選 **`Install Update`**，YAT 將自動套用更新並重新啟動。
+
+---
+
+## 02 — 工作表操作、刪除與 Excel 匯出（Worksheet & Excel Export）
+
+YAT 主視窗左側為 **`Project Explorer`**（管理專案與工作表）及 **`Graphs`**（圖表管理），右側為高效能虛擬化工作表檢視區。
+
+![主視窗與工作表畫面](images/01-main-worksheet.png)
+
+### 從 Excel 複製並貼上資料
+1. 在 Excel 中選取包含**第一列欄位標題**的儲存格範圍並複製（`Ctrl+C`）。
+2. 切換至 YAT 空白工作表（或點選目標欄標題），按下 **`Ctrl+V`**：
+   - **未選取任何欄位時**：`Ctrl+V` 會自動附加新欄位至工作表。
+   - **已點選特定欄標題時**：`Ctrl+V` 會將資料貼入該欄起算之欄位範圍。
+
+### 基本工作表操作與資料篩選（Filter Data）
+- **切換與新增工作表**：於左側 `Project Explorer` 點選工作表即可切換；於專案節點按右鍵可選擇 **`New Worksheet`**。
+- **分頁瀏覽與欄位操作**：透過右上角 **`Previous`** / **`Next`** 切換顯示分頁；工作表網格為**唯讀檢視**（Read-only），可於欄標題按右鍵執行 **`Copy Selected Columns`**（`Ctrl+C`）或 **`Delete Selected Columns`**（`Delete`）。
+- **資料篩選**：在 `Graph` 或 `Statistics` 設定視窗點選 `Filter` 右側 **`Edit...`**，最多可設定 **20 個條件**（一律以 **AND** 交集組合）；支援多值選取（`is any of` / `is not any of`、`between`、比較運算子及 **`(Missing)`** 核取方塊）。
+
+### 刪除工作表（Delete Worksheet）與儲存空間說明
+- 於 `Project Explorer` 對目標工作表按右鍵選擇 **`Delete Worksheet...`**，將跳出確認對話框（預設聚焦 `Cancel`，按 `Esc` 取消），顯示列數／欄數及**將一併關閉的關聯圖表視窗數量**。
+- **不可復原與邏輯刪除**：確認刪除後無法復原（`This action cannot be undone`），且關聯圖表會一併關閉。工作表為邏輯刪除，所釋放空間可由 DuckDB 重複利用，但 `.yat` 檔案體積**未必會立即縮小**；邏輯刪除亦**不等同於安全抹除**。
+- **儲存與空間回收**：透過 **`File > Save`**（`Ctrl+S`）或 **`File > Save As...`**（`Ctrl+Shift+S`）儲存專案；使用 `Save As...` 另存新檔可能回收未使用的儲存空間（不保證必定縮減）。*（註：Compact Project 與 Save 時自動壓縮功能尚未實作。）*
+
+<div class="fig-row">
+  <figure class="shot" style="width:46%">
+    <img src="images/35-delete-worksheet-confirm.png" alt="刪除工作表確認視窗" />
+    <figcaption>Delete Worksheet 確認視窗（顯示關聯圖表數）</figcaption>
+  </figure>
+  <figure class="shot" style="width:51%">
+    <img src="images/36-excel-export-scope.png" alt="工作表匯出至 Excel 設定視窗" />
+    <figcaption>Export to Excel 範圍選擇與摘要預覽</figcaption>
+  </figure>
+</div>
+
+### 匯出工作表至 Excel（Export to Excel）
+- **開啟方式**：點選主選單 **`File > Export to Excel...`**（可選 `Current Worksheet` 或 `All Worksheets`），或於 `Project Explorer` 工作表右鍵選擇 **`Export to Excel...`**。
+- **匯出特性與上限**：匯出該工作表**全部資料列與欄位**（不受圖表篩選影響），保留粗體表頭、數值精度（Excel 約 15 位有效數字限制）、前導零字串、`NULL` 與 Unicode。單張 Excel 上限為 **16,384 欄**、**1,048,575 筆資料列**（超過自動拆表並重複表頭）；但不保證 Microsoft Excel 能開啟任意龐大尺寸的 `.xlsx` 檔案。
+- **取消、保護與自動開啟**：支援背景串流與中途取消，失敗或取消時保留既有目的檔；成功發布後將**自動以 Windows 預設程式開啟 `.xlsx` 一次**（若自動開啟失敗，已匯出的檔案仍有效保存）。
+
+---
+
+## 03 — 建立統計圖表與自適應側邊欄（Graphs & Adaptive Sidebar）
+
+透過主選單 **`Graph`** 可針對目前作用中的工作表繪製五種統計圖表：
+
+| 選單項目 | 圖表類型 | 常見工程用途 |
+| :--- | :--- | :--- |
+| **`Scatter Plot...`** | 散佈圖 | 觀察兩項電性參數相關性（如 `Vth_V` vs `Idsat_mA`），可選顯示迴歸線。 |
+| **`Histogram...`** | 直方圖 | 檢視單一測項分佈形狀、組距與常態擬合曲線。 |
+| **`Probability Plot...`** | 常態機率圖 | 檢查量測數據是否符合常態分佈與極端離群點。 |
+| **`Empirical CDF...`** | 經驗累積分布圖 | 比較不同 Lot 或 Site 的累積百分位數分佈差異。 |
+| **`Box Plot...`** | 盒鬚圖 | 快速比較多組別（如 `SITE`）或多項測項的中位數、四分位距與離群值。 |
+
+- **分群（`Group`）與分面（`Panel`）**：指派 `Group` 可依類別著色並顯示圖例；指派 `Panel` 可切分為最多 9 個並排子圖並統一座標軸（`Box Plot` 不支援 `Panel` 分面）。`Histogram`、`Probability Plot`、`Empirical CDF` 與 `Box Plot` 亦支援同時選取多項量測變數。
+
+<div class="fig-row">
+  <figure class="shot" style="width:42%">
+    <img src="images/02-graph-setup.png" alt="圖表設定視窗（Graph Setup）" />
+    <figcaption>圖表設定視窗（Graph Setup）</figcaption>
+  </figure>
+  <figure class="shot" style="width:55%">
+    <img src="images/03-graph-scatter.png" alt="分群與分面散佈圖（Scatter Plot）" />
+    <figcaption>依 SITE 分組、依 Lot 分面之散佈圖（Scatter Plot）</figcaption>
+  </figure>
+</div>
+
+### 自適應可展開圖表側邊欄（Adaptive Graph Sidebar）
+當圖例或統計面板包含大量分組時，圖表右側邊欄會自動調整版面：
+- **收合與展開**：項目超出空間時會自動顯示 **`… N more`**；左鍵點擊即可展開完整清單或收合。
+- **獨立捲動**：將滑鼠移至側邊欄並滾動滾輪可上下捲動項目，不會誤觸繪圖區縮放。
+
+<div class="fig-row">
+  <figure class="shot" style="width:48.5%">
+    <img src="images/27-graph-sidebar-collapsed.png" alt="側邊欄自動收合顯示 … N more" />
+    <figcaption>分組過多時自動收合顯示 <code>… N more</code></figcaption>
+  </figure>
+  <figure class="shot" style="width:48.5%">
+    <img src="images/28-graph-sidebar-expanded.png" alt="側邊欄展開並整合顯示圖例與統計" />
+    <figcaption>展開並自適應配置全部群組與統計資訊</figcaption>
+  </figure>
+</div>
+
+---
+
+## 04 — 圖表管理與匯出（Graph Manager and Export）
+
+主視窗左側下方的 **`Graphs`** 面板即時列出所有已開啟的圖表視窗：
+- **切換、排序與關閉**：點選項目帶至前景（含最小化視窗）；上下拖曳排序（決定簡報投影片順序）；雙擊或右鍵 **`Rename`** 重新命名；右鍵 **`Close`** 或點選 **`Close All`** 關閉。
+- **單張匯出**：於圖表視窗內點選 **`Copy Image`**（`Ctrl+C`）、**`Export PNG...`** 或 **`Export PowerPoint...`**。
+- **批次 PowerPoint 匯出**：點選 `Graphs` 面板右上角 **`PPTX`**，勾選圖表並選擇 **`Layout (16:9)`**（如 `4 per slide (2×2)`）與 **`Graph Theme`**（`Light` / `Dark`），即可一次產出簡報。
+
+<div class="fig-row">
+  <figure class="shot" style="width:60%">
+    <img src="images/05-graph-manager.png" alt="Graphs 面板管理已開啟圖表" />
+    <figcaption>左側 Graphs 面板管理已開啟圖表</figcaption>
+  </figure>
+  <figure class="shot" style="width:37%">
+    <img src="images/05b-batch-pptx.png" alt="Batch PowerPoint Export 視窗" />
+    <figcaption>Batch PowerPoint Export 設定視窗</figcaption>
+  </figure>
+</div>
+
+---
+
+## 05 — FT Datalog 匯入與資料驗證（FT Datalog Import & Verification）
+
+透過 **`File > Import FT Datalog...`** 啟動三步驟 **`FT Datalog Import Wizard`**：
+
+<div class="fig-row">
+  <figure class="shot" style="width:52%">
+    <img src="images/31-ft-unidentified-files.png" alt="Step 1 未識別檔案提示" />
+    <figcaption>Step 1 分批識別與 Unidentified Files 提示</figcaption>
+  </figure>
+  <figure class="shot" style="width:45%">
+    <img src="images/32-ft-verify-step3.png" alt="Step 3 匯入資料獨立驗證選項" />
+    <figcaption>Step 3 預設啟用 Verify imported data 獨立驗證</figcaption>
+  </figure>
+</div>
+
+### 操作步驟與保留原則
+1. **Step 1 — 選擇 Profile 與檔案**：選擇 **`Import Profile`** 後加入檔案或資料夾；無法匹配規則的檔案會獨立列於 **`Unidentified Files`** 並明確標示不會納入匯入。
+2. **Step 2 — 選擇量測測項**：使用 **`Add >`** / **`< Remove`** 挑選欲匯入的測項，並可透過搜尋框快速過濾。
+3. **Step 3 — 確認匯入與獨立驗證**：
+   - **`Verify imported data` 預設為勾選**（每次匯入皆可手動取消）；啟用時會在資料交易提交（commit）前，逐列比對寫入工作表與來源 Datalog 之數值一致性（大型資料集會增加匯入時間）。
+   - 若驗證失敗或使用者取消，系統將**復原整個匯入交易（不建立工作表）**；完成後可點選 **`Copy Verification Report`** 複製驗證摘要報告。
+- **Multi-Lot 與 Retest 原則**：同一 Lot 與標準化 Stage 下，無 Retest 之 Original 及最新 Retest 回合保留全部有效列；有後續 Retest 之較早回合僅保留 Good BIN 與 Non-Retest Fail BIN。跨 Lot 缺欄補 `0.0`，數值解析錯誤不補 `0.0`。
+
+---
+
+## 06 — FT Import Profile 建立器（Auto 與 AI 輔助手動模式）
+
+透過 **`File > FT Profile Manager...`** 可建立或編輯 `Import Profile`。於 Step 1 可依檔名複雜度選擇兩種模式：
+
+<div class="fig-row">
+  <figure class="shot" style="width:48.5%">
+    <img src="images/29-pb-manual-mode-step1.png" alt="Step 1 選擇 Auto Mode 或 Advanced Manual Mode" />
+    <figcaption>Step 1 選擇 Auto Mode 或 Advanced Manual Mode</figcaption>
+  </figure>
+  <figure class="shot" style="width:48.5%">
+    <img src="images/30-pb-ai-rule-preview.png" alt="Step 2 AI 規則預覽與驗證結果" />
+    <figcaption>Step 2 Paste AI Rules 後的規則與範例預覽</figcaption>
+  </figure>
+</div>
+
+### 模式一：Auto Mode（標準分隔符號雙樣本）
+載入 Original（及選填 Retest）樣本檔後，於 Step 2 反白選取 `LotId`、`TestStage`、`RetestRole`（如 `R`）與 `RetestRound`（如 `1`）並指派角色，再依序完成 Step 3（表頭／資料列）、Step 4（結構欄）與 Step 5（Bin & Missing），點選 **`Validate`** 與 **`Save`**。
+
+### 模式二：Advanced Manual Mode（AI 輔助檔名規則四步驟，無需 Regex / JSON 背景）
+當檔名規則複雜、含多組命名格式或需要 Stage 對照時，可直接透過 AI 助手完成規則建立：
+1. **Copy AI Prompt**：切換至 **`Advanced Manual Mode`** 並進入 Step 2，點選 **`Copy AI Prompt`**（系統產生的提示詞不含任何機密檔案路徑或 Datalog 內容）。
+2. **提供匿名檔名範例給 AI**：將提示詞貼入您的外部 AI 助手，並附上**已去識別化／匿名的代表性 Original 與 Retest 檔名**（含副檔名），回答 AI 的確認問題。
+3. **Paste AI Rules**：複製 AI 回傳的完整規則套件，回到 YAT 點選 **`Paste AI Rules`**。
+4. **Preview, Validate and Apply**：在 **`AI Rule Package Preview`** 確認解析出的規則、Stage 映射與範例檢查皆通過後，點選 **`Apply Filename Rules`**，再完成 Step 3–5 並儲存即可。
+
+---
+
+## 07 — 外部標頭映射（External Header Import）
+
+當 Datalog 原始標頭為暫存器代號（如 `Reg300`）時，可在 **FT Datalog Import Wizard Step 1** 啟用 **`External Header Mapping`**（`Replace` 或 `Combine` 模式）：
+
+![FT 匯入精靈 Step 2 轉換後測項名稱與預覽](images/08-ft-import-step2.png)
+
+- **兩列格式**：第 1 列為 `New Header`、第 2 列為 `Original Header`；支援 **`Load CSV...`** 或於 Excel 複製兩列後點選 **`Paste Header`**（不支援直接載入 `.xlsx`）。
+- **搜尋、預覽與驗證**：Step 2 支援同時以原始名稱、外部名稱與最終名稱搜尋；系統僅針對**已選取輸出（Selected）**測項檢查最終名稱是否重複或撞名系統保留欄位。外部標頭映射僅套用於當次匯入，不會寫入 `Import Profile`。

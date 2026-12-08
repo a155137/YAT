@@ -1,0 +1,50 @@
+{
+  "packageType": "yat.manual_filename_rules",
+  "packageVersion": 1,
+  "acceptedExtensions": [".csv"],
+  "manualRules": [
+    {
+      "id": "osat-orig",
+      "name": "OSAT Original Part",
+      "role": "original",
+      "pattern": "OSAT_(?<lot_id>[A-Za-z0-9]+)_(?<test_stage>FT\\d+)_P(?<file_part>\\d+)\\.csv",
+      "isEnabled": true,
+      "retestSemantics": "none",
+      "ignoreCase": false
+    },
+    {
+      "id": "osat-retest",
+      "name": "OSAT Numbered Retest",
+      "role": "retest",
+      "pattern": "OSAT_(?<lot_id>[A-Za-z0-9]+)_(?<test_stage>RT)_R(?<retest_round>\\d+)_P(?<file_part>\\d+)\\.csv",
+      "isEnabled": true,
+      "retestSemantics": "numbered",
+      "ignoreCase": false
+    }
+  ],
+  "retestStageMappings": [
+    {
+      "kind": "exact",
+      "retestStage": "RT",
+      "canonicalStage": "FT1"
+    }
+  ],
+  "examples": [
+    {
+      "fileName": "OSAT_LOT881_FT1_P1.csv",
+      "expectedLotId": "LOT881",
+      "expectedTestStage": "FT1",
+      "expectedRetestRole": "original",
+      "expectedRetestRound": null,
+      "expectedFilePart": 1
+    },
+    {
+      "fileName": "OSAT_LOT881_RT_R2_P1.csv",
+      "expectedLotId": "LOT881",
+      "expectedTestStage": "FT1",
+      "expectedRetestRole": "retest",
+      "expectedRetestRound": 2,
+      "expectedFilePart": 1
+    }
+  ]
+}

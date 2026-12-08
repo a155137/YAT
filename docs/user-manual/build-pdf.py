@@ -1,4 +1,4 @@
-"""Reproducible Markdown-to-PDF generator for YAT User Manual (v0.7.x).
+"""Reproducible Markdown-to-PDF generator for YAT User Manual (v0.8.x).
 
 Requirements:
   - Python 3.10+ (standard library only; no third-party pip packages required)
@@ -6,7 +6,7 @@ Requirements:
 
 Usage:
   py build-pdf.py
-  py build-pdf.py --input YAT-User-Manual-v0.7.x-zh-TW.md --output YAT-User-Manual-v0.7.x-zh-TW.pdf
+  py build-pdf.py --input YAT-User-Manual-v0.8.x-zh-TW.md --output YAT-User-Manual-v0.8.x-zh-TW.pdf
 """
 
 import argparse
@@ -18,8 +18,8 @@ import subprocess
 import zlib
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_MD = os.path.join(SCRIPT_DIR, "YAT-User-Manual-v0.7.x-zh-TW.md")
-DEFAULT_PDF = os.path.join(SCRIPT_DIR, "YAT-User-Manual-v0.7.x-zh-TW.pdf")
+DEFAULT_MD = os.path.join(SCRIPT_DIR, "YAT-User-Manual-v0.8.x-zh-TW.md")
+DEFAULT_PDF = os.path.join(SCRIPT_DIR, "YAT-User-Manual-v0.8.x-zh-TW.pdf")
 
 
 def find_browser(explicit: str | None = None) -> str:
@@ -58,6 +58,9 @@ def parse_markdown(lines: list[str]):
     in_ol = False
     in_nested_ul = False
     in_html_block = False
+    in_code_block = False
+    code_fence = "```"
+    code_lines: list[str] = []
     cover_closed = False
 
     def close_lists():
@@ -73,9 +76,29 @@ def parse_markdown(lines: list[str]):
             out.append("</ul>")
             in_ul = False
 
+    has_toc = any(l.strip() == "<!-- TOC -->" for l in lines)
     while i < len(lines):
         line = lines[i]
         stripped = line.strip()
+
+        if in_code_block:
+            if stripped == code_fence:
+                out.append("<pre><code>" + html.escape("\n".join(code_lines)) + "</code></pre>")
+                code_lines = []
+                in_code_block = False
+            else:
+                code_lines.append(line.rstrip("\r\n"))
+            i += 1
+            continue
+
+        m_fence = re.match(r"^(`{3,})(.*)$", stripped)
+        if m_fence:
+            close_lists()
+            in_code_block = True
+            code_fence = m_fence.group(1)
+            code_lines = []
+            i += 1
+            continue
 
         if in_html_block:
             out.append(line)
@@ -110,7 +133,10 @@ def parse_markdown(lines: list[str]):
 
         if stripped == "---":
             close_lists()
-            if cover_closed:
+            if not cover_closed and not has_toc:
+                out.append("</div>")
+                cover_closed = True
+            elif cover_closed:
                 out.append("<hr />")
             i += 1
             continue
@@ -328,18 +354,29 @@ def extract_page_map(pdf_path: str) -> tuple[int, dict[str, int], int, bool]:
     return len(page_order), dest_map, font_count, has_link
 
 
-def wrap_html(body_html: str) -> str:
+def wrap_html(body_html: str, is_quick_start: bool = False) -> str:
+    doc_title = (
+        "YAT v0.8.x 快速入門指南（Quick Start Guide）"
+        if is_quick_start
+        else "YAT v0.8.x 使用者操作手冊（User Manual）"
+    )
+    footer_left = (
+        "YAT v0.8.x — Quick Start (zh-TW)"
+        if is_quick_start
+        else "YAT v0.8.x — User Manual (zh-TW)"
+    )
+    body_class = ' class="quick-start"' if is_quick_start else ""
     return f"""<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8" />
-<title>YAT v0.7.x 使用者操作手冊（User Manual）</title>
+<title>{doc_title}</title>
 <style>
   @page {{
     size: A4;
     margin: 12mm 14mm 14mm 14mm;
     @bottom-left {{
-      content: "YAT v0.7.x — User Manual (zh-TW)";
+      content: "{footer_left}";
       font-family: "Microsoft JhengHei", "Noto Sans TC", sans-serif;
       font-size: 8.5pt;
       color: #64748b;
@@ -369,6 +406,19 @@ def wrap_html(body_html: str) -> str:
     text-align: center;
     page-break-after: always;
     break-after: page;
+  }}
+  body.quick-start .cover-page {{
+    padding-top: 4mm;
+    padding-bottom: 6px;
+    border-bottom: 1px solid #cbd5e1;
+    margin-bottom: 10px;
+    page-break-after: auto;
+    break-after: auto;
+  }}
+  body.quick-start h2.section-title {{
+    page-break-before: auto;
+    break-before: auto;
+    margin-top: 12px;
   }}
   .cover-page img {{
     border: none;
@@ -456,6 +506,23 @@ def wrap_html(body_html: str) -> str:
     padding: 0.5px 4px;
     color: #0f172a;
   }}
+  pre {{
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 5px;
+    padding: 8px 10px;
+    margin: 5px 0 8px 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 7.8pt;
+    line-height: 1.38;
+  }}
+  pre code {{
+    background: transparent;
+    border: none;
+    padding: 0;
+    font-size: 7.8pt;
+  }}
   hr {{
     border: none;
     border-top: 1px solid #cbd5e1;
@@ -489,6 +556,26 @@ def wrap_html(body_html: str) -> str:
     color: #0c4a6e;
     break-inside: avoid;
   }}
+  .fig-row {{
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+    margin: 5px 0 7px 0;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }}
+  .fig-row figure.shot {{
+    margin: 0;
+  }}
+  .fig-row figure.shot img {{
+    max-width: 100%;
+    max-height: 68mm;
+  }}
+  body.quick-start figure.shot img,
+  body.quick-start .fig-row figure.shot img {{
+    max-height: 66mm;
+  }}
   figure.shot {{
     margin: 5px auto 7px auto;
     text-align: center;
@@ -497,14 +584,14 @@ def wrap_html(body_html: str) -> str:
   }}
   figure.shot img {{
     max-width: 92%;
-    max-height: 82mm;
+    max-height: 74mm;
     border: 1px solid #cbd5e1;
     border-radius: 4px;
     box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
   }}
   figure.shot-tall img {{
     max-width: 96%;
-    max-height: 92mm;
+    max-height: 86mm;
   }}
   figure.shot-compact img {{
     max-width: 88%;
@@ -517,7 +604,7 @@ def wrap_html(body_html: str) -> str:
   }}
 </style>
 </head>
-<body>
+<body{body_class}>
 {body_html}
 </body>
 </html>
@@ -539,14 +626,15 @@ def main():
     with open(md_path, "r", encoding="utf-8") as f:
         lines = f.read().splitlines()
 
+    is_quick_start = "quick-start" in md_path.lower() or not any(l.strip() == "<!-- TOC -->" for l in lines)
     raw_body, chapters = parse_markdown(lines)
 
     toc_pass1 = build_toc_html(chapters, {})
-    render_pdf(wrap_html(raw_body.replace("<!-- TOC_PLACEHOLDER -->", toc_pass1)), html_path, pdf_path, browser_path)
+    render_pdf(wrap_html(raw_body.replace("<!-- TOC_PLACEHOLDER -->", toc_pass1), is_quick_start), html_path, pdf_path, browser_path)
     _, page_map, _, _ = extract_page_map(pdf_path)
 
     toc_pass2 = build_toc_html(chapters, page_map)
-    render_pdf(wrap_html(raw_body.replace("<!-- TOC_PLACEHOLDER -->", toc_pass2)), html_path, pdf_path, browser_path)
+    render_pdf(wrap_html(raw_body.replace("<!-- TOC_PLACEHOLDER -->", toc_pass2), is_quick_start), html_path, pdf_path, browser_path)
     pages2, page_map2, fonts, has_link = extract_page_map(pdf_path)
 
     if os.path.exists(html_path):
