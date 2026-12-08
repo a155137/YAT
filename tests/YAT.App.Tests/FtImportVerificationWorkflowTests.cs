@@ -101,7 +101,7 @@ public sealed class FtImportVerificationWorkflowTests : IDisposable
         var dialogs = new StubDialogs(clipboard) { FilesToPick = Directory.GetFiles(dataDir) };
         var profileStore = new StubProfileStore(profile);
 
-        // 1. Provisional default is checked, preserved across Back/Next, and can be toggled OFF.
+        // 1. Default is checked, preserved across Back/Next, and can be toggled OFF.
         using (var vmOff = new FtImportWizardViewModel(profileStore, dialogs, session, []))
         {
             await vmOff.InitializeAsync(Token);

@@ -391,11 +391,11 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     [NotifyCanExecuteChangedFor(nameof(CopyVerificationReportCommand))]
     private bool _isImporting;
 
-    // Provisional UI default: checked. Final default decision remains deferred to FT-E04E.
-    internal const bool ProvisionalVerifyImportedDataDefault = true;
+    // Default checked per PM FT-E04E acceptance; no persistent profile or global settings.
+    internal const bool VerifyImportedDataDefault = true;
 
     [ObservableProperty]
-    private bool _verifyImportedData = ProvisionalVerifyImportedDataDefault;
+    private bool _verifyImportedData = VerifyImportedDataDefault;
 
     public bool CanEditVerificationOption => !IsImporting;
 

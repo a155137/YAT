@@ -193,15 +193,15 @@ public sealed class FtPreCommitVerificationBenchmarkTests : IDisposable
                 Assert.Equal(res.TotalRetainedRowCount, persistedRows);
                 Assert.Equal(totalCols, reopenedCols.Count);
                 Assert.Equal("LOT01", ((StringRawDataColumn)firstRowBlock.Columns[0]).Values[0]);
-                Assert.Equal("01", ((StringRawDataColumn)firstRowBlock.Columns[1]).Values[0]);
-                Assert.Equal(0.0, ((NumericRawDataColumn)firstRowBlock.Columns[2]).Values[0]);
+                Assert.Equal("99", ((StringRawDataColumn)firstRowBlock.Columns[1]).Values[0]);
+                Assert.Null(((NumericRawDataColumn)firstRowBlock.Columns[2]).Values[0]);
                 Assert.Equal(4.99, ((NumericRawDataColumn)firstRowBlock.Columns[3]).Values[0]);
                 Assert.Equal("LOT01", ((StringRawDataColumn)boundaryBlock.Columns[0]).Values[0]);
-                Assert.Equal(0.0, ((NumericRawDataColumn)boundaryBlock.Columns[1]).Values[0]);
-                Assert.Equal(4.99, ((NumericRawDataColumn)boundaryBlock.Columns[2]).Values[0]);
+                Assert.Equal(0.096, ((NumericRawDataColumn)boundaryBlock.Columns[1]).Values[0]);
+                Assert.Equal(5.086, ((NumericRawDataColumn)boundaryBlock.Columns[2]).Values[0]);
                 Assert.Equal("LOT01", ((StringRawDataColumn)lastRowBlock.Columns[0]).Values[0]);
-                Assert.Equal(0.0, ((NumericRawDataColumn)lastRowBlock.Columns[1]).Values[0]);
-                Assert.Equal(4.99, ((NumericRawDataColumn)lastRowBlock.Columns[2]).Values[0]);
+                Assert.Equal(0.999, ((NumericRawDataColumn)lastRowBlock.Columns[1]).Values[0]);
+                Assert.Equal(5.989, ((NumericRawDataColumn)lastRowBlock.Columns[2]).Values[0]);
                 Report($"  reopenCheck   : PASSED (rowCount={persistedRows:N0}, cols={reopenedCols.Count}, verified row 0 / 4096 / {persistedRows - 1})");
             }
         }
