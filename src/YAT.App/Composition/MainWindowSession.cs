@@ -2,6 +2,7 @@ using System.Diagnostics;
 using YAT.Application.Abstractions.Persistence;
 using YAT.Application.Analyses;
 using YAT.Application.Exceptions;
+using YAT.Application.Export;
 using YAT.Application.Features.Projects.CreateProject;
 using YAT.Application.Features.Projects.RenameProject;
 using YAT.Application.Features.Worksheets.AddWorksheetColumn;
@@ -52,6 +53,8 @@ public sealed class MainWindowSession
     private readonly Guid? _projectId;
     private readonly IAtomicWorksheetCreator? _atomicWorksheetCreator;
     private readonly DeleteWorksheetHandler? _deleteWorksheet;
+    private readonly WorksheetExcelExportService? _excelExport;
+    private readonly string? _workingDatabaseFilePath;
     private readonly FtStreamingImportService _ftStreamingImport = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly HashSet<Guid> _deletedWorksheetIds = [];
@@ -78,7 +81,9 @@ public sealed class MainWindowSession
         AnalysisDataQueryService analysisData,
         Guid? projectId,
         IAtomicWorksheetCreator? atomicWorksheetCreator = null,
-        DeleteWorksheetHandler? deleteWorksheet = null)
+        DeleteWorksheetHandler? deleteWorksheet = null,
+        WorksheetExcelExportService? excelExport = null,
+        string? workingDatabaseFilePath = null)
     {
         _createProject = createProject;
         _renameProject = renameProject;
@@ -100,7 +105,11 @@ public sealed class MainWindowSession
         _projectId = projectId;
         _atomicWorksheetCreator = atomicWorksheetCreator;
         _deleteWorksheet = deleteWorksheet;
+        _excelExport = excelExport;
+        _workingDatabaseFilePath = workingDatabaseFilePath;
     }
+
+    internal string? WorkingDatabaseFilePath => _workingDatabaseFilePath;
 
     // Raised on the calling context after a successful operation that changed the project: create or rename a project
     // or worksheet, add a column, paste (when something was pasted) and delete columns. Failed operations raise nothing.
@@ -339,6 +348,28 @@ public sealed class MainWindowSession
         {
             return _deletedWorksheetIds.Contains(worksheetId);
         }
+    }
+
+    // Read-only bounded streaming Excel export under exclusive session coordination; never raises ProjectModified.
+    internal Task<ExcelExportResult> ExportExcelAsync(
+        ExcelExportRequest request,
+        IProgress<ExcelExportProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (_excelExport is null)
+        {
+            throw new NotSupportedException("Excel export requires a persistent project session.");
+        }
+
+        if (_projectId is not { } projectId || projectId != request.ProjectId)
+        {
+            throw new InvalidOperationException("The target project does not match the active project session.");
+        }
+
+        return RunExclusiveAsync(
+            () => _excelExport.ExportAsync(request, progress, cancellationToken),
+            cancellationToken);
     }
 
     // Loads page metadata (columns in Index order and row counts) without reading raw cell values, off the UI thread.

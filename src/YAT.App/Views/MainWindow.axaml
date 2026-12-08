@@ -130,6 +130,7 @@
                 <Separator />
                 <MenuItem Name="FtImportDatalogMenuItem" Header="_Import FT Datalog..." Command="{Binding ImportFtDatalogCommand}" />
                 <MenuItem Name="FtImportProfilesMenuItem" Header="_FT Profile Manager..." Command="{Binding OpenImportProfileManagerCommand}" />
+                <MenuItem Name="ExportToExcelMenuItem" Header="_Export to Excel..." Command="{Binding ExportToExcelCommand}" />
                 <Separator />
                 <!-- Closes the window: the same close path (and save prompt) as the title bar. -->
                 <MenuItem Header="E_xit" Click="OnExitClick" />
@@ -290,6 +291,10 @@
                                 <StackPanel Orientation="Horizontal" Spacing="6" Background="Transparent">
                                     <StackPanel.ContextMenu>
                                         <ContextMenu>
+                                            <MenuItem Header="Export to Excel..."
+                                                      Command="{Binding $parent[Window].((vm:MainWindowShellViewModel)DataContext).ExportWorksheetToExcelCommand}"
+                                                      CommandParameter="{Binding}" />
+                                            <Separator />
                                             <MenuItem Header="Delete Worksheet..."
                                                       Command="{Binding $parent[Window].((vm:MainWindowShellViewModel)DataContext).Project.DeleteWorksheetCommand}"
                                                       CommandParameter="{Binding}" />

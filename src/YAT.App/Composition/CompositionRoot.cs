@@ -1,6 +1,7 @@
 using YAT.Application.Abstractions.ImportProfiles;
 using YAT.Application.Analyses;
 using YAT.Application.Exceptions;
+using YAT.Application.Export;
 using YAT.Application.Features.Projects.CreateProject;
 using YAT.Application.Features.Projects.RenameProject;
 using YAT.Application.Features.Worksheets.AddWorksheetColumn;
@@ -15,6 +16,7 @@ using YAT.Application.Queries;
 using YAT.Application.Updates;
 using YAT.app.Analyses;
 using YAT.app.Clipboard;
+using YAT.app.Export;
 using YAT.app.FtImport;
 using YAT.app.Graphs;
 using YAT.app.Graphs.Rendering;
@@ -136,7 +138,11 @@ public sealed class CompositionRoot
             new AnalysisDataQueryService(projectSession.Worksheets, projectSession.WorksheetColumns, projectSession.RawDataStore),
             projectSession.ProjectId,
             projectSession.AtomicWorksheetCreator,
-            projectSession.AtomicWorksheetDeleter is { } deleter ? new DeleteWorksheetHandler(deleter) : null);
+            projectSession.AtomicWorksheetDeleter is { } deleter ? new DeleteWorksheetHandler(deleter) : null,
+            projectSession.WorksheetExportReader is { } exportReader
+                ? new WorksheetExcelExportService(exportReader, new OpenXmlWorksheetExcelWriter())
+                : null,
+            projectSession.Database?.FilePath);
     }
 
     public MainWindowViewModel CreateMainWindowViewModel(MainWindowSession session)
@@ -343,6 +349,7 @@ public sealed class CompositionRoot
             var atomicWorksheetCreator = new DuckDbAtomicWorksheetCreator(database, _timeProvider);
             var atomicWorksheetColumnDeleter = new DuckDbAtomicWorksheetColumnDeleter(database, _timeProvider);
             var atomicWorksheetDeleter = new DuckDbAtomicWorksheetDeleter(database, _timeProvider);
+            var worksheetExportReader = new DuckDbWorksheetExportReader(database);
 
             return new ProjectSession(
                 projects,
@@ -354,7 +361,8 @@ public sealed class CompositionRoot
                 atomicWorksheetCreator,
                 atomicWorksheetColumnDeleter,
                 atomicWorksheetPasteExecutor,
-                atomicWorksheetDeleter);
+                atomicWorksheetDeleter,
+                worksheetExportReader);
         }
         catch
         {

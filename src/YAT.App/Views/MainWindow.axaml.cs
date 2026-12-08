@@ -154,6 +154,8 @@ public partial class MainWindow : Window
         if (_shell is not null)
         {
             _shell.PropertyChanged -= OnShellPropertyChanged;
+            _shell.CreateExcelExportDialogs = null;
+            _shell.ShowExcelExportDialogAsync = null;
         }
 
         if (_openGraphs is not null)
@@ -166,6 +168,13 @@ public partial class MainWindow : Window
         if (_shell is not null)
         {
             _shell.PropertyChanged += OnShellPropertyChanged;
+            _shell.CreateExcelExportDialogs = () => new WorksheetExcelExportWindow.DialogHost(this);
+            _shell.ShowExcelExportDialogAsync = exportVm =>
+            {
+                var win = new WorksheetExcelExportWindow { DataContext = exportVm };
+                exportVm.RequestClose += (_, _) => win.Close();
+                return win.ShowDialog(this);
+            };
         }
 
         if (_openGraphs is not null)

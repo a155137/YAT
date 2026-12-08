@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.Input;
 using YAT.Application.FtImport.Verification;
 using YAT.Application.Graphs;
 using YAT.app.Analyses;
+using YAT.app.Export;
 using YAT.app.FtImport;
 using YAT.app.Graphs;
 using YAT.app.ImportProfiles;
@@ -19,6 +20,10 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
 
     private MainWindowViewModel? _observedProject;
     private string? _postOperationStatusText;
+    private bool _isExcelExportBusy;
+
+    internal Func<IWorksheetExcelExportDialogs>? CreateExcelExportDialogs { get; set; }
+    internal Func<WorksheetExcelExportViewModel, Task>? ShowExcelExportDialogAsync { get; set; }
 
     public MainWindowShellViewModel(
         ProjectLifecycleController lifecycle,
@@ -76,15 +81,20 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
     // "YAT — <project name>"; never the file name, path or a modified marker.
     public string WindowTitle => Project?.CurrentProject is { } project ? $"{ApplicationName} — {project.Name}" : ApplicationName;
 
-    public bool IsBusy => Lifecycle.IsBusy;
+    public bool IsBusy => Lifecycle.IsBusy || _isExcelExportBusy;
 
-    public bool HasOperationStatusText => Lifecycle.IsBusy || !string.IsNullOrWhiteSpace(_postOperationStatusText);
+    public bool HasOperationStatusText => IsBusy || !string.IsNullOrWhiteSpace(_postOperationStatusText);
 
-    public string OperationStatusText => Lifecycle.IsBusy ? Lifecycle.OperationStatusText : (_postOperationStatusText ?? string.Empty);
+    public string OperationStatusText =>
+        Lifecycle.IsBusy
+            ? Lifecycle.OperationStatusText
+            : _isExcelExportBusy
+                ? "Exporting to Excel..."
+                : (_postOperationStatusText ?? string.Empty);
 
-    private bool CanStartProjectLifecycle() => !Lifecycle.IsBusy && !(Project?.IsBusy ?? false);
+    private bool CanStartProjectLifecycle() => !Lifecycle.IsBusy && !_isExcelExportBusy && !(Project?.IsBusy ?? false);
 
-    private bool CanUseActiveProject() => !Lifecycle.IsBusy && !(Project?.IsBusy ?? false);
+    private bool CanUseActiveProject() => !Lifecycle.IsBusy && !_isExcelExportBusy && !(Project?.IsBusy ?? false);
 
     public Task<bool> StartAsync() => Lifecycle.StartAsync();
 
@@ -119,7 +129,105 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
         }
     }
 
-    private bool CanImportFtDatalog() => !Lifecycle.IsBusy && !(Project?.IsBusy ?? false) && FtImportWizard is not null && Project?.CurrentProject is not null;
+    private bool CanImportFtDatalog() => !Lifecycle.IsBusy && !_isExcelExportBusy && !(Project?.IsBusy ?? false) && FtImportWizard is not null && Project?.CurrentProject is not null;
+
+    [RelayCommand(CanExecute = nameof(CanExportToExcel))]
+    private Task ExportToExcelAsync() =>
+        OpenExcelExportAsync(targetWorksheet: Project?.SelectedWorksheet, lockScopeToTarget: false);
+
+    private bool CanExportToExcel() =>
+        !Lifecycle.IsBusy
+        && !_isExcelExportBusy
+        && !(Project?.IsBusy ?? false)
+        && Project?.CurrentProject is not null
+        && Project.Worksheets.Count > 0;
+
+    [RelayCommand(CanExecute = nameof(CanExportWorksheetToExcel))]
+    private Task ExportWorksheetToExcelAsync(ProjectExplorerItem? item)
+    {
+        if (item is not ProjectExplorerWorksheetItem wsItem)
+        {
+            return Task.CompletedTask;
+        }
+
+        var target = Project?.Worksheets.FirstOrDefault(w => w.Id == wsItem.WorksheetId);
+        return target is null
+            ? Task.CompletedTask
+            : OpenExcelExportAsync(targetWorksheet: target, lockScopeToTarget: true);
+    }
+
+    private bool CanExportWorksheetToExcel(ProjectExplorerItem? item) =>
+        !Lifecycle.IsBusy
+        && !_isExcelExportBusy
+        && !(Project?.IsBusy ?? false)
+        && Project?.CurrentProject is not null
+        && item is ProjectExplorerWorksheetItem wsItem
+        && Project.Worksheets.Any(w => w.Id == wsItem.WorksheetId);
+
+    private async Task OpenExcelExportAsync(Domain.Entities.Worksheet? targetWorksheet, bool lockScopeToTarget)
+    {
+        var session = Lifecycle.CurrentSession;
+        var projectVm = Project;
+        var project = projectVm?.CurrentProject;
+        if (session is null || projectVm is null || project is null || projectVm.Worksheets.Count == 0)
+        {
+            return;
+        }
+
+        if (Lifecycle.IsBusy || _isExcelExportBusy || projectVm.IsBusy)
+        {
+            return;
+        }
+
+        if (CreateExcelExportDialogs?.Invoke() is not { } dialogs || ShowExcelExportDialogAsync is null)
+        {
+            return;
+        }
+
+        _isExcelExportBusy = true;
+        _postOperationStatusText = null;
+        projectVm.SetLifecycleBusy(true);
+        NotifyShellCommandStates();
+        WorksheetExcelExportViewModel? exportVm = null;
+
+        try
+        {
+            exportVm = new WorksheetExcelExportViewModel(
+                session,
+                project.Id,
+                project.Name,
+                projectVm.Worksheets.ToArray(),
+                targetWorksheet,
+                lockScopeToTarget,
+                () => Lifecycle.ProjectFilePath,
+                () => ReferenceEquals(Lifecycle.CurrentSession, session) && Project?.CurrentProject?.Id == project.Id,
+                dialogs);
+
+            await ShowExcelExportDialogAsync(exportVm);
+            if (exportVm.SuccessSummary is { } summary)
+            {
+                SetPostOperationStatus(summary);
+            }
+        }
+        finally
+        {
+            if (exportVm?.ActiveExportTask is { } activeTask)
+            {
+                try
+                {
+                    await activeTask;
+                }
+                catch
+                {
+                    // Expected cancellation or handled export failure.
+                }
+            }
+
+            _isExcelExportBusy = false;
+            Project?.SetLifecycleBusy(Lifecycle.IsBusy);
+            NotifyShellCommandStates();
+        }
+    }
 
     [RelayCommand(CanExecute = nameof(CanStartProjectLifecycle))]
     private Task NewProjectAsync() => Lifecycle.NewProjectAsync();
@@ -167,7 +275,12 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
             _postOperationStatusText = null;
         }
 
-        Project?.SetLifecycleBusy(Lifecycle.IsBusy);
+        Project?.SetLifecycleBusy(Lifecycle.IsBusy || _isExcelExportBusy);
+        NotifyShellCommandStates();
+    }
+
+    private void NotifyShellCommandStates()
+    {
         OnPropertyChanged(nameof(IsBusy));
         OnPropertyChanged(nameof(HasOperationStatusText));
         OnPropertyChanged(nameof(OperationStatusText));
@@ -176,6 +289,8 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
         SaveCommand.NotifyCanExecuteChanged();
         SaveAsCommand.NotifyCanExecuteChanged();
         ImportFtDatalogCommand.NotifyCanExecuteChanged();
+        ExportToExcelCommand.NotifyCanExecuteChanged();
+        ExportWorksheetToExcelCommand.NotifyCanExecuteChanged();
         ScatterPlotCommand.NotifyCanExecuteChanged();
         HistogramCommand.NotifyCanExecuteChanged();
         BoxPlotCommand.NotifyCanExecuteChanged();
@@ -191,9 +306,7 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
         ObserveProject();
         OnPropertyChanged(nameof(Project));
         OnPropertyChanged(nameof(WindowTitle));
-        OnPropertyChanged(nameof(HasOperationStatusText));
-        OnPropertyChanged(nameof(OperationStatusText));
-        ImportFtDatalogCommand.NotifyCanExecuteChanged();
+        NotifyShellCommandStates();
     }
 
     private void SetPostOperationStatus(string statusText)
@@ -208,6 +321,7 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
         if (_observedProject is not null)
         {
             _observedProject.PropertyChanged -= OnProjectPropertyChanged;
+            _observedProject.Worksheets.CollectionChanged -= OnWorksheetsCollectionChanged;
             _observedProject.CountAssociatedGraphs = null;
             _observedProject.CloseAssociatedGraphs = null;
         }
@@ -215,11 +329,18 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
         _observedProject = Project;
         if (_observedProject is not null)
         {
-            _observedProject.SetLifecycleBusy(Lifecycle.IsBusy);
+            _observedProject.SetLifecycleBusy(Lifecycle.IsBusy || _isExcelExportBusy);
             _observedProject.CountAssociatedGraphs = wsId => OpenGraphs.Items.Count(item => item.SourceWorksheetId == wsId);
             _observedProject.CloseAssociatedGraphs = wsId => OpenGraphs.CloseForWorksheet(wsId);
             _observedProject.PropertyChanged += OnProjectPropertyChanged;
+            _observedProject.Worksheets.CollectionChanged += OnWorksheetsCollectionChanged;
         }
+    }
+
+    private void OnWorksheetsCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    {
+        ExportToExcelCommand.NotifyCanExecuteChanged();
+        ExportWorksheetToExcelCommand.NotifyCanExecuteChanged();
     }
 
     private void OnProjectPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -235,6 +356,8 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
             SaveCommand.NotifyCanExecuteChanged();
             SaveAsCommand.NotifyCanExecuteChanged();
             ImportFtDatalogCommand.NotifyCanExecuteChanged();
+            ExportToExcelCommand.NotifyCanExecuteChanged();
+            ExportWorksheetToExcelCommand.NotifyCanExecuteChanged();
             ScatterPlotCommand.NotifyCanExecuteChanged();
             HistogramCommand.NotifyCanExecuteChanged();
             BoxPlotCommand.NotifyCanExecuteChanged();
@@ -242,6 +365,11 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
             EmpiricalCdfCommand.NotifyCanExecuteChanged();
             DescriptiveStatisticsCommand.NotifyCanExecuteChanged();
             CapabilityAnalysisCommand.NotifyCanExecuteChanged();
+        }
+        else if (e.PropertyName == nameof(MainWindowViewModel.SelectedWorksheet))
+        {
+            ExportToExcelCommand.NotifyCanExecuteChanged();
+            ExportWorksheetToExcelCommand.NotifyCanExecuteChanged();
         }
     }
 }

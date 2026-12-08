@@ -1,0 +1,77 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:exp="using:YAT.app.Export"
+        x:Class="YAT.app.Views.WorksheetExcelExportWindow"
+        x:DataType="exp:WorksheetExcelExportViewModel"
+        Title="Export to Excel"
+        Width="480" Height="340"
+        MinWidth="420" MinHeight="310"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False">
+
+    <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" Margin="16" RowSpacing="12">
+        <StackPanel Grid.Row="0" Spacing="2">
+            <TextBlock Text="Export Worksheet Data to Excel (.xlsx)"
+                       FontSize="16"
+                       FontWeight="SemiBold" />
+            <TextBlock Text="{Binding TargetDescription}"
+                       FontSize="12"
+                       Opacity="0.75"
+                       TextTrimming="CharacterEllipsis" />
+        </StackPanel>
+
+        <Border Grid.Row="1"
+                BorderThickness="1"
+                CornerRadius="4"
+                BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
+                Padding="10">
+            <StackPanel Spacing="8">
+                <TextBlock Text="Export Scope" FontSize="12" FontWeight="SemiBold" />
+                <StackPanel Orientation="Horizontal" Spacing="20">
+                    <RadioButton x:Name="CurrentScopeRadio"
+                                 Content="Current Worksheet"
+                                 IsChecked="{Binding IsCurrentScope, Mode=TwoWay}"
+                                 IsEnabled="{Binding CanSelectCurrentScope}" />
+                    <RadioButton x:Name="AllScopeRadio"
+                                 Content="All Worksheets"
+                                 IsChecked="{Binding IsAllScope, Mode=TwoWay}"
+                                 IsEnabled="{Binding CanSelectAllScope}" />
+                </StackPanel>
+                <TextBlock Text="{Binding SummaryText}"
+                           FontSize="12"
+                           Opacity="0.85"
+                           TextWrapping="Wrap" />
+                <TextBlock Text="{Binding ValidationMessage}"
+                           FontSize="12"
+                           Foreground="#C42B1C"
+                           IsVisible="{Binding ValidationMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+
+        <StackPanel Grid.Row="2" Spacing="6">
+            <TextBlock x:Name="StatusTextBlock"
+                       Text="{Binding StatusText}"
+                       FontSize="12"
+                       TextTrimming="CharacterEllipsis" />
+            <ProgressBar x:Name="ExportProgressBar"
+                         Minimum="0"
+                         Maximum="100"
+                         Value="{Binding ProgressPercentage}"
+                         IsVisible="{Binding IsExporting}"
+                         Height="6" />
+        </StackPanel>
+
+        <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button x:Name="CancelButton"
+                    Content="{Binding CancelButtonText}"
+                    MinWidth="96"
+                    Command="{Binding CancelCommand}" />
+            <Button x:Name="ExportButton"
+                    Content="Export..."
+                    MinWidth="96"
+                    Classes="accent"
+                    Command="{Binding ExportCommand}" />
+        </StackPanel>
+    </Grid>
+</Window>
