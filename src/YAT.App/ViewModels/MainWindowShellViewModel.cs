@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using YAT.Application.FtImport.Verification;
 using YAT.Application.Graphs;
 using YAT.app.Analyses;
 using YAT.app.FtImport;
@@ -17,6 +18,7 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
     private const string ApplicationName = "YAT";
 
     private MainWindowViewModel? _observedProject;
+    private string? _postOperationStatusText;
 
     public MainWindowShellViewModel(
         ProjectLifecycleController lifecycle,
@@ -76,7 +78,9 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
 
     public bool IsBusy => Lifecycle.IsBusy;
 
-    public string OperationStatusText => Lifecycle.OperationStatusText;
+    public bool HasOperationStatusText => Lifecycle.IsBusy || !string.IsNullOrWhiteSpace(_postOperationStatusText);
+
+    public string OperationStatusText => Lifecycle.IsBusy ? Lifecycle.OperationStatusText : (_postOperationStatusText ?? string.Empty);
 
     private bool CanStartProjectLifecycle() => !Lifecycle.IsBusy;
 
@@ -99,7 +103,21 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
     private bool CanOpenImportProfileManager() => ImportProfiles is not null;
 
     [RelayCommand(CanExecute = nameof(CanImportFtDatalog))]
-    private Task ImportFtDatalogAsync() => FtImportWizard?.OpenAsync() ?? Task.CompletedTask;
+    private async Task ImportFtDatalogAsync()
+    {
+        if (FtImportWizard is null)
+        {
+            return;
+        }
+
+        var result = await FtImportWizard.OpenAsync();
+        if (result is { IsSuccess: true, Worksheet: not null }
+            && result.VerificationResult is { Status: FtImportVerificationStatus.Passed } ver)
+        {
+            SetPostOperationStatus(
+                $"Imported '{result.Worksheet.Name}' ({result.TotalRetainedRowCount:N0} rows) — Verification Passed ({ver.Metrics.Duration.TotalSeconds:F2}s, 0 discrepancies).");
+        }
+    }
 
     private bool CanImportFtDatalog() => !Lifecycle.IsBusy && FtImportWizard is not null && Project?.CurrentProject is not null;
 
@@ -144,8 +162,14 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
 
     private void OnLifecycleBusyStateChanged(object? sender, EventArgs e)
     {
+        if (Lifecycle.IsBusy)
+        {
+            _postOperationStatusText = null;
+        }
+
         Project?.SetLifecycleBusy(Lifecycle.IsBusy);
         OnPropertyChanged(nameof(IsBusy));
+        OnPropertyChanged(nameof(HasOperationStatusText));
         OnPropertyChanged(nameof(OperationStatusText));
         NewProjectCommand.NotifyCanExecuteChanged();
         OpenProjectCommand.NotifyCanExecuteChanged();
@@ -163,10 +187,20 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
 
     private void OnProjectReplaced(object? sender, EventArgs e)
     {
+        _postOperationStatusText = null;
         ObserveProject();
         OnPropertyChanged(nameof(Project));
         OnPropertyChanged(nameof(WindowTitle));
+        OnPropertyChanged(nameof(HasOperationStatusText));
+        OnPropertyChanged(nameof(OperationStatusText));
         ImportFtDatalogCommand.NotifyCanExecuteChanged();
+    }
+
+    private void SetPostOperationStatus(string statusText)
+    {
+        _postOperationStatusText = statusText;
+        OnPropertyChanged(nameof(HasOperationStatusText));
+        OnPropertyChanged(nameof(OperationStatusText));
     }
 
     private void ObserveProject()

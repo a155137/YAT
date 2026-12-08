@@ -23,7 +23,9 @@ public sealed record FtImportProgress(
     string? CurrentFileName,
     long ProcessedRowCount,
     long RetainedRowCount,
-    long FilteredRowCount);
+    long FilteredRowCount,
+    long VerifiedRowCount = 0,
+    long CheckedMeasurementValueCount = 0);
 
 public sealed record FtSourceImportSummary(
     FtPlannedSourceFile SourceFile,

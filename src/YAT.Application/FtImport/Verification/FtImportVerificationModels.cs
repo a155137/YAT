@@ -46,7 +46,8 @@ public sealed record FtImportVerificationProgress(
     int CurrentFileIndex,
     int TotalFileCount,
     string? CurrentFileName,
-    long VerifiedRowCount);
+    long VerifiedRowCount,
+    long CheckedMeasurementValueCount = 0);
 
 /// <summary>
 /// Raw identified source file input for independent verification.

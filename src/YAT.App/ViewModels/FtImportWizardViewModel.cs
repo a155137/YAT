@@ -2,7 +2,9 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using YAT.Application.Abstractions.ImportProfiles;
+using YAT.Application.Exceptions;
 using YAT.Application.FtImport;
+using YAT.Application.FtImport.Verification;
 using YAT.Application.ImportProfiles;
 using YAT.app.Composition;
 using YAT.app.FtImport;
@@ -175,6 +177,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     private long _externalHeaderGeneration;
     private bool _suppressStageCallback;
     private bool _suppressProfileCallback;
+    private FtImportProgressPhase _currentProgressPhase;
     private bool _disposed;
 
     internal Task CurrentDiscoveryTask => _currentDiscoveryTask;
@@ -381,10 +384,20 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanCloseDialog))]
+    [NotifyPropertyChangedFor(nameof(CanEditVerificationOption))]
     [NotifyCanExecuteChangedFor(nameof(CancelImportCommand))]
     [NotifyCanExecuteChangedFor(nameof(StartImportCommand))]
     [NotifyCanExecuteChangedFor(nameof(BackCommand))]
+    [NotifyCanExecuteChangedFor(nameof(CopyVerificationReportCommand))]
     private bool _isImporting;
+
+    // Provisional UI default: checked. Final default decision remains deferred to FT-E04E.
+    internal const bool ProvisionalVerifyImportedDataDefault = true;
+
+    [ObservableProperty]
+    private bool _verifyImportedData = ProvisionalVerifyImportedDataDefault;
+
+    public bool CanEditVerificationOption => !IsImporting;
 
     [ObservableProperty]
     private string _statusMessage = string.Empty;
@@ -403,6 +416,50 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     private long _filteredRowCount;
+
+    [ObservableProperty]
+    private bool _isVerifyingPhase;
+
+    [ObservableProperty]
+    private bool _isProgressIndeterminate = true;
+
+    [ObservableProperty]
+    private long _verificationProgressMax = 1;
+
+    [ObservableProperty]
+    private long _verificationProgressValue;
+
+    [ObservableProperty]
+    private long _verifiedRowCount;
+
+    [ObservableProperty]
+    private long _checkedMeasurementValueCount;
+
+    [ObservableProperty]
+    private string _verificationProgressText = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasVerificationReport))]
+    [NotifyCanExecuteChangedFor(nameof(CopyVerificationReportCommand))]
+    private FtImportVerificationResult? _lastVerificationResult;
+
+    [ObservableProperty]
+    private string _verificationOutcomeTitle = string.Empty;
+
+    [ObservableProperty]
+    private string _verificationMetricsSummary = string.Empty;
+
+    [ObservableProperty]
+    private bool _isVerificationErrorHighlight;
+
+    public ObservableCollection<string> VerificationMismatchLines { get; } = [];
+
+    public bool HasVerificationReport =>
+        LastVerificationResult is not null && LastVerificationResult.Status != FtImportVerificationStatus.Disabled;
+
+    public bool HasVerificationMismatches => VerificationMismatchLines.Count > 0;
+
+    public string VerificationScopeText => FtImportVerificationReportFormatter.ScopeSummaryText;
 
     public bool IsStep1 => CurrentStep == FtImportWizardStep.ProfileAndFiles;
     public bool IsStep2 => CurrentStep == FtImportWizardStep.TestItems;
@@ -1046,13 +1103,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
             }
 
             ValidateWorksheetName();
-            Step3Diagnostics.Clear();
-            OnPropertyChanged(nameof(HasStep3Diagnostics));
-            ProgressPhaseText = "Ready to import.";
-            ProgressFileText = "—";
-            ProcessedRowCount = 0;
-            RetainedRowCount = 0;
-            FilteredRowCount = 0;
+            ResetStep3State("Ready to import.");
 
             CurrentStep = FtImportWizardStep.Import;
             NotifyStepStateChanged();
@@ -1159,13 +1210,8 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
         IsImporting = true;
         IsBusy = true;
-        Step3Diagnostics.Clear();
-        OnPropertyChanged(nameof(HasStep3Diagnostics));
-        ProgressPhaseText = "Starting import...";
+        ResetStep3State("Starting import...");
         ProgressFileText = $"0 of {prepared.Sources.Count}";
-        ProcessedRowCount = 0;
-        RetainedRowCount = 0;
-        FilteredRowCount = 0;
 
         _importCts?.Dispose();
         _importCts = new CancellationTokenSource();
@@ -1181,13 +1227,18 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
                 WorksheetName.Trim(),
                 prepared,
                 progress,
-                token);
+                token,
+                VerifyImportedData);
+
+            ApplyVerificationReport(result.VerificationResult);
 
             if (result.IsSuccess && result.Worksheet is not null)
             {
                 CommittedResult = result;
                 ProgressPhaseText = "Import committed.";
-                StatusMessage = $"Imported {result.TotalRetainedRowCount:N0} rows into '{result.Worksheet.Name}'.";
+                StatusMessage = VerifyImportedData && result.VerificationResult is { Status: FtImportVerificationStatus.Passed } ver
+                    ? $"Imported and verified {result.TotalRetainedRowCount:N0} rows into '{result.Worksheet.Name}' ({ver.Metrics.Duration.TotalSeconds:F2}s, 0 discrepancies)."
+                    : $"Imported {result.TotalRetainedRowCount:N0} rows into '{result.Worksheet.Name}'.";
                 IsImporting = false;
                 IsBusy = false;
                 NotifyStepStateChanged();
@@ -1203,13 +1254,36 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
             }
 
             OnPropertyChanged(nameof(HasStep3Diagnostics));
-            ProgressPhaseText = "Import failed. No Worksheet was created.";
+            ProgressPhaseText = result.VerificationResult switch
+            {
+                { Status: FtImportVerificationStatus.Mismatch } => "Verification mismatch detected. Transaction rolled back; no Worksheet was created.",
+                { Status: FtImportVerificationStatus.Failed, FailureKind: FtImportVerificationFailureKind.SourceIntegrityFailed } =>
+                    "Source integrity check failed. Transaction rolled back; no Worksheet was created.",
+                { Status: FtImportVerificationStatus.Failed } => "Verification failed. Transaction rolled back; no Worksheet was created.",
+                _ => "Import failed. No Worksheet was created."
+            };
             StatusMessage = result.Errors.FirstOrDefault()?.Message ?? "Import failed.";
         }
         catch (OperationCanceledException) when (CommittedResult is null)
         {
-            ProgressPhaseText = "Import cancelled. No Worksheet was created.";
-            StatusMessage = "Import was cancelled before commit.";
+            ApplyCancelledVerificationReportIfRelevant();
+            ProgressPhaseText = VerifyImportedData && IsVerifyingPhase
+                ? "Verification cancelled. Transaction rolled back; no Worksheet was created."
+                : "Import cancelled. No Worksheet was created.";
+            StatusMessage = VerifyImportedData && IsVerifyingPhase
+                ? "Verification was cancelled before commit; transaction rolled back."
+                : "Import was cancelled before commit.";
+        }
+        catch (ProjectStorageException ex) when (CommittedResult is null)
+        {
+            // Do NOT claim rollback succeeded when storage/rollback itself failed or the database became faulted.
+            Step3Diagnostics.Add(new FtImportDiagnostic(
+                FtImportDiagnosticSeverity.Error,
+                FtImportDiagnosticCode.WorksheetCreationFailed,
+                ex.Message));
+            OnPropertyChanged(nameof(HasStep3Diagnostics));
+            ProgressPhaseText = "Import failed; database rollback or cleanup could not be confirmed.";
+            StatusMessage = ex.Message;
         }
         catch (Exception ex) when (CommittedResult is null)
         {
@@ -1218,11 +1292,13 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
                 FtImportDiagnosticCode.WorksheetCreationFailed,
                 ex.Message));
             OnPropertyChanged(nameof(HasStep3Diagnostics));
-            ProgressPhaseText = "Import failed. No Worksheet was created.";
+            ProgressPhaseText = "Import failed. Rollback status could not be confirmed.";
             StatusMessage = ex.Message;
         }
         finally
         {
+            IsVerifyingPhase = false;
+            IsProgressIndeterminate = true;
             _importCts?.Dispose();
             _importCts = null;
             IsImporting = false;
@@ -1244,10 +1320,28 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     private void CancelImport()
     {
         _importCts?.Cancel();
-        ProgressPhaseText = "Cancelling import...";
+        ProgressPhaseText = IsVerifyingPhase ? "Cancelling verification..." : "Cancelling import...";
     }
 
     private bool CanCancelImport() => IsImporting && _importCts is not null;
+
+    [RelayCommand(CanExecute = nameof(CanCopyVerificationReport))]
+    private async Task CopyVerificationReportAsync()
+    {
+        if (LastVerificationResult is not { } result || result.Status == FtImportVerificationStatus.Disabled)
+        {
+            return;
+        }
+
+        var report = FtImportVerificationReportFormatter.BuildClipboardReport(
+            WorksheetName.Trim(),
+            result,
+            Step3Diagnostics);
+        await _dialogs.WriteClipboardTextAsync(report);
+        StatusMessage = "Verification report copied to clipboard.";
+    }
+
+    private bool CanCopyVerificationReport() => !IsImporting && HasVerificationReport;
 
     internal void ApplyProgressSnapshot(FtImportProgress p)
     {
@@ -1256,10 +1350,32 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
             return;
         }
 
+        // Guard against out-of-order/stale Progress<T> callbacks regressing phase or row counters.
+        if (p.Phase < _currentProgressPhase)
+        {
+            return;
+        }
+
+        if (p.Phase == _currentProgressPhase)
+        {
+            if (p.Phase == FtImportProgressPhase.Verifying && p.VerifiedRowCount < VerifiedRowCount)
+            {
+                return;
+            }
+
+            if (p.Phase != FtImportProgressPhase.Verifying && p.ProcessedRowCount < ProcessedRowCount)
+            {
+                return;
+            }
+        }
+
+        _currentProgressPhase = p.Phase;
+        IsVerifyingPhase = p.Phase == FtImportProgressPhase.Verifying;
         ProgressPhaseText = p.Phase switch
         {
             FtImportProgressPhase.Validating => "Validating source files...",
             FtImportProgressPhase.StreamingSource => "Streaming datalog rows...",
+            FtImportProgressPhase.Verifying => "Verifying imported data...",
             FtImportProgressPhase.Committing => "Committing worksheet transaction...",
             FtImportProgressPhase.Completed => "Import committed.",
             _ => ProgressPhaseText
@@ -1270,6 +1386,115 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         ProcessedRowCount = p.ProcessedRowCount;
         RetainedRowCount = p.RetainedRowCount;
         FilteredRowCount = p.FilteredRowCount;
+        VerifiedRowCount = p.VerifiedRowCount;
+        CheckedMeasurementValueCount = p.CheckedMeasurementValueCount;
+
+        if (p.Phase == FtImportProgressPhase.Verifying)
+        {
+            if (p.RetainedRowCount > 0)
+            {
+                IsProgressIndeterminate = false;
+                VerificationProgressMax = p.RetainedRowCount;
+                VerificationProgressValue = Math.Clamp(p.VerifiedRowCount, 0, p.RetainedRowCount);
+                VerificationProgressText =
+                    $"Checked Files: {p.CurrentFileIndex}/{p.TotalFileCount} | " +
+                    $"Verified Rows: {p.VerifiedRowCount:N0} / {p.RetainedRowCount:N0} | " +
+                    $"Checked Measurements: {p.CheckedMeasurementValueCount:N0}";
+            }
+            else
+            {
+                IsProgressIndeterminate = true;
+                VerificationProgressText =
+                    $"Checked Files: {p.CurrentFileIndex}/{p.TotalFileCount} | " +
+                    $"Verified Rows: {p.VerifiedRowCount:N0} | " +
+                    $"Checked Measurements: {p.CheckedMeasurementValueCount:N0}";
+            }
+        }
+        else
+        {
+            IsProgressIndeterminate = true;
+        }
+    }
+
+    private void ResetStep3State(string phaseText)
+    {
+        Step3Diagnostics.Clear();
+        OnPropertyChanged(nameof(HasStep3Diagnostics));
+        LastVerificationResult = null;
+        _currentProgressPhase = FtImportProgressPhase.Validating;
+        VerificationOutcomeTitle = string.Empty;
+        VerificationMetricsSummary = string.Empty;
+        IsVerificationErrorHighlight = false;
+        VerificationMismatchLines.Clear();
+        OnPropertyChanged(nameof(HasVerificationMismatches));
+        ProgressPhaseText = phaseText;
+        ProgressFileText = "—";
+        ProcessedRowCount = 0;
+        RetainedRowCount = 0;
+        FilteredRowCount = 0;
+        VerifiedRowCount = 0;
+        CheckedMeasurementValueCount = 0;
+        VerificationProgressText = string.Empty;
+        IsVerifyingPhase = false;
+        IsProgressIndeterminate = true;
+        VerificationProgressMax = 1;
+        VerificationProgressValue = 0;
+    }
+
+    private void ApplyVerificationReport(FtImportVerificationResult? result)
+    {
+        VerificationMismatchLines.Clear();
+        LastVerificationResult = result;
+
+        if (result is null || result.Status == FtImportVerificationStatus.Disabled)
+        {
+            VerificationOutcomeTitle = string.Empty;
+            VerificationMetricsSummary = string.Empty;
+            IsVerificationErrorHighlight = false;
+            OnPropertyChanged(nameof(HasVerificationMismatches));
+            return;
+        }
+
+        VerificationOutcomeTitle = FtImportVerificationReportFormatter.GetOutcomeTitle(result);
+        VerificationMetricsSummary = FtImportVerificationReportFormatter.FormatMetricsSummary(result);
+        IsVerificationErrorHighlight = result.Status is FtImportVerificationStatus.Mismatch or FtImportVerificationStatus.Failed;
+
+        foreach (var mismatch in result.RepresentativeMismatches)
+        {
+            VerificationMismatchLines.Add(FtImportVerificationReportFormatter.FormatMismatchLine(mismatch));
+        }
+
+        OnPropertyChanged(nameof(HasVerificationMismatches));
+    }
+
+    private void ApplyCancelledVerificationReportIfRelevant()
+    {
+        if (!VerifyImportedData || !IsVerifyingPhase)
+        {
+            return;
+        }
+
+        var cancelled = new FtImportVerificationResult(
+            Status: FtImportVerificationStatus.Cancelled,
+            FailureKind: FtImportVerificationFailureKind.Cancelled,
+            IsComplete: false,
+            CheckedSourceFileCount: 0,
+            Metrics: new FtImportVerificationMetrics(
+                ProcessedRowCount,
+                RetainedRowCount,
+                VerifiedRowCount,
+                VerifiedRowCount,
+                0,
+                CheckedMeasurementValueCount,
+                0,
+                TimeSpan.Zero),
+            TotalMismatchCount: 0,
+            RepresentativeMismatches: Array.AsReadOnly(Array.Empty<FtImportVerificationMismatch>()),
+            SourceParsingErrors: Array.AsReadOnly(Array.Empty<string>()),
+            SourceIntegrityErrors: Array.AsReadOnly(Array.Empty<string>()),
+            Limitations: FtImportVerificationResult.StandardLimitations,
+            SummaryMessage: "Verification was cancelled before commit.");
+        ApplyVerificationReport(cancelled);
     }
 
     public void NotifySelectionHighlightsChanged()

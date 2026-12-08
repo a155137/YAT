@@ -325,7 +325,9 @@ public sealed class FtStreamingImportService
                             vp.CurrentFileName,
                             totalProcessed,
                             totalRetained,
-                            totalFiltered));
+                            totalFiltered,
+                            vp.VerifiedRowCount,
+                            vp.CheckedMeasurementValueCount));
                     });
 
                 var verificationRequest = new FtImportVerificationRequest(

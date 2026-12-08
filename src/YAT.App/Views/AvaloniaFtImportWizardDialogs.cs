@@ -141,6 +141,17 @@ internal sealed class AvaloniaFtImportWizardDialogs : IFtImportWizardDialogs
 
         return await clipboard.TryGetTextAsync();
     }
+
+    public async Task WriteClipboardTextAsync(string text)
+    {
+        var owner = _ownerProvider();
+        if (TopLevel.GetTopLevel(owner)?.Clipboard is not { } clipboard)
+        {
+            return;
+        }
+
+        await clipboard.SetTextAsync(text);
+    }
 }
 
 internal sealed class AvaloniaFtImportWizardPresenter : IFtImportWizardPresenter

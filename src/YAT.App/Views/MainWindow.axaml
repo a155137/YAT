@@ -177,7 +177,7 @@
                        FontSize="12"
                        Opacity="0.7"
                        Text="{Binding OperationStatusText}"
-                       IsVisible="{Binding IsBusy}" />
+                       IsVisible="{Binding HasOperationStatusText}" />
         </Grid>
 
         <Border DockPanel.Dock="Top"

@@ -1,11 +1,13 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Templates;
 using Avalonia.Data;
 using Avalonia.Layout;
 using Avalonia.Media;
 using YAT.Application.FtImport;
 using YAT.Application.ImportProfiles;
+using YAT.app.FtImport;
 using YAT.app.ViewModels;
 
 namespace YAT.app.Views;
@@ -766,7 +768,54 @@ internal sealed class FtImportWizardWindow : Window
         };
         summaryCard.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
 
-        var phaseText = new TextBlock { Name = "ProgressPhaseText", FontWeight = FontWeight.SemiBold };
+        var verifyCheckBox = new CheckBox
+        {
+            Name = "VerifyImportedDataCheckBox",
+            Content = FtImportVerificationReportFormatter.CheckboxText,
+            FontWeight = FontWeight.Medium
+        };
+        verifyCheckBox.Bind(ToggleButton.IsCheckedProperty, new Binding(nameof(FtImportWizardViewModel.VerifyImportedData))
+        {
+            Source = viewModel,
+            Mode = BindingMode.TwoWay
+        });
+        verifyCheckBox.Bind(IsEnabledProperty, new Binding(nameof(FtImportWizardViewModel.CanEditVerificationOption))
+        {
+            Source = viewModel
+        });
+
+        var verifySupportText = new TextBlock
+        {
+            Name = "VerifySupportingText",
+            Text = FtImportVerificationReportFormatter.CheckboxSupportingText,
+            FontSize = 12,
+            Opacity = 0.85,
+            TextWrapping = TextWrapping.Wrap
+        };
+        var verifyDurationNote = new TextBlock
+        {
+            Name = "VerifyDurationWarningText",
+            Text = FtImportVerificationReportFormatter.CheckboxDurationWarningText,
+            FontSize = 12,
+            Opacity = 0.72,
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        var verificationOptionCard = new Border
+        {
+            Name = "VerificationOptionCard",
+            Padding = new Thickness(14, 10),
+            CornerRadius = new CornerRadius(4),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel
+            {
+                Spacing = 4,
+                Children = { verifyCheckBox, verifySupportText, verifyDurationNote }
+            }
+        };
+        verificationOptionCard.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
+
+        var phaseText = new TextBlock { Name = "ProgressPhaseText", FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
         phaseText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.ProgressPhaseText)) { Source = viewModel });
 
         var fileText = new TextBlock { Name = "ProgressFileText", FontSize = 12, Opacity = 0.85, TextTrimming = TextTrimming.CharacterEllipsis };
@@ -776,9 +825,22 @@ internal sealed class FtImportWizardWindow : Window
         {
             Name = "ImportProgressBar",
             Height = 6,
-            IsIndeterminate = true
+            Minimum = 0
         };
         progressBar.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.IsImporting)) { Source = viewModel });
+        progressBar.Bind(ProgressBar.IsIndeterminateProperty, new Binding(nameof(FtImportWizardViewModel.IsProgressIndeterminate)) { Source = viewModel });
+        progressBar.Bind(RangeBase.MaximumProperty, new Binding(nameof(FtImportWizardViewModel.VerificationProgressMax)) { Source = viewModel });
+        progressBar.Bind(RangeBase.ValueProperty, new Binding(nameof(FtImportWizardViewModel.VerificationProgressValue)) { Source = viewModel });
+
+        var verificationProgressText = new TextBlock
+        {
+            Name = "VerificationProgressText",
+            FontSize = 12,
+            Opacity = 0.85,
+            TextWrapping = TextWrapping.Wrap
+        };
+        verificationProgressText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.VerificationProgressText)) { Source = viewModel });
+        verificationProgressText.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.IsVerifyingPhase)) { Source = viewModel });
 
         var processedText = new TextBlock { Name = "ProcessedRowsText" };
         processedText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.ProcessedRowCount)) { Source = viewModel, StringFormat = "Processed: {0:N0}" });
@@ -789,11 +851,15 @@ internal sealed class FtImportWizardWindow : Window
         var filteredText = new TextBlock { Name = "FilteredRowsText" };
         filteredText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.FilteredRowCount)) { Source = viewModel, StringFormat = "Filtered Out: {0:N0}" });
 
-        var countsRow = new StackPanel
+        var countsRow = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 24,
-            Children = { processedText, retainedText, filteredText }
+            Children =
+            {
+                WithRightMargin(processedText, 24),
+                WithRightMargin(retainedText, 24),
+                filteredText
+            }
         };
 
         var cancelImportBtn = new Button
@@ -813,31 +879,128 @@ internal sealed class FtImportWizardWindow : Window
             Child = new StackPanel
             {
                 Spacing = 8,
-                Children = { phaseText, fileText, progressBar, countsRow, cancelImportBtn }
+                Children = { phaseText, fileText, progressBar, verificationProgressText, countsRow, cancelImportBtn }
             }
         };
         progressCard.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
 
+        var reportTitleText = new TextBlock
+        {
+            Name = "VerificationOutcomeTitleText",
+            FontWeight = FontWeight.SemiBold,
+            TextWrapping = TextWrapping.Wrap
+        };
+        reportTitleText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.VerificationOutcomeTitle)) { Source = viewModel });
+
+        var copyReportBtn = new Button
+        {
+            Name = "CopyVerificationReportButton",
+            Content = "Copy Verification Report",
+            Command = viewModel.CopyVerificationReportCommand,
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+
+        var reportHeader = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 8,
+            Children = { reportTitleText, copyReportBtn }
+        };
+        Grid.SetColumn(copyReportBtn, 1);
+
+        var reportMetricsText = new TextBlock
+        {
+            Name = "VerificationMetricsSummaryText",
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap
+        };
+        reportMetricsText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.VerificationMetricsSummary)) { Source = viewModel });
+
+        var mismatchList = new ItemsControl
+        {
+            Name = "VerificationMismatchList",
+            ItemsSource = viewModel.VerificationMismatchLines,
+            ItemTemplate = new FuncDataTemplate<string>((line, _) => new TextBlock
+            {
+                Text = line ?? string.Empty,
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap
+            })
+        };
+        var mismatchScroll = new Border
+        {
+            MaxHeight = 120,
+            Padding = new Thickness(8, 6),
+            CornerRadius = new CornerRadius(3),
+            BorderThickness = new Thickness(1),
+            Child = new ScrollViewer { Content = mismatchList }
+        };
+        mismatchScroll.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
+        mismatchScroll.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.HasVerificationMismatches)) { Source = viewModel });
+
+        var scopeText = new TextBlock
+        {
+            Name = "VerificationScopeText",
+            Text = viewModel.VerificationScopeText,
+            FontSize = 11.5,
+            Opacity = 0.72,
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        var verificationReportCard = new Border
+        {
+            Name = "VerificationReportCard",
+            Padding = new Thickness(14, 10),
+            CornerRadius = new CornerRadius(4),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel
+            {
+                Spacing = 6,
+                Children = { reportHeader, reportMetricsText, mismatchScroll, scopeText }
+            }
+        };
+        verificationReportCard.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
+        verificationReportCard.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.HasVerificationReport)) { Source = viewModel });
+
         var diagnosticsPanel = CreateDiagnosticsList("Step3DiagnosticsList", viewModel.Step3Diagnostics, nameof(FtImportWizardViewModel.HasStep3Diagnostics), viewModel);
 
-        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,*"), RowSpacing = 10 };
-        root.Children.Add(new StackPanel
+        var contentStack = new StackPanel
         {
-            Spacing = 4,
+            Spacing = 10,
+            Margin = new Thickness(0, 0, 4, 0),
             Children =
             {
-                new TextBlock { Text = "Target Worksheet Name", FontWeight = FontWeight.Medium },
-                nameBox,
-                nameError
+                new StackPanel
+                {
+                    Spacing = 4,
+                    Children =
+                    {
+                        new TextBlock { Text = "Target Worksheet Name", FontWeight = FontWeight.Medium },
+                        nameBox,
+                        nameError
+                    }
+                },
+                summaryCard,
+                verificationOptionCard,
+                progressCard,
+                verificationReportCard,
+                diagnosticsPanel
             }
-        });
-        Grid.SetRow(summaryCard, 1);
-        root.Children.Add(summaryCard);
-        Grid.SetRow(progressCard, 2);
-        root.Children.Add(progressCard);
-        Grid.SetRow(diagnosticsPanel, 3);
-        root.Children.Add(diagnosticsPanel);
-        return root;
+        };
+
+        return new ScrollViewer
+        {
+            Name = "Step3ScrollViewer",
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = contentStack
+        };
+    }
+
+    private static Control WithRightMargin(Control control, double rightMargin)
+    {
+        control.Margin = new Thickness(0, 0, rightMargin, 0);
+        return control;
     }
 
     private Control CreateFooter(FtImportWizardViewModel viewModel)

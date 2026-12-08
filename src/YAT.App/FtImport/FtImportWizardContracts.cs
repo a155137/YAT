@@ -14,6 +14,8 @@ public interface IFtImportWizardDialogs
     Task<string?> PickExternalHeaderCsvAsync();
 
     Task<string?> ReadClipboardTextAsync();
+
+    Task WriteClipboardTextAsync(string text) => Task.CompletedTask;
 }
 
 public interface IFtImportWizardPresenter

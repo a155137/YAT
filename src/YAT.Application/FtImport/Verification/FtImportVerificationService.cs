@@ -351,7 +351,8 @@ public sealed class FtImportVerificationService
                         fileIndex,
                         request.Sources.Count,
                         src.FileName,
-                        comparedRowCount));
+                        comparedRowCount,
+                        comparedRowCount * selectedCount));
 
                     var expectedLotId = src.LotId;
                     var expectedTestRole = src.TestRole == FtTestRole.Original ? "Original" : "Retest";
@@ -507,7 +508,8 @@ public sealed class FtImportVerificationService
                                     fileIndex,
                                     request.Sources.Count,
                                     src.FileName,
-                                    comparedRowCount));
+                                    comparedRowCount,
+                                    comparedRowCount * selectedCount));
                             }
                         },
                         cancellationToken);
