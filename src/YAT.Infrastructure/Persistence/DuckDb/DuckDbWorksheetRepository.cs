@@ -29,9 +29,12 @@ public sealed class DuckDbWorksheetRepository : IWorksheetRepository
 
     public Task<IReadOnlyList<Worksheet>> GetByProjectIdAsync(Guid projectId, CancellationToken cancellationToken) =>
         DuckDbMetadata.RunAsync<IReadOnlyList<Worksheet>>(_database, connection =>
-            DuckDbMetadata.Query(
-                connection, $"{SelectWorksheets} WHERE project_id = $project ORDER BY position, id", Read, ("project", projectId)),
+            GetByProjectId(connection, projectId),
             cancellationToken);
+
+    internal static List<Worksheet> GetByProjectId(DuckDBConnection connection, Guid projectId) =>
+        DuckDbMetadata.Query(
+            connection, $"{SelectWorksheets} WHERE project_id = $project ORDER BY position, id", Read, ("project", projectId));
 
     public Task AddAsync(Worksheet worksheet, CancellationToken cancellationToken) =>
         DuckDbMetadata.RunAsync(_database, connection =>
