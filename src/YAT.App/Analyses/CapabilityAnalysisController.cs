@@ -174,6 +174,12 @@ public sealed class CapabilityAnalysisController
 
         try
         {
+            if (session.IsWorksheetDeleted(configuration.WorksheetId))
+            {
+                await _dialogs.ShowErrorAsync("The worksheet was deleted before the capability result could be displayed.");
+                return;
+            }
+
             _results.ShowResult(table);
         }
         catch (OperationCanceledException)

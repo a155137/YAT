@@ -288,6 +288,13 @@
                             </TreeDataTemplate>
                             <DataTemplate DataType="vm:ProjectExplorerWorksheetItem">
                                 <StackPanel Orientation="Horizontal" Spacing="6" Background="Transparent">
+                                    <StackPanel.ContextMenu>
+                                        <ContextMenu>
+                                            <MenuItem Header="Delete Worksheet..."
+                                                      Command="{Binding $parent[Window].((vm:MainWindowShellViewModel)DataContext).Project.DeleteWorksheetCommand}"
+                                                      CommandParameter="{Binding}" />
+                                        </ContextMenu>
+                                    </StackPanel.ContextMenu>
                                     <PathIcon Classes="yat-explorer-icon" Classes.active="{Binding IsActive}"
                                               Data="{StaticResource ProjectExplorerWorksheetIcon}" />
                                     <Panel>

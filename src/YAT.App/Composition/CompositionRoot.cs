@@ -5,6 +5,7 @@ using YAT.Application.Features.Projects.CreateProject;
 using YAT.Application.Features.Projects.RenameProject;
 using YAT.Application.Features.Worksheets.AddWorksheetColumn;
 using YAT.Application.Features.Worksheets.CreateWorksheet;
+using YAT.Application.Features.Worksheets.DeleteWorksheet;
 using YAT.Application.Features.Worksheets.DeleteWorksheetColumns;
 using YAT.Application.Features.Worksheets.RenameWorksheet;
 using YAT.Application.Filtering;
@@ -134,7 +135,8 @@ public sealed class CompositionRoot
             new FilterValuesQueryService(projectSession.WorksheetColumns, projectSession.RawDataStore),
             new AnalysisDataQueryService(projectSession.Worksheets, projectSession.WorksheetColumns, projectSession.RawDataStore),
             projectSession.ProjectId,
-            projectSession.AtomicWorksheetCreator);
+            projectSession.AtomicWorksheetCreator,
+            projectSession.AtomicWorksheetDeleter is { } deleter ? new DeleteWorksheetHandler(deleter) : null);
     }
 
     public MainWindowViewModel CreateMainWindowViewModel(MainWindowSession session)

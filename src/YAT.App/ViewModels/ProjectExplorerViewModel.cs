@@ -83,6 +83,27 @@ public sealed partial class ProjectExplorerViewModel : ObservableObject
         ProjectItem.IsExpanded = true;
     }
 
+    // Removes a deleted worksheet item after committed deletion while preserving ProjectItem expansion state.
+    internal void RemoveWorksheet(Guid worksheetId)
+    {
+        if (ProjectItem is null)
+        {
+            return;
+        }
+
+        if (WorksheetItems.FirstOrDefault(item => item.WorksheetId == worksheetId) is not { } item)
+        {
+            return;
+        }
+
+        if (ReferenceEquals(SelectedItem, item))
+        {
+            SelectedItem = null;
+        }
+
+        ProjectItem.Children.Remove(item);
+    }
+
     // Shows the stored state of a renamed project or worksheet; items keep their identity, expansion and selection.
     internal void UpdateProject(Project project)
     {

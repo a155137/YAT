@@ -188,6 +188,12 @@ public sealed class GraphSetupController
             return;
         }
 
+        if (session.IsWorksheetDeleted(worksheet.Id))
+        {
+            await _dialogs.ShowErrorAsync("The worksheet was deleted before the graph could be displayed.");
+            return;
+        }
+
         var source = new GraphWindowSource(worksheet.Id, worksheet.Name);
         var cascade = 0;
         foreach (var graph in graphs.Where(graph => graph.Presentation is not null))

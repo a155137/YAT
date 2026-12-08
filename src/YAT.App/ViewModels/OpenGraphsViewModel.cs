@@ -314,4 +314,31 @@ public sealed partial class OpenGraphsViewModel : ObservableObject
             item.Close();
         }
     }
+
+    // Closes and removes all open graph entries associated with worksheetId after committed worksheet deletion.
+    // Continues closing remaining entries if an individual window close callback throws; returns false if any failed.
+    internal bool CloseForWorksheet(Guid worksheetId)
+    {
+        var allClean = true;
+        foreach (var item in Items.Where(i => i.SourceWorksheetId == worksheetId).ToArray())
+        {
+            try
+            {
+                item.Close();
+            }
+            catch
+            {
+                allClean = false;
+            }
+            finally
+            {
+                if (Items.Contains(item))
+                {
+                    Remove(item);
+                }
+            }
+        }
+
+        return allClean;
+    }
 }

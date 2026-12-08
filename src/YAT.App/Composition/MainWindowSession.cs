@@ -6,6 +6,7 @@ using YAT.Application.Features.Projects.CreateProject;
 using YAT.Application.Features.Projects.RenameProject;
 using YAT.Application.Features.Worksheets.AddWorksheetColumn;
 using YAT.Application.Features.Worksheets.CreateWorksheet;
+using YAT.Application.Features.Worksheets.DeleteWorksheet;
 using YAT.Application.Features.Worksheets.DeleteWorksheetColumns;
 using YAT.Application.Features.Worksheets.RenameWorksheet;
 using YAT.Application.Filtering;
@@ -50,8 +51,11 @@ public sealed class MainWindowSession
     private readonly AnalysisDataQueryService _analysisData;
     private readonly Guid? _projectId;
     private readonly IAtomicWorksheetCreator? _atomicWorksheetCreator;
+    private readonly DeleteWorksheetHandler? _deleteWorksheet;
     private readonly FtStreamingImportService _ftStreamingImport = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly HashSet<Guid> _deletedWorksheetIds = [];
+    private readonly object _deletedLock = new();
     private bool _retired;
 
     internal MainWindowSession(
@@ -73,7 +77,8 @@ public sealed class MainWindowSession
         FilterValuesQueryService filterValues,
         AnalysisDataQueryService analysisData,
         Guid? projectId,
-        IAtomicWorksheetCreator? atomicWorksheetCreator = null)
+        IAtomicWorksheetCreator? atomicWorksheetCreator = null,
+        DeleteWorksheetHandler? deleteWorksheet = null)
     {
         _createProject = createProject;
         _renameProject = renameProject;
@@ -94,6 +99,7 @@ public sealed class MainWindowSession
         _analysisData = analysisData;
         _projectId = projectId;
         _atomicWorksheetCreator = atomicWorksheetCreator;
+        _deleteWorksheet = deleteWorksheet;
     }
 
     // Raised on the calling context after a successful operation that changed the project: create or rename a project
@@ -294,6 +300,46 @@ public sealed class MainWindowSession
                 () => _deleteWorksheetColumns.HandleAsync(new DeleteWorksheetColumnsCommand(worksheetId, columnIds), cancellationToken),
                 cancellationToken),
             cancellationToken);
+
+    // Deletes one entire worksheet atomically off the UI thread and notifies ProjectModified once committed.
+    public async Task DeleteWorksheetAsync(
+        Guid projectId,
+        Guid worksheetId,
+        CancellationToken cancellationToken = default)
+    {
+        if (_deleteWorksheet is null)
+        {
+            throw new NotSupportedException("Atomic worksheet deletion requires a persistent project session.");
+        }
+
+        if (_projectId is null || _projectId.Value != projectId)
+        {
+            throw new InvalidOperationException("The target project does not match the active project session.");
+        }
+
+        await RunModifyingAsync(
+            () => Task.Run(async () =>
+            {
+                var deleted = await _deleteWorksheet.HandleAsync(
+                    new DeleteWorksheetCommand(projectId, worksheetId),
+                    cancellationToken);
+                lock (_deletedLock)
+                {
+                    _deletedWorksheetIds.Add(worksheetId);
+                }
+
+                return deleted;
+            }, cancellationToken),
+            cancellationToken);
+    }
+
+    public bool IsWorksheetDeleted(Guid worksheetId)
+    {
+        lock (_deletedLock)
+        {
+            return _deletedWorksheetIds.Contains(worksheetId);
+        }
+    }
 
     // Loads page metadata (columns in Index order and row counts) without reading raw cell values, off the UI thread.
     public Task<long> LoadWorksheetRowCountAsync(Guid worksheetId, CancellationToken cancellationToken) =>

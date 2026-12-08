@@ -40,6 +40,13 @@ public partial class MainWindowViewModel : ViewModelBase
     private int _gridLoadVersion;
     private CancellationTokenSource? _gridLoadCts;
     private string? _lastViewportErrorMessage;
+    private bool _isDeletingWorksheet;
+
+    internal Func<Guid, int>? CountAssociatedGraphs { get; set; }
+
+    internal Func<Worksheet, int, Task<bool>>? ConfirmDeleteWorksheetAsync { get; set; }
+
+    internal Func<Guid, bool>? CloseAssociatedGraphs { get; set; }
 
     public MainWindowViewModel(MainWindowSession session)
     {
@@ -158,6 +165,7 @@ public partial class MainWindowViewModel : ViewModelBase
     [NotifyPropertyChangedFor(nameof(HasCurrentProject))]
     [NotifyCanExecuteChangedFor(nameof(CreateWorksheetCommand))]
     [NotifyCanExecuteChangedFor(nameof(NewWorksheetCommand))]
+    [NotifyCanExecuteChangedFor(nameof(DeleteWorksheetCommand))]
     public partial Project? CurrentProject { get; private set; }
 
     public bool HasCurrentProject => CurrentProject is not null;
@@ -301,6 +309,7 @@ public partial class MainWindowViewModel : ViewModelBase
         PasteCommand.NotifyCanExecuteChanged();
         DeleteSelectedColumnsCommand.NotifyCanExecuteChanged();
         CopySelectedColumnsCommand.NotifyCanExecuteChanged();
+        DeleteWorksheetCommand.NotifyCanExecuteChanged();
     }
 
     [ObservableProperty]
@@ -311,6 +320,7 @@ public partial class MainWindowViewModel : ViewModelBase
     [NotifyCanExecuteChangedFor(nameof(PasteCommand))]
     [NotifyCanExecuteChangedFor(nameof(DeleteSelectedColumnsCommand))]
     [NotifyCanExecuteChangedFor(nameof(CopySelectedColumnsCommand))]
+    [NotifyCanExecuteChangedFor(nameof(DeleteWorksheetCommand))]
     public partial bool IsBusy { get; private set; }
 
     // A new instance of the same Project (a rename result) only refreshes its tree item; another Project rebuilds the tree.
@@ -1186,4 +1196,130 @@ public partial class MainWindowViewModel : ViewModelBase
 
     [RelayCommand]
     private void ToggleProjectPanel() => IsProjectPanelVisible = !IsProjectPanelVisible;
+
+    private bool CanDeleteWorksheet(ProjectExplorerWorksheetItem? item) =>
+        !IsOperationBusy && !_isDeletingWorksheet && CurrentProject is not null && item is not null;
+
+    // Deletes one worksheet (active, inactive, or final) by stable WorksheetId after mandatory confirmation.
+    // All UI/cache/selection/graph cleanup runs strictly after database commit succeeds.
+    [RelayCommand(CanExecute = nameof(CanDeleteWorksheet))]
+    private async Task DeleteWorksheetAsync(ProjectExplorerWorksheetItem? item, CancellationToken cancellationToken = default)
+    {
+        if (IsOperationBusy || _isDeletingWorksheet || CurrentProject is null || item is null)
+        {
+            return;
+        }
+
+        var targetId = item.WorksheetId;
+        var projectId = CurrentProject.Id;
+        var target = Worksheets.FirstOrDefault(w => w.Id == targetId);
+        if (target is null)
+        {
+            return;
+        }
+
+        _isDeletingWorksheet = true;
+        DeleteWorksheetCommand.NotifyCanExecuteChanged();
+        var persisted = false;
+        try
+        {
+            var graphCount = CountAssociatedGraphs?.Invoke(targetId) ?? 0;
+            if (ConfirmDeleteWorksheetAsync is not null)
+            {
+                var confirmed = await ConfirmDeleteWorksheetAsync(target, graphCount);
+                if (!confirmed)
+                {
+                    return;
+                }
+            }
+
+            // Revalidate active project and target worksheet after confirmation dialog returns.
+            if (IsOperationBusy || CurrentProject is null || CurrentProject.Id != projectId)
+            {
+                return;
+            }
+
+            target = Worksheets.FirstOrDefault(w => w.Id == targetId);
+            if (target is null)
+            {
+                return;
+            }
+
+            var targetName = target.Name;
+            IsBusy = true;
+            await _session.DeleteWorksheetAsync(projectId, targetId, cancellationToken);
+            persisted = true;
+
+            try
+            {
+                _columnsByWorksheet.Remove(targetId);
+                _loadedColumnWorksheetIds.Remove(targetId);
+
+                var oldIndex = Worksheets.IndexOf(target);
+                var isActive = SelectedWorksheet?.Id == targetId;
+
+                if (oldIndex >= 0)
+                {
+                    Worksheets.RemoveAt(oldIndex);
+                }
+
+                ProjectExplorer.RemoveWorksheet(targetId);
+
+                var graphsClean = CloseAssociatedGraphs?.Invoke(targetId) ?? true;
+
+                if (isActive)
+                {
+                    _gridLoadVersion++;
+                    CancelPendingGridLoad();
+                    var nextWorksheet = Worksheets.Count == 0
+                        ? null
+                        : oldIndex >= 0 && oldIndex < Worksheets.Count
+                            ? Worksheets[oldIndex]
+                            : Worksheets[^1];
+                    SelectedWorksheet = nextWorksheet;
+                }
+
+                ErrorMessage = graphsClean
+                    ? null
+                    : $"Worksheet '{targetName}' was deleted, but one or more associated graph windows could not be closed cleanly.";
+            }
+            catch (Exception)
+            {
+                // Database commit already succeeded; never claim database deletion failed.
+                ErrorMessage = $"Worksheet '{targetName}' was deleted, but the workspace view could not be fully refreshed.";
+            }
+        }
+        catch (OperationCanceledException) when (!persisted)
+        {
+            // Cancellation before commit leaves worksheet and graphs unchanged.
+        }
+        catch (OperationCanceledException)
+        {
+            ErrorMessage = $"Worksheet '{item.Name}' was deleted, but refreshing the workspace view was canceled.";
+        }
+        catch (Exception ex) when (ex is ValidationException or EntityNotFoundException)
+        {
+            ErrorMessage = ex.Message;
+        }
+        catch (ProjectStorageException ex)
+        {
+            ErrorMessage = ProjectStorageMessages.For(ex);
+        }
+        catch (ProjectSessionClosedException)
+        {
+            // Project was closed or replaced.
+        }
+        catch (Exception ex) when (ex is RawDataStorageException or NotSupportedException or InvalidOperationException)
+        {
+            ErrorMessage = ex is RawDataStorageException
+                ? $"Worksheet '{item.Name}' could not be deleted."
+                : ex.Message;
+        }
+        finally
+        {
+            IsBusy = false;
+            _isDeletingWorksheet = false;
+            DeleteWorksheetCommand.NotifyCanExecuteChanged();
+        }
+    }
 }

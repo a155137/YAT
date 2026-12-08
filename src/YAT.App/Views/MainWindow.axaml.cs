@@ -222,6 +222,7 @@ public partial class MainWindow : Window
         if (_viewModel is not null)
         {
             _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+            _viewModel.ConfirmDeleteWorksheetAsync = null;
         }
 
         DetachViewportServices();
@@ -230,6 +231,8 @@ public partial class MainWindow : Window
         if (_viewModel is not null)
         {
             _viewModel.PropertyChanged += OnViewModelPropertyChanged;
+            _viewModel.ConfirmDeleteWorksheetAsync = (ws, graphCount) =>
+                LifecycleMessageWindow.ConfirmDeleteWorksheetAsync(this, ws.Name, ws.RowCount, ws.ColumnCount, graphCount);
             _viewportCoordinator = new WorksheetViewportDataCoordinator(_viewModel.Session);
             _viewportCoordinator.ViewportDataChanged += OnViewportDataChanged;
             _viewportBridge = new WorksheetViewportSessionBridge(_viewModel, _viewModel.Session, _viewportCoordinator);

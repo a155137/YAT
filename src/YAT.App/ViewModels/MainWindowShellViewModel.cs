@@ -82,9 +82,9 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
 
     public string OperationStatusText => Lifecycle.IsBusy ? Lifecycle.OperationStatusText : (_postOperationStatusText ?? string.Empty);
 
-    private bool CanStartProjectLifecycle() => !Lifecycle.IsBusy;
+    private bool CanStartProjectLifecycle() => !Lifecycle.IsBusy && !(Project?.IsBusy ?? false);
 
-    private bool CanUseActiveProject() => !Lifecycle.IsBusy;
+    private bool CanUseActiveProject() => !Lifecycle.IsBusy && !(Project?.IsBusy ?? false);
 
     public Task<bool> StartAsync() => Lifecycle.StartAsync();
 
@@ -119,7 +119,7 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
         }
     }
 
-    private bool CanImportFtDatalog() => !Lifecycle.IsBusy && FtImportWizard is not null && Project?.CurrentProject is not null;
+    private bool CanImportFtDatalog() => !Lifecycle.IsBusy && !(Project?.IsBusy ?? false) && FtImportWizard is not null && Project?.CurrentProject is not null;
 
     [RelayCommand(CanExecute = nameof(CanStartProjectLifecycle))]
     private Task NewProjectAsync() => Lifecycle.NewProjectAsync();
@@ -208,12 +208,16 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
         if (_observedProject is not null)
         {
             _observedProject.PropertyChanged -= OnProjectPropertyChanged;
+            _observedProject.CountAssociatedGraphs = null;
+            _observedProject.CloseAssociatedGraphs = null;
         }
 
         _observedProject = Project;
         if (_observedProject is not null)
         {
             _observedProject.SetLifecycleBusy(Lifecycle.IsBusy);
+            _observedProject.CountAssociatedGraphs = wsId => OpenGraphs.Items.Count(item => item.SourceWorksheetId == wsId);
+            _observedProject.CloseAssociatedGraphs = wsId => OpenGraphs.CloseForWorksheet(wsId);
             _observedProject.PropertyChanged += OnProjectPropertyChanged;
         }
     }
@@ -223,6 +227,21 @@ public sealed partial class MainWindowShellViewModel : ViewModelBase
         if (e.PropertyName == nameof(MainWindowViewModel.CurrentProject))
         {
             OnPropertyChanged(nameof(WindowTitle));
+        }
+        else if (e.PropertyName == nameof(MainWindowViewModel.IsBusy))
+        {
+            NewProjectCommand.NotifyCanExecuteChanged();
+            OpenProjectCommand.NotifyCanExecuteChanged();
+            SaveCommand.NotifyCanExecuteChanged();
+            SaveAsCommand.NotifyCanExecuteChanged();
+            ImportFtDatalogCommand.NotifyCanExecuteChanged();
+            ScatterPlotCommand.NotifyCanExecuteChanged();
+            HistogramCommand.NotifyCanExecuteChanged();
+            BoxPlotCommand.NotifyCanExecuteChanged();
+            ProbabilityPlotCommand.NotifyCanExecuteChanged();
+            EmpiricalCdfCommand.NotifyCanExecuteChanged();
+            DescriptiveStatisticsCommand.NotifyCanExecuteChanged();
+            CapabilityAnalysisCommand.NotifyCanExecuteChanged();
         }
     }
 }
