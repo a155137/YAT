@@ -173,6 +173,7 @@ public sealed class MainWindowSession
             worksheetName,
             columns,
             writeRows,
+            verifyBeforeCommit: null,
             onPostCommitNotificationError: null,
             cancellationToken);
 
@@ -180,6 +181,7 @@ public sealed class MainWindowSession
         string worksheetName,
         IReadOnlyList<WorksheetColumnDefinition> columns,
         Action<IRawDataRowWriter> writeRows,
+        Action<IWorksheetVerificationReader, CancellationToken>? verifyBeforeCommit,
         Action<Exception>? onPostCommitNotificationError,
         CancellationToken cancellationToken)
     {
@@ -191,7 +193,9 @@ public sealed class MainWindowSession
         var request = new AtomicWorksheetCreateRequest(projectId, worksheetName, columns);
         var committed = await RunExclusiveAsync(
             () => Task.Run(
-                () => _atomicWorksheetCreator.CreateWorksheetAsync(request, writeRows, cancellationToken),
+                () => verifyBeforeCommit is null
+                    ? _atomicWorksheetCreator.CreateWorksheetAsync(request, writeRows, cancellationToken)
+                    : _atomicWorksheetCreator.CreateWorksheetAsync(request, writeRows, verifyBeforeCommit, cancellationToken),
                 cancellationToken),
             cancellationToken);
 
@@ -209,20 +213,23 @@ public sealed class MainWindowSession
         string worksheetName,
         FtPreparedImportPlan preparedPlan,
         IProgress<FtImportProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool verifyImportedData = false)
     {
         List<Exception>? notificationErrors = null;
         var result = await _ftStreamingImport.ImportAsync(
-            (name, cols, writeRows, ct) => CreateWorksheetWithStreamingDataCoreAsync(
+            (name, cols, writeRows, verifyBeforeCommit, ct) => CreateWorksheetWithStreamingDataCoreAsync(
                 name,
                 cols,
                 writeRows,
+                verifyBeforeCommit,
                 ex => (notificationErrors ??= []).Add(ex),
                 ct),
             worksheetName,
             preparedPlan,
             progress,
-            cancellationToken);
+            cancellationToken,
+            verifyImportedData);
 
         if (result.IsSuccess && notificationErrors is { Count: > 0 })
         {

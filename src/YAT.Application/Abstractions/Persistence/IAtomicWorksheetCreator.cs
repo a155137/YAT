@@ -46,4 +46,19 @@ public interface IAtomicWorksheetCreator
         AtomicWorksheetCreateRequest request,
         Action<IRawDataRowWriter> writeRows,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Atomically creates a new worksheet with an optional pre-commit verification callback executed
+    /// inside the same active transaction and database gate after rows and metadata are finalized
+    /// and before commit. When <paramref name="verifyBeforeCommit"/> is null, executes the standard
+    /// creation path with zero verification overhead.
+    /// </summary>
+    Task<CreatedWorksheetResult> CreateWorksheetAsync(
+        AtomicWorksheetCreateRequest request,
+        Action<IRawDataRowWriter> writeRows,
+        Action<IWorksheetVerificationReader, CancellationToken>? verifyBeforeCommit,
+        CancellationToken cancellationToken = default) =>
+        verifyBeforeCommit is null
+            ? CreateWorksheetAsync(request, writeRows, cancellationToken)
+            : throw new NotSupportedException("This worksheet creator does not support pre-commit verification.");
 }

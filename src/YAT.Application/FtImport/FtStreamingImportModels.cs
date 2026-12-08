@@ -1,4 +1,5 @@
 using YAT.Application.Abstractions.Persistence;
+using YAT.Application.FtImport.Verification;
 using YAT.Domain.Entities;
 
 namespace YAT.Application.FtImport;
@@ -7,12 +8,14 @@ public enum FtImportProgressPhase
 {
     Validating,
     StreamingSource,
+    Verifying,
     Committing,
     Completed
 }
 
 // Lightweight Application-level progress snapshot reported at throttled intervals during FT-03.3 streaming import.
-// Distinguishes StreamingSource (reading/appending rows), Committing (transaction commit), and Completed (post-commit).
+// Distinguishes StreamingSource (reading/appending rows), Verifying (optional pre-commit verification),
+// Committing (transaction commit), and Completed (post-commit).
 public sealed record FtImportProgress(
     FtImportProgressPhase Phase,
     int CurrentFileIndex,
@@ -38,4 +41,5 @@ public sealed record FtStreamingImportResult(
     IReadOnlyList<FtSourceImportSummary> SourceSummaries,
     IReadOnlyList<FtImportDiagnostic> Errors,
     IReadOnlyList<FtImportDiagnostic> Warnings,
-    IReadOnlyList<FtImportDiagnostic> AllDiagnostics);
+    IReadOnlyList<FtImportDiagnostic> AllDiagnostics,
+    FtImportVerificationResult? VerificationResult = null);

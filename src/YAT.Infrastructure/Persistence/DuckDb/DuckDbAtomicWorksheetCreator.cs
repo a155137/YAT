@@ -19,6 +19,7 @@ internal enum DuckDbAtomicWorksheetPhase
     BeforeAppenderDispose,
     AfterRawCatalogUpdate,
     AfterWorksheetFinalize,
+    AfterVerification,
     BeforeCommit,
     AfterCommit,
     BeforeRollback
@@ -45,9 +46,20 @@ public sealed class DuckDbAtomicWorksheetCreator : IAtomicWorksheetCreator
     // Test-only fault-injection hook between phases. Always null in production.
     internal Action<DuckDbAtomicWorksheetPhase>? PhaseHook { get; set; }
 
+    // Test-only mutation hook invoked inside the active transaction after worksheet finalization
+    // and immediately before pre-commit verification. Always null in production.
+    internal Action<DuckDBConnection, Guid, Guid, string>? PreVerificationMutationHook { get; set; }
+
     public Task<CreatedWorksheetResult> CreateWorksheetAsync(
         AtomicWorksheetCreateRequest request,
         Action<IRawDataRowWriter> writeRows,
+        CancellationToken cancellationToken = default) =>
+        CreateWorksheetAsync(request, writeRows, verifyBeforeCommit: null, cancellationToken);
+
+    public Task<CreatedWorksheetResult> CreateWorksheetAsync(
+        AtomicWorksheetCreateRequest request,
+        Action<IRawDataRowWriter> writeRows,
+        Action<IWorksheetVerificationReader, CancellationToken>? verifyBeforeCommit,
         CancellationToken cancellationToken = default)
     {
         var committed = false;
@@ -63,6 +75,7 @@ public sealed class DuckDbAtomicWorksheetCreator : IAtomicWorksheetCreator
                     worksheetName,
                     definitions,
                     writeRows,
+                    verifyBeforeCommit,
                     cancellationToken,
                     out committed),
                 cancellationToken);
@@ -95,6 +108,7 @@ public sealed class DuckDbAtomicWorksheetCreator : IAtomicWorksheetCreator
         string worksheetName,
         WorksheetColumnDefinition[] definitions,
         Action<IRawDataRowWriter> writeRows,
+        Action<IWorksheetVerificationReader, CancellationToken>? verifyBeforeCommit,
         CancellationToken cancellationToken,
         out bool committed)
     {
@@ -188,11 +202,30 @@ public sealed class DuckDbAtomicWorksheetCreator : IAtomicWorksheetCreator
             DuckDbWorksheetRepository.Update(connection, worksheet);
             PhaseHook?.Invoke(DuckDbAtomicWorksheetPhase.AfterWorksheetFinalize);
 
-            // 8. Final pre-commit cancellation check.
+            // 8. Optional pre-commit verification inside the same transaction and held database gate.
+            // When disabled (verifyBeforeCommit is null), zero verification reader or SQL work occurs.
+            if (verifyBeforeCommit is not null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                PreVerificationMutationHook?.Invoke(connection, worksheet.Id, blockId, tableName);
+
+                using (var verificationReader = new DuckDbTransactionWorksheetVerificationReader(
+                    connection,
+                    worksheet.Id,
+                    blockId,
+                    tableName))
+                {
+                    verifyBeforeCommit(verificationReader, cancellationToken);
+                }
+
+                PhaseHook?.Invoke(DuckDbAtomicWorksheetPhase.AfterVerification);
+            }
+
+            // 9. Final pre-commit cancellation check.
             PhaseHook?.Invoke(DuckDbAtomicWorksheetPhase.BeforeCommit);
             cancellationToken.ThrowIfCancellationRequested();
 
-            // 9. Commit boundary: once Commit() returns, never roll back and never throw cancellation.
+            // 10. Commit boundary: once Commit() returns, never roll back and never throw cancellation.
             transaction.Commit();
             committed = true;
 

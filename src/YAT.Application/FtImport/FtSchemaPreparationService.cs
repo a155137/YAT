@@ -492,6 +492,8 @@ public sealed class FtSchemaPreparationService
         }
 
         var warningSnapshot = Array.AsReadOnly(warnings.ToArray());
+        var rawExternalMappingSnapshot = CloneExternalHeaderMapping(externalHeaderMapping);
+        var rawUserSelectedSnapshot = Array.AsReadOnly(selectedMeasurementHeaders.ToArray());
         var preparedPlan = new FtPreparedImportPlan(
             ImportPlan: planSnapshot,
             ProfileSnapshot: profileSnapshot,
@@ -501,7 +503,9 @@ public sealed class FtSchemaPreparationService
             Sources: Array.AsReadOnly(preparedSources.ToArray()),
             Diagnostics: warningSnapshot,
             ExternalHeaderMode: externalMode,
-            HeaderMappings: resolution.PreviewRows);
+            HeaderMappings: resolution.PreviewRows,
+            RawExternalHeaderMapping: rawExternalMappingSnapshot,
+            RawUserSelectedMeasurements: rawUserSelectedSnapshot);
 
         return new FtPreparedImportPlanResult(
             IsValid: true,
@@ -510,6 +514,33 @@ public sealed class FtSchemaPreparationService
             Warnings: warningSnapshot,
             AllDiagnostics: warningSnapshot,
             HeaderMappings: resolution.PreviewRows);
+    }
+
+    private static ExternalHeaderMappingOptions CloneExternalHeaderMapping(ExternalHeaderMappingOptions? options)
+    {
+        if (options is null || options.Mode == ExternalHeaderMappingMode.Disabled)
+        {
+            return ExternalHeaderMappingOptions.Disabled;
+        }
+
+        if (options.Spec is not { } spec)
+        {
+            return new ExternalHeaderMappingOptions(options.Mode, null);
+        }
+
+        var entriesCopy = new ExternalHeaderMappingEntry[spec.Entries.Count];
+        for (var i = 0; i < spec.Entries.Count; i++)
+        {
+            entriesCopy[i] = spec.Entries[i] with { };
+        }
+
+        return new ExternalHeaderMappingOptions(
+            options.Mode,
+            new ExternalHeaderMappingSpec(
+                spec.Format,
+                spec.SourceLabel,
+                Array.AsReadOnly(entriesCopy),
+                spec.TotalFieldCount));
     }
 
     private void ValidateProfile(ImportProfile profile, List<FtImportDiagnostic> errors)

@@ -108,7 +108,9 @@ public sealed record FtPreparedImportPlan(
     IReadOnlyList<FtPreparedSourceFile> Sources,
     IReadOnlyList<FtImportDiagnostic> Diagnostics,
     ExternalHeaderMappingMode ExternalHeaderMode = ExternalHeaderMappingMode.Disabled,
-    IReadOnlyList<ExternalHeaderPreviewRow>? HeaderMappings = null);
+    IReadOnlyList<ExternalHeaderPreviewRow>? HeaderMappings = null,
+    ExternalHeaderMappingOptions? RawExternalHeaderMapping = null,
+    IReadOnlyList<string>? RawUserSelectedMeasurements = null);
 
 public sealed record FtPreparedImportPlanResult(
     bool IsValid,

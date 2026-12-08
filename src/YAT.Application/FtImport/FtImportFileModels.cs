@@ -49,7 +49,10 @@ public enum FtImportDiagnosticCode
     ProgressObserverFailed,
     ExternalHeaderMappingInvalid,
     DuplicateFinalColumnName,
-    ExternalHeaderUnused
+    ExternalHeaderUnused,
+    VerificationMismatch,
+    VerificationFailed,
+    VerificationSourceIntegrityFailed
 }
 
 public sealed record FtImportDiagnostic(

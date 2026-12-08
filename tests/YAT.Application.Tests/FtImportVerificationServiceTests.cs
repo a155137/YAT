@@ -905,6 +905,62 @@ public sealed class FtImportVerificationServiceTests : IDisposable
         Assert.Throws<ObjectDisposedException>(() => partial.CompleteDigest(FtSourceDigestScope.PlainTextRawBytes, null));
     }
 
+    [Fact]
+    public async Task C_R05_StreamingImport_MissingOrSwappedDigest_FailsClosedAndPreservesDiagnostics()
+    {
+        var profile = CreateStandardCsvProfile();
+        profile = profile with
+        {
+            FilenameRules = CreateDummyFilenameRules(FilenameRuleMode.Structured) with
+            {
+                AcceptedExtensions = [".csv"],
+                SegmentDelimiters = ['_', '.'],
+                LotId = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 0 },
+                TestStage = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 1 },
+                Retest = new FilenameRetestRule
+                {
+                    RoleField = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 1 },
+                    RetestMarker = "R",
+                    RetestRoundField = new FilenameFieldRule { Kind = FilenameFieldKind.MarkerAfter, SegmentIndex = 1, Marker = "R" }
+                },
+                FilePart = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 2 }
+            }
+        };
+
+        var dir = Path.Combine(_tempRoot, "digest_swap");
+        Directory.CreateDirectory(dir);
+        var f1 = Path.Combine(dir, "LOT1_FT1_1.csv");
+        var f2 = Path.Combine(dir, "LOT1_FT1_2.csv");
+        File.WriteAllText(f1, "UNIT_ID,SOFT_BIN,SITE_NUM,VDD\nU1,01,1,1.11\n", new UTF8Encoding(false));
+        File.WriteAllText(f2, "UNIT_ID,SOFT_BIN,SITE_NUM,VDD\nU2,01,2,2.22\n", new UTF8Encoding(false));
+
+        var discovery = new FtFileDiscoveryService().DiscoverFolder(profile, dir, Token);
+        var plan = new FtImportSelectionModel(discovery).BuildImportPlan().Plan!;
+        var schemaPrep = new FtSchemaPreparationService();
+        var union = schemaPrep.ScanUnionSchema(plan, Token).UnionSchema!;
+        var prepared = schemaPrep.PrepareImportPlan(union, ["VDD"], Token).Plan!;
+
+        // 1. Missing digest via DigestCaptureHook
+        var importerMissing = new FtStreamingImportService { DigestCaptureHook = (_, _) => null };
+        var creatorStub = new NoCommitStubCreator();
+        var resMissing = await importerMissing.ImportAsync(creatorStub, Guid.NewGuid(), "WS_MISSING", prepared, cancellationToken: Token, verifyImportedData: true);
+        Assert.False(resMissing.IsSuccess);
+        Assert.Equal(FtImportVerificationFailureKind.SourceIntegrityFailed, resMissing.VerificationResult!.FailureKind);
+        Assert.Contains(resMissing.Errors, e => e.Code == FtImportDiagnosticCode.VerificationSourceIntegrityFailed);
+
+        // 2. Swapped digest between file 0 and file 1 (incorrectly associated digest)
+        var d0 = MakeSource(f1, "LOT1", "FT1", FtTestRole.Original, null, true).ExpectedDigest!;
+        var d1 = MakeSource(f2, "LOT1", "FT1", FtTestRole.Original, null, true).ExpectedDigest!;
+        var importerSwapped = new FtStreamingImportService
+        {
+            DigestCaptureHook = (idx, _) => idx == 0 ? d1 : d0
+        };
+        var resSwapped = await importerSwapped.ImportAsync(creatorStub, Guid.NewGuid(), "WS_SWAP", prepared, cancellationToken: Token, verifyImportedData: true);
+        Assert.False(resSwapped.IsSuccess);
+        Assert.Equal(FtImportVerificationFailureKind.SourceIntegrityFailed, resSwapped.VerificationResult!.FailureKind);
+        Assert.NotEmpty(resSwapped.VerificationResult.SourceIntegrityErrors);
+    }
+
     // =========================================================================
     // Test Helpers
     // =========================================================================
@@ -1153,5 +1209,51 @@ public sealed class FtImportVerificationServiceTests : IDisposable
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class NoCommitStubCreator : IAtomicWorksheetCreator
+    {
+        public Task<CreatedWorksheetResult> CreateWorksheetAsync(
+            AtomicWorksheetCreateRequest request,
+            Action<IRawDataRowWriter> writeRows,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<CreatedWorksheetResult> CreateWorksheetAsync(
+            AtomicWorksheetCreateRequest request,
+            Action<IRawDataRowWriter> writeRows,
+            Action<IWorksheetVerificationReader, CancellationToken>? verifyBeforeCommit,
+            CancellationToken cancellationToken = default)
+        {
+            var rows = new List<FakeRow>();
+            var writer = new CapturingWriter(rows);
+            writeRows(writer);
+
+            var wsId = Guid.NewGuid();
+            var cols = request.Columns.Select((c, i) => new WorksheetColumn
+            {
+                Id = Guid.NewGuid(),
+                WorksheetId = wsId,
+                Index = i,
+                Name = c.Name,
+                DataType = c.DataType,
+                SemanticType = c.SemanticType,
+                Unit = c.Unit
+            }).ToArray();
+
+            var reader = new FakeVerificationReader(request.WorksheetName, cols, rows.ToArray());
+            verifyBeforeCommit?.Invoke(reader, cancellationToken);
+            throw new InvalidOperationException("Unexpected commit reached in NoCommitStubCreator.");
+        }
+
+        private sealed class CapturingWriter(List<FakeRow> rows) : IRawDataRowWriter
+        {
+            private readonly List<object?> _current = [];
+            public void BeginRow() => _current.Clear();
+            public void WriteNull() => _current.Add(null);
+            public void WriteDouble(double value) => _current.Add(value);
+            public void WriteString(ReadOnlySpan<char> value) => _current.Add(value.ToString());
+            public void EndRow() => rows.Add(new FakeRow(rows.Count, _current.ToArray()));
+        }
     }
 }

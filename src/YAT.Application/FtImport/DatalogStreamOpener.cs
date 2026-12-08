@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text;
+using YAT.Application.FtImport.Verification;
 
 namespace YAT.Application.FtImport;
 
@@ -35,6 +36,8 @@ public sealed class OpenedDatalogStream : IDisposable
 {
     private readonly IDisposable? _archive;
     private readonly Stream _rawStream;
+    private readonly StreamingSha256Stream? _hashStream;
+    private readonly FtSourceDigestScope _digestScope;
     private bool _disposed;
 
     internal OpenedDatalogStream(
@@ -42,13 +45,17 @@ public sealed class OpenedDatalogStream : IDisposable
         string? archiveEntryName,
         TextReader reader,
         Stream rawStream,
-        IDisposable? archive)
+        IDisposable? archive,
+        StreamingSha256Stream? hashStream = null,
+        FtSourceDigestScope digestScope = FtSourceDigestScope.PlainTextRawBytes)
     {
         SourcePath = sourcePath;
         ArchiveEntryName = archiveEntryName;
         Reader = reader;
         _rawStream = rawStream;
         _archive = archive;
+        _hashStream = hashStream;
+        _digestScope = digestScope;
     }
 
     public string SourcePath { get; }
@@ -56,6 +63,20 @@ public sealed class OpenedDatalogStream : IDisposable
     public string? ArchiveEntryName { get; }
 
     public TextReader Reader { get; }
+
+    internal FtSourceDigest? DrainAndCompleteDigest(CancellationToken cancellationToken)
+    {
+        if (_hashStream is null)
+        {
+            return null;
+        }
+
+        _hashStream.DrainToEof(cancellationToken);
+        return _hashStream.CompleteDigest(_digestScope, ArchiveEntryName);
+    }
+
+    internal FtSourceDigest? TrySnapshotDigestWithoutDrain() =>
+        _hashStream?.CompleteDigest(_digestScope, ArchiveEntryName);
 
     public void Dispose()
     {
@@ -116,7 +137,10 @@ public sealed class DatalogStreamOpener
         return new StreamReader(prefixed, CreateStrictUtf8(), detectEncodingFromByteOrderMarks: false, StreamBufferSize, leaveOpen: true);
     }
 
-    public OpenedDatalogStream Open(string filePath, CancellationToken cancellationToken = default)
+    public OpenedDatalogStream Open(string filePath, CancellationToken cancellationToken = default) =>
+        Open(filePath, cancellationToken, captureDigest: false);
+
+    public OpenedDatalogStream Open(string filePath, CancellationToken cancellationToken, bool captureDigest)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         cancellationToken.ThrowIfCancellationRequested();
@@ -145,17 +169,46 @@ public sealed class DatalogStreamOpener
 
         if (fullPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
         {
-            return OpenZip(fullPath, fileStream, cancellationToken);
+            return OpenZip(fullPath, fileStream, cancellationToken, captureDigest);
         }
 
-        var reader = CreateStrictReader(fileStream);
-        return new OpenedDatalogStream(fullPath, archiveEntryName: null, reader, fileStream, archive: null);
+        StreamingSha256Stream? hashStream = null;
+        try
+        {
+            Stream effectiveStream = fileStream;
+            if (captureDigest)
+            {
+                hashStream = new StreamingSha256Stream(fileStream, leaveOpen: false);
+                effectiveStream = hashStream;
+            }
+
+            var reader = CreateStrictReader(effectiveStream);
+            return new OpenedDatalogStream(
+                fullPath,
+                archiveEntryName: null,
+                reader,
+                effectiveStream,
+                archive: null,
+                hashStream: hashStream,
+                digestScope: FtSourceDigestScope.PlainTextRawBytes);
+        }
+        catch
+        {
+            hashStream?.Dispose();
+            if (hashStream is null)
+            {
+                fileStream.Dispose();
+            }
+
+            throw;
+        }
     }
 
-    private static OpenedDatalogStream OpenZip(string fullPath, FileStream fileStream, CancellationToken cancellationToken)
+    private static OpenedDatalogStream OpenZip(string fullPath, FileStream fileStream, CancellationToken cancellationToken, bool captureDigest)
     {
         ZipArchive? archive = null;
         Stream? entryStream = null;
+        StreamingSha256Stream? hashStream = null;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -181,35 +234,85 @@ public sealed class DatalogStreamOpener
 
             var selected = fileEntries[0];
             entryStream = selected.Open();
-            var reader = CreateStrictReader(entryStream);
-            return new OpenedDatalogStream(fullPath, selected.FullName, reader, entryStream, archive);
+            Stream effectiveStream = entryStream;
+            if (captureDigest)
+            {
+                hashStream = new StreamingSha256Stream(entryStream, leaveOpen: false);
+                effectiveStream = hashStream;
+            }
+
+            var reader = CreateStrictReader(effectiveStream);
+            return new OpenedDatalogStream(
+                fullPath,
+                selected.FullName,
+                reader,
+                effectiveStream,
+                archive,
+                hashStream: hashStream,
+                digestScope: FtSourceDigestScope.ZipEntryDecompressedBytes);
         }
         catch (DatalogOpenException)
         {
-            entryStream?.Dispose();
+            hashStream?.Dispose();
+            if (hashStream is null)
+            {
+                entryStream?.Dispose();
+            }
+
             archive?.Dispose();
-            fileStream.Dispose();
+            if (archive is null)
+            {
+                fileStream.Dispose();
+            }
+
             throw;
         }
         catch (OperationCanceledException)
         {
-            entryStream?.Dispose();
+            hashStream?.Dispose();
+            if (hashStream is null)
+            {
+                entryStream?.Dispose();
+            }
+
             archive?.Dispose();
-            fileStream.Dispose();
+            if (archive is null)
+            {
+                fileStream.Dispose();
+            }
+
             throw;
         }
         catch (InvalidDataException ex)
         {
-            entryStream?.Dispose();
+            hashStream?.Dispose();
+            if (hashStream is null)
+            {
+                entryStream?.Dispose();
+            }
+
             archive?.Dispose();
-            fileStream.Dispose();
+            if (archive is null)
+            {
+                fileStream.Dispose();
+            }
+
             throw new DatalogOpenException(DatalogOpenErrorCode.CorruptArchive, $"ZIP archive '{Path.GetFileName(fullPath)}' is corrupt or invalid: {ex.Message}", ex);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
-            entryStream?.Dispose();
+            hashStream?.Dispose();
+            if (hashStream is null)
+            {
+                entryStream?.Dispose();
+            }
+
             archive?.Dispose();
-            fileStream.Dispose();
+            if (archive is null)
+            {
+                fileStream.Dispose();
+            }
+
             throw new DatalogOpenException(DatalogOpenErrorCode.Unreadable, $"Could not read ZIP archive '{Path.GetFileName(fullPath)}': {ex.Message}", ex);
         }
     }

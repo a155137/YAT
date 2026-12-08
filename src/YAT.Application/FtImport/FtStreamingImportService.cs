@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using YAT.Application.Abstractions.Persistence;
 using YAT.Application.Exceptions;
+using YAT.Application.FtImport.Verification;
 using YAT.Domain.Entities;
 
 namespace YAT.Application.FtImport;
@@ -21,12 +22,30 @@ public sealed class FtStreamingImportService
 {
     private const long ProgressMinIntervalMs = 100;
 
-    private readonly DatalogRowParser _parser;
+    private static readonly FtImportVerificationResult DisabledVerificationResult = new(
+        Status: FtImportVerificationStatus.Disabled,
+        FailureKind: FtImportVerificationFailureKind.None,
+        IsComplete: true,
+        CheckedSourceFileCount: 0,
+        Metrics: new FtImportVerificationMetrics(0, 0, 0, 0, 0, 0, 0, TimeSpan.Zero),
+        TotalMismatchCount: 0,
+        RepresentativeMismatches: Array.AsReadOnly(Array.Empty<FtImportVerificationMismatch>()),
+        SourceParsingErrors: Array.AsReadOnly(Array.Empty<string>()),
+        SourceIntegrityErrors: Array.AsReadOnly(Array.Empty<string>()),
+        Limitations: FtImportVerificationResult.StandardLimitations,
+        SummaryMessage: "Verification not enabled.");
 
-    public FtStreamingImportService(DatalogRowParser? parser = null)
+    private readonly DatalogRowParser _parser;
+    private readonly FtImportVerificationService _verifier;
+
+    public FtStreamingImportService(DatalogRowParser? parser = null, FtImportVerificationService? verifier = null)
     {
         _parser = parser ?? new DatalogRowParser();
+        _verifier = verifier ?? new FtImportVerificationService();
     }
+
+    // Test-only hook for deterministic digest fault injection (e.g., missing/incomplete digest). Always null in production.
+    internal Func<int, FtSourceDigest?, FtSourceDigest?>? DigestCaptureHook { get; set; }
 
     public Task<FtStreamingImportResult> ImportAsync(
         IAtomicWorksheetCreator worksheetCreator,
@@ -34,27 +53,71 @@ public sealed class FtStreamingImportService
         string worksheetName,
         FtPreparedImportPlan preparedPlan,
         IProgress<FtImportProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool verifyImportedData = false)
     {
         ArgumentNullException.ThrowIfNull(worksheetCreator);
-        return ImportAsync(
-            (name, columns, writeRows, ct) =>
-                worksheetCreator.CreateWorksheetAsync(
-                    new AtomicWorksheetCreateRequest(projectId, name, columns),
-                    writeRows,
-                    ct),
+        return ImportCoreAsync(
+            (name, columns, writeRows, verifyBeforeCommit, ct) =>
+                verifyBeforeCommit is null
+                    ? worksheetCreator.CreateWorksheetAsync(
+                        new AtomicWorksheetCreateRequest(projectId, name, columns),
+                        writeRows,
+                        ct)
+                    : worksheetCreator.CreateWorksheetAsync(
+                        new AtomicWorksheetCreateRequest(projectId, name, columns),
+                        writeRows,
+                        verifyBeforeCommit,
+                        ct),
             worksheetName,
             preparedPlan,
             progress,
+            verifyImportedData,
             cancellationToken);
     }
 
-    public async Task<FtStreamingImportResult> ImportAsync(
+    public Task<FtStreamingImportResult> ImportAsync(
         Func<string, IReadOnlyList<WorksheetColumnDefinition>, Action<IRawDataRowWriter>, CancellationToken, Task<CreatedWorksheetResult>> createWorksheetAsync,
         string worksheetName,
         FtPreparedImportPlan preparedPlan,
         IProgress<FtImportProgress>? progress = null,
         CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(createWorksheetAsync);
+        return ImportCoreAsync(
+            (name, columns, writeRows, _, ct) => createWorksheetAsync(name, columns, writeRows, ct),
+            worksheetName,
+            preparedPlan,
+            progress,
+            verifyImportedData: false,
+            cancellationToken);
+    }
+
+    public Task<FtStreamingImportResult> ImportAsync(
+        Func<string, IReadOnlyList<WorksheetColumnDefinition>, Action<IRawDataRowWriter>, Action<IWorksheetVerificationReader, CancellationToken>?, CancellationToken, Task<CreatedWorksheetResult>> createWorksheetAsync,
+        string worksheetName,
+        FtPreparedImportPlan preparedPlan,
+        IProgress<FtImportProgress>? progress = null,
+        CancellationToken cancellationToken = default,
+        bool verifyImportedData = false)
+    {
+        ArgumentNullException.ThrowIfNull(createWorksheetAsync);
+        return ImportCoreAsync(
+            createWorksheetAsync,
+            worksheetName,
+            preparedPlan,
+            progress,
+            verifyImportedData,
+            cancellationToken);
+    }
+
+    private async Task<FtStreamingImportResult> ImportCoreAsync(
+        Func<string, IReadOnlyList<WorksheetColumnDefinition>, Action<IRawDataRowWriter>, Action<IWorksheetVerificationReader, CancellationToken>?, CancellationToken, Task<CreatedWorksheetResult>> createWorksheetAsync,
+        string worksheetName,
+        FtPreparedImportPlan preparedPlan,
+        IProgress<FtImportProgress>? progress,
+        bool verifyImportedData,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(createWorksheetAsync);
         ArgumentNullException.ThrowIfNull(preparedPlan);
@@ -179,8 +242,158 @@ public sealed class FtStreamingImportService
         long totalRetained = 0;
         long totalFiltered = 0;
         var sourceSummaries = new List<FtSourceImportSummary>(totalFiles);
+        var capturedDigests = verifyImportedData ? new FtSourceDigest?[totalFiles] : null;
+        FtImportVerificationResult? capturedVerificationResult = verifyImportedData ? null : DisabledVerificationResult;
         var lastProgressTick = Stopwatch.GetTimestamp();
         var minProgressTicks = Stopwatch.Frequency * ProgressMinIntervalMs / 1000;
+
+        Action<IWorksheetVerificationReader, CancellationToken>? verifyBeforeCommit = null;
+        if (verifyImportedData)
+        {
+            verifyBeforeCommit = (verificationReader, ct) =>
+            {
+                ct.ThrowIfCancellationRequested();
+
+                // Verify every source produced a complete import-side digest before running verification.
+                var sourceInputs = new FtImportVerificationSourceInput[totalFiles];
+                for (var i = 0; i < totalFiles; i++)
+                {
+                    var src = sources[i];
+                    var digest = capturedDigests![i];
+                    if (digest is null || !digest.IsComplete)
+                    {
+                        var reason = digest is null
+                            ? $"Import-side SHA-256 digest is missing for source '{src.SourceFile.FileName}'."
+                            : $"Import-side SHA-256 digest is incomplete for source '{src.SourceFile.FileName}'.";
+                        capturedVerificationResult = new FtImportVerificationResult(
+                            Status: FtImportVerificationStatus.Failed,
+                            FailureKind: FtImportVerificationFailureKind.SourceIntegrityFailed,
+                            IsComplete: false,
+                            CheckedSourceFileCount: 0,
+                            Metrics: new FtImportVerificationMetrics(0, 0, 0, 0, 0, 0, 0, TimeSpan.Zero),
+                            TotalMismatchCount: 0,
+                            RepresentativeMismatches: Array.AsReadOnly(Array.Empty<FtImportVerificationMismatch>()),
+                            SourceParsingErrors: Array.AsReadOnly(Array.Empty<string>()),
+                            SourceIntegrityErrors: Array.AsReadOnly([reason]),
+                            Limitations: FtImportVerificationResult.StandardLimitations,
+                            SummaryMessage: reason);
+                        throw new FtImportAbortException(new FtImportDiagnostic(
+                            FtImportDiagnosticSeverity.Error,
+                            FtImportDiagnosticCode.VerificationSourceIntegrityFailed,
+                            reason,
+                            SourcePath: src.SourceFile.SourcePath,
+                            LotId: src.SourceFile.LotId,
+                            TestStage: src.SourceFile.TestStage));
+                    }
+
+                    sourceInputs[i] = new FtImportVerificationSourceInput(
+                        SourcePath: src.SourceFile.SourcePath,
+                        FileName: src.SourceFile.FileName,
+                        LotId: src.SourceFile.LotId,
+                        TestStage: src.SourceFile.TestStage,
+                        TestRole: src.SourceFile.TestRole,
+                        RetestRound: src.SourceFile.RetestRound,
+                        ExpectedFileStamp: src.FileStamp!,
+                        ExpectedDigest: digest);
+                }
+
+                SafeReport(new FtImportProgress(
+                    FtImportProgressPhase.Verifying,
+                    0,
+                    totalFiles,
+                    null,
+                    totalProcessed,
+                    totalRetained,
+                    totalFiltered));
+                lastProgressTick = Stopwatch.GetTimestamp();
+
+                IProgress<FtImportVerificationProgress>? verProgress = progress is null
+                    ? null
+                    : new InlineProgress<FtImportVerificationProgress>(vp =>
+                    {
+                        var now = Stopwatch.GetTimestamp();
+                        if (now - lastProgressTick < minProgressTicks)
+                        {
+                            return;
+                        }
+
+                        lastProgressTick = now;
+                        SafeReport(new FtImportProgress(
+                            FtImportProgressPhase.Verifying,
+                            vp.CurrentFileIndex,
+                            vp.TotalFileCount,
+                            vp.CurrentFileName,
+                            totalProcessed,
+                            totalRetained,
+                            totalFiltered));
+                    });
+
+                var verificationRequest = new FtImportVerificationRequest(
+                    ExpectedWorksheetName: worksheetName,
+                    Profile: preparedPlan.ProfileSnapshot,
+                    SelectedMeasurementIdentities: preparedPlan.RawUserSelectedMeasurements ?? preparedPlan.SelectedMeasurementHeaders,
+                    ExternalHeaderMapping: preparedPlan.RawExternalHeaderMapping ?? ExternalHeaderMappingOptions.Disabled,
+                    Sources: sourceInputs,
+                    IsEnabled: true);
+
+                var verResult = _verifier.Verify(verificationRequest, verificationReader, verProgress, ct);
+                capturedVerificationResult = verResult;
+
+                if (verResult.Status == FtImportVerificationStatus.Cancelled)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    throw new OperationCanceledException("Verification was cancelled before commit.", ct);
+                }
+
+                if (verResult.Status != FtImportVerificationStatus.Passed || !verResult.IsComplete)
+                {
+                    var code = verResult.Status == FtImportVerificationStatus.Mismatch
+                        ? FtImportDiagnosticCode.VerificationMismatch
+                        : verResult.FailureKind == FtImportVerificationFailureKind.SourceIntegrityFailed
+                            ? FtImportDiagnosticCode.VerificationSourceIntegrityFailed
+                            : FtImportDiagnosticCode.VerificationFailed;
+
+                    throw new FtImportAbortException(new FtImportDiagnostic(
+                        FtImportDiagnosticSeverity.Error,
+                        code,
+                        verResult.SummaryMessage));
+                }
+
+                // Post-verification pre-commit safety: recheck all source stamps and cancellation before commit.
+                for (var i = 0; i < totalFiles; i++)
+                {
+                    if (!TryValidateSourceStamp(sources[i], "after verification before commit", out var postVerStampDiag))
+                    {
+                        capturedVerificationResult = verResult with
+                        {
+                            Status = FtImportVerificationStatus.Failed,
+                            FailureKind = FtImportVerificationFailureKind.SourceIntegrityFailed,
+                            IsComplete = false,
+                            SourceIntegrityErrors = Array.AsReadOnly(verResult.SourceIntegrityErrors.Append(postVerStampDiag!.Message).ToArray()),
+                            SummaryMessage = postVerStampDiag.Message
+                        };
+                        throw new FtImportAbortException(new FtImportDiagnostic(
+                            FtImportDiagnosticSeverity.Error,
+                            FtImportDiagnosticCode.VerificationSourceIntegrityFailed,
+                            postVerStampDiag.Message,
+                            SourcePath: postVerStampDiag.SourcePath,
+                            LotId: postVerStampDiag.LotId,
+                            TestStage: postVerStampDiag.TestStage));
+                    }
+                }
+
+                ct.ThrowIfCancellationRequested();
+
+                SafeReport(new FtImportProgress(
+                    FtImportProgressPhase.Committing,
+                    totalFiles,
+                    totalFiles,
+                    null,
+                    totalProcessed,
+                    totalRetained,
+                    totalFiltered));
+            };
+        }
 
         CreatedWorksheetResult committedResult;
         try
@@ -292,7 +505,8 @@ public sealed class FtStreamingImportService
                             includeBin: source.BinRetentionPolicy.IncludeBinPredicate,
                             progress: parserProgress,
                             cancellationToken: cancellationToken,
-                            maxDataRows: null);
+                            maxDataRows: null,
+                            captureSourceDigest: verifyImportedData);
 
                         // Explicitly fail and roll back on any unsuccessful parser result.
                         if (!parseResult.IsSuccess)
@@ -317,6 +531,14 @@ public sealed class FtStreamingImportService
                         if (!TryValidateSourceStamp(source, "after streaming", out var postStampDiag))
                         {
                             throw new FtImportAbortException(postStampDiag!);
+                        }
+
+                        if (verifyImportedData)
+                        {
+                            var captured = DigestCaptureHook is not null
+                                ? DigestCaptureHook(i, parseResult.SourceDigest)
+                                : parseResult.SourceDigest;
+                            capturedDigests![i] = captured;
                         }
 
                         var sourceFiltered = parseResult.ProcessedRowCount - parseResult.RetainedRowCount;
@@ -351,22 +573,26 @@ public sealed class FtStreamingImportService
                         }
                     }
 
-                    // Streaming completed; transaction is about to commit.
-                    SafeReport(new FtImportProgress(
-                        FtImportProgressPhase.Committing,
-                        totalFiles,
-                        totalFiles,
-                        null,
-                        totalProcessed,
-                        totalRetained,
-                        totalFiltered));
+                    // Streaming completed; if verification is disabled, transaction is about to commit.
+                    if (!verifyImportedData)
+                    {
+                        SafeReport(new FtImportProgress(
+                            FtImportProgressPhase.Committing,
+                            totalFiles,
+                            totalFiles,
+                            null,
+                            totalProcessed,
+                            totalRetained,
+                            totalFiltered));
+                    }
                 },
+                verifyBeforeCommit,
                 cancellationToken);
         }
         catch (FtImportAbortException ex)
         {
             errors.Add(ex.Diagnostic);
-            return BuildFailure(errors, warnings);
+            return BuildFailure(errors, warnings, capturedVerificationResult);
         }
         catch (ValidationException ex)
         {
@@ -374,7 +600,7 @@ public sealed class FtStreamingImportService
                 FtImportDiagnosticSeverity.Error,
                 FtImportDiagnosticCode.WorksheetCreationFailed,
                 ex.Message));
-            return BuildFailure(errors, warnings);
+            return BuildFailure(errors, warnings, capturedVerificationResult);
         }
 
         // 3. Post-commit boundary: transaction is durably committed.
@@ -399,7 +625,8 @@ public sealed class FtStreamingImportService
             SourceSummaries: Array.AsReadOnly(sourceSummaries.ToArray()),
             Errors: Array.AsReadOnly(Array.Empty<FtImportDiagnostic>()),
             Warnings: warningSnapshot,
-            AllDiagnostics: warningSnapshot);
+            AllDiagnostics: warningSnapshot,
+            VerificationResult: capturedVerificationResult);
     }
 
     // Best-effort source stamp check (Length + LastWriteTimeUtc).
@@ -531,7 +758,8 @@ public sealed class FtStreamingImportService
 
     private static FtStreamingImportResult BuildFailure(
         List<FtImportDiagnostic> errors,
-        List<FtImportDiagnostic> warnings)
+        List<FtImportDiagnostic> warnings,
+        FtImportVerificationResult? verificationResult = null)
     {
         var errArr = Array.AsReadOnly(errors.ToArray());
         var warnArr = Array.AsReadOnly(warnings.ToArray());
@@ -548,7 +776,8 @@ public sealed class FtStreamingImportService
             SourceSummaries: Array.AsReadOnly(Array.Empty<FtSourceImportSummary>()),
             Errors: errArr,
             Warnings: warnArr,
-            AllDiagnostics: Array.AsReadOnly(all.ToArray()));
+            AllDiagnostics: Array.AsReadOnly(all.ToArray()),
+            VerificationResult: verificationResult);
     }
 
     private sealed class FtImportAbortException(FtImportDiagnostic diagnostic) : Exception(diagnostic.Message)

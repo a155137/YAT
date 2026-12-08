@@ -1,4 +1,5 @@
 using System.Globalization;
+using YAT.Application.FtImport.Verification;
 using YAT.Application.ImportProfiles;
 using YAT.Application.Ingestion;
 
@@ -69,20 +70,23 @@ public sealed record DatalogParseResult(
     SelectedMeasurementMapping? Mapping,
     long ProcessedRowCount,
     long RetainedRowCount,
-    IReadOnlyList<DatalogParseDiagnostic> Diagnostics)
+    IReadOnlyList<DatalogParseDiagnostic> Diagnostics,
+    FtSourceDigest? SourceDigest = null)
 {
     public static DatalogParseResult Success(
         SelectedMeasurementMapping mapping,
         long processedRowCount,
-        long retainedRowCount) =>
-        new(true, mapping, processedRowCount, retainedRowCount, []);
+        long retainedRowCount,
+        FtSourceDigest? sourceDigest = null) =>
+        new(true, mapping, processedRowCount, retainedRowCount, [], sourceDigest);
 
     public static DatalogParseResult Failure(
         SelectedMeasurementMapping? mapping,
         long processedRowCount,
         long retainedRowCount,
-        DatalogParseDiagnostic diagnostic) =>
-        new(false, mapping, processedRowCount, retainedRowCount, [diagnostic]);
+        DatalogParseDiagnostic diagnostic,
+        FtSourceDigest? sourceDigest = null) =>
+        new(false, mapping, processedRowCount, retainedRowCount, [diagnostic], sourceDigest);
 }
 
 // Single-file streaming FT datalog row parser (FT-01C).
@@ -232,15 +236,16 @@ public sealed class DatalogRowParser
         Func<string, bool>? includeBin = null,
         IProgress<DatalogParseProgress>? progress = null,
         CancellationToken cancellationToken = default,
-        int? maxDataRows = null)
+        int? maxDataRows = null,
+        bool captureSourceDigest = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         var sourceName = Path.GetFileName(filePath);
 
         try
         {
-            using var opened = _opener.Open(filePath, cancellationToken);
-            return ParseReader(
+            using var opened = _opener.Open(filePath, cancellationToken, captureSourceDigest);
+            var parseResult = ParseReader(
                 opened.Reader,
                 sourceName,
                 profile,
@@ -251,6 +256,20 @@ public sealed class DatalogRowParser
                 progress,
                 cancellationToken,
                 maxDataRows);
+
+            if (!captureSourceDigest)
+            {
+                return parseResult;
+            }
+
+            if (parseResult.IsSuccess && maxDataRows is null)
+            {
+                var digest = opened.DrainAndCompleteDigest(cancellationToken);
+                return parseResult with { SourceDigest = digest };
+            }
+
+            var partialDigest = opened.TrySnapshotDigestWithoutDrain();
+            return parseResult with { SourceDigest = partialDigest };
         }
         catch (DatalogOpenException ex)
         {

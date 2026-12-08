@@ -144,6 +144,20 @@ public sealed class FtStreamingImportSessionTests : IDisposable
         Assert.Equal(2, page.TotalRowCount);
         Assert.Equal(2, page.RowCount);
         Assert.Equal(["Lot_ID", "Bin", "Site", "Test_Role", "IDD"], page.Columns.Select(c => c.Name).ToArray());
+
+        // 4. Verification ON succeeds and raises ProjectModified once; Verification source tampering fails, rolls back,
+        //    preserves diagnostics, and does NOT raise ProjectModified or change HasMeaningfulChanges.
+        var okVerifiedRes = await session.ImportFtDatalogAsync("VerifiedFT", validPlan, cancellationToken: Token, verifyImportedData: true);
+        Assert.True(okVerifiedRes.IsSuccess);
+        Assert.Equal(YAT.Application.FtImport.Verification.FtImportVerificationStatus.Passed, okVerifiedRes.VerificationResult!.Status);
+        Assert.Equal(2, modifiedCount);
+
+        var modifiedFile = Path.Combine(dataDir, "E320BD-262.20261123111219.LOTA_TQB01RXAA1_F1_1_20261122171516_20261123110911.csv");
+        File.WriteAllText(modifiedFile, "UNIT_ID,SOFT_BIN,SITE_NUM,IDD\n1,01,0,9.9\n", new UTF8Encoding(false));
+        var staleFailRes = await session.ImportFtDatalogAsync("StaleFailFT", validPlan, cancellationToken: Token, verifyImportedData: true);
+        Assert.False(staleFailRes.IsSuccess);
+        Assert.Equal(2, modifiedCount);
+        Assert.Single(vm.Worksheets);
     }
 
     [Fact]

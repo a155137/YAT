@@ -151,6 +151,7 @@ public sealed class FtImportVerificationService
             //    and union measurement identities (without trusting production-derived mappings).
             var scannedStructuralNames = new HashSet<string>(StringComparer.Ordinal);
             var unionIdentities = new HashSet<string>(StringComparer.Ordinal);
+            var unionIdentityOrder = new List<string>();
             var headerSummaries = new IndependentHeaderSummary[request.Sources.Count];
 
             for (var i = 0; i < request.Sources.Count; i++)
@@ -193,7 +194,10 @@ public sealed class FtImportVerificationService
 
                 foreach (var meas in headerSummary.AvailableMeasurementIdentities)
                 {
-                    unionIdentities.Add(meas);
+                    if (unionIdentities.Add(meas))
+                    {
+                        unionIdentityOrder.Add(meas);
+                    }
                 }
             }
 
@@ -235,9 +239,21 @@ public sealed class FtImportVerificationService
                 }
             }
 
+            // Independently derive deterministic union first-seen measurement order from raw user selection intent.
+            var orderedSelectedIdentities = new string[seenSelected.Count];
+            var ordIdx = 0;
+            for (var i = 0; i < unionIdentityOrder.Count; i++)
+            {
+                var candidate = unionIdentityOrder[i];
+                if (seenSelected.Contains(candidate))
+                {
+                    orderedSelectedIdentities[ordIdx++] = candidate;
+                }
+            }
+
             // 4. Independently apply external header mapping to determine expected worksheet column definitions.
             if (!IndependentExternalHeaderMapper.TryResolveFinalMeasurementNames(
-                request.SelectedMeasurementIdentities,
+                orderedSelectedIdentities,
                 request.Profile,
                 scannedStructuralNames,
                 request.ExternalHeaderMapping,
@@ -288,7 +304,7 @@ public sealed class FtImportVerificationService
                 orderedColumnIds[i] = snapshot.Columns[i].Id;
             }
 
-            var selectedCount = request.SelectedMeasurementIdentities.Count;
+            var selectedCount = orderedSelectedIdentities.Length;
             var expectedMeasBuffer = new double?[selectedCount];
             var presenceBuffer = new bool[selectedCount];
             var lastActualRowIndex = long.MinValue;
@@ -344,7 +360,7 @@ public sealed class FtImportVerificationService
                         src.SourcePath,
                         request.Profile,
                         headerSummaries[s],
-                        request.SelectedMeasurementIdentities,
+                        orderedSelectedIdentities,
                         retentionDecisions[s],
                         expectedMeasBuffer,
                         presenceBuffer,
