@@ -21,7 +21,8 @@ public sealed class ProjectSession : IDisposable
         IProjectDatabase? database,
         IAtomicWorksheetCreator? atomicWorksheetCreator = null,
         IAtomicWorksheetColumnDeleter? atomicWorksheetColumnDeleter = null,
-        IAtomicWorksheetPasteExecutor? atomicWorksheetPasteExecutor = null)
+        IAtomicWorksheetPasteExecutor? atomicWorksheetPasteExecutor = null,
+        IAtomicWorksheetDeleter? atomicWorksheetDeleter = null)
     {
         Projects = projects;
         Worksheets = worksheets;
@@ -32,6 +33,7 @@ public sealed class ProjectSession : IDisposable
         AtomicWorksheetCreator = atomicWorksheetCreator;
         AtomicWorksheetColumnDeleter = atomicWorksheetColumnDeleter;
         AtomicWorksheetPasteExecutor = atomicWorksheetPasteExecutor;
+        AtomicWorksheetDeleter = atomicWorksheetDeleter;
     }
 
     public IProjectRepository Projects { get; }
@@ -52,6 +54,9 @@ public sealed class ProjectSession : IDisposable
 
     // Atomic clipboard paste executor for a persistent session; null for the legacy in-memory composition.
     public IAtomicWorksheetPasteExecutor? AtomicWorksheetPasteExecutor { get; }
+
+    // Atomic whole-worksheet deleter for a persistent session; null for the legacy in-memory composition.
+    public IAtomicWorksheetDeleter? AtomicWorksheetDeleter { get; }
 
     // The project database of a persistent session; null for the legacy in-memory metadata composition.
     public IProjectDatabase? Database { get; }

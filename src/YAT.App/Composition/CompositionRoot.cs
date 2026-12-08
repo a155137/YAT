@@ -340,6 +340,7 @@ public sealed class CompositionRoot
             var pasteExecution = new PasteExecutionService(worksheets, worksheetColumns, rawDataStore, atomicWorksheetPasteExecutor);
             var atomicWorksheetCreator = new DuckDbAtomicWorksheetCreator(database, _timeProvider);
             var atomicWorksheetColumnDeleter = new DuckDbAtomicWorksheetColumnDeleter(database, _timeProvider);
+            var atomicWorksheetDeleter = new DuckDbAtomicWorksheetDeleter(database, _timeProvider);
 
             return new ProjectSession(
                 projects,
@@ -350,7 +351,8 @@ public sealed class CompositionRoot
                 database,
                 atomicWorksheetCreator,
                 atomicWorksheetColumnDeleter,
-                atomicWorksheetPasteExecutor);
+                atomicWorksheetPasteExecutor,
+                atomicWorksheetDeleter);
         }
         catch
         {

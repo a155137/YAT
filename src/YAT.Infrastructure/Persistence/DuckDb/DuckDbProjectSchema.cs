@@ -87,7 +87,7 @@ internal static class DuckDbProjectSchema
         }
     }
 
-    private static bool TableExists(DuckDBConnection connection, string table) =>
+    internal static bool TableExists(DuckDBConnection connection, string table) =>
         Convert.ToInt64(DuckDbRawCatalog.Scalar(connection,
             "SELECT count(*) FROM duckdb_tables() WHERE database_name = current_database() AND schema_name = 'main' AND table_name = $table",
             ("table", table)), CultureInfo.InvariantCulture) > 0;
