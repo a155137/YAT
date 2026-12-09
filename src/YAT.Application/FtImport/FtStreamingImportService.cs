@@ -436,7 +436,6 @@ public sealed class FtStreamingImportService
                         {
                             FtTestRole.Original => "Original",
                             FtTestRole.Retest => "Retest",
-                            FtTestRole.Forced => "Forced",
                             _ => throw new ArgumentOutOfRangeException(nameof(source.SourceFile.TestRole), source.SourceFile.TestRole, "Unsupported FT test role.")
                         };
                         var baseProcessed = totalProcessed;

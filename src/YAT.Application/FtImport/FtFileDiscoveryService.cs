@@ -263,7 +263,31 @@ public sealed class FtFileDiscoveryService
         var normalizedForcePattern = forceImport && !string.IsNullOrWhiteSpace(forceLotIdPattern)
             ? forceLotIdPattern.Trim()
             : null;
-        var matchOptions = new FilenameMatchOptions(ignoreFilenameCase, forceImport, normalizedForcePattern);
+
+        IReadOnlyList<string>? knownLotIds = null;
+        if (forceImport && normalizedForcePattern is null && candidates.Count > 0)
+        {
+            var pass1Options = new FilenameMatchOptions(ignoreFilenameCase, ForceImport: false);
+            var lotComparer = ignoreFilenameCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            var knownSet = new HashSet<string>(lotComparer);
+            var knownList = new List<string>();
+            foreach (var candidate in candidates)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var pass1 = _matcher.MatchWithCancellation(snapshot, candidate.FullPath, cancellationToken, pass1Options);
+                if (pass1.IsSuccess && pass1.Value is { } m && !string.IsNullOrWhiteSpace(m.LotId) && knownSet.Add(m.LotId))
+                {
+                    knownList.Add(m.LotId);
+                }
+            }
+
+            if (knownList.Count > 0)
+            {
+                knownLotIds = knownList;
+            }
+        }
+
+        var matchOptions = new FilenameMatchOptions(ignoreFilenameCase, forceImport, normalizedForcePattern, knownLotIds);
         var canonicalLotByKey = ignoreFilenameCase ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) : null;
         var canonicalStageByKey = ignoreFilenameCase ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) : null;
 
@@ -441,18 +465,12 @@ public sealed class FtFileDiscoveryService
                 var originals = new List<FtDiscoveredFile>();
                 var retestBuckets = new Dictionary<int, List<FtDiscoveredFile>>();
                 List<FtDiscoveredFile>? unnumberedRetests = null;
-                List<FtDiscoveredFile>? forcedFiles = null;
 
                 foreach (var f in stageFiles)
                 {
                     if (f.Match!.TestRole == FtTestRole.Original)
                     {
                         originals.Add(f);
-                    }
-                    else if (f.Match.TestRole == FtTestRole.Forced)
-                    {
-                        forcedFiles ??= [];
-                        forcedFiles.Add(f);
                     }
                     else if (f.Match.RetestRound is { } round)
                     {
@@ -472,7 +490,6 @@ public sealed class FtFileDiscoveryService
                 }
 
                 originals.Sort(CompareDiscoveredFiles);
-                forcedFiles?.Sort(CompareDiscoveredFiles);
 
                 var retestRounds = new List<FtRetestRoundGroup>(retestBuckets.Count + (unnumberedRetests is null ? 0 : 1));
                 foreach (var round in retestBuckets.Keys.OrderBy(r => r))
@@ -491,8 +508,7 @@ public sealed class FtFileDiscoveryService
                 stageGroups.Add(new FtStageGroup(
                     stage,
                     Array.AsReadOnly(originals.ToArray()),
-                    Array.AsReadOnly(retestRounds.ToArray()),
-                    forcedFiles is null ? [] : Array.AsReadOnly(forcedFiles.ToArray())));
+                    Array.AsReadOnly(retestRounds.ToArray())));
             }
 
             lotGroups.Add(new FtLotGroup(lotId, Array.AsReadOnly(stageGroups.ToArray())));

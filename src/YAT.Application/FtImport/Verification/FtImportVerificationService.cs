@@ -361,7 +361,6 @@ public sealed class FtImportVerificationService
                     {
                         FtTestRole.Original => "Original",
                         FtTestRole.Retest => "Retest",
-                        FtTestRole.Forced => "Forced",
                         _ => throw new ArgumentOutOfRangeException(nameof(src.TestRole), src.TestRole, "Unsupported FT test role.")
                     };
 

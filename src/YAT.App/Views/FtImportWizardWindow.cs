@@ -365,7 +365,7 @@ internal sealed class FtImportWizardWindow : Window
         var warningText = new TextBlock
         {
             Name = "ForceImportWarningText",
-            Text = "Warning: Force Import retains ALL records from ALL selected sources without retest filtering or deduplication. Duplicate test records may be included.",
+            Text = "Warning: Force Import ignores stage/retest structure, treats ALL recognized files as Original, and retains ALL records without retest filtering or deduplication. Duplicate test records may be included.",
             FontSize = 11.5,
             FontWeight = FontWeight.Medium,
             Foreground = Brushes.DarkOrange,
@@ -382,7 +382,7 @@ internal sealed class FtImportWizardWindow : Window
         var patternBox = new TextBox
         {
             Name = "ForceLotIdPatternTextBox",
-            PlaceholderText = @"Optional regex searched on filename stem (e.g. LOT\d+ or (?<lot_id>LOT\d+))",
+            PlaceholderText = @"Optional (empty = Automatic Extraction; e.g. LOT\d+)",
             VerticalAlignment = VerticalAlignment.Center
         };
         patternBox.Bind(TextBox.TextProperty, new Binding(nameof(FtImportWizardViewModel.ForceLotIdPattern))

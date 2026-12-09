@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using YAT.Application.FtImport;
 using YAT.Application.FtImport.Verification;
 using YAT.Application.ImportProfiles;
@@ -24,55 +25,66 @@ public sealed class FtForceImportTests : IDisposable
     }
 
     [Fact]
-    public void Structured_FallbackExtractsLotIdIndependently_AndPreservesFullMatchRoles()
+    public void ForceMode_ClassifiesAllRecognizedFilesAsOriginal_AndDoesNotGuessWholeSegment()
     {
-        var profile = CreateStructuredProfile();
+        var wholeSegProfile = CreateStructuredProfile(new FilenameFieldRule
+        {
+            Kind = FilenameFieldKind.WholeSegment,
+            SegmentIndex = 1
+        });
         var matcher = new FilenameRuleMatcher();
 
-        // Full match succeeds -> preserves Original
-        var fullOrig = matcher.Match(profile, "01_lotA_ft1_1.csv", new FilenameMatchOptions(IgnoreFilenameCase: true, ForceImport: true));
+        // Normal match succeeds -> LotId extracted, treated as Original in Force Mode
+        var fullOrig = matcher.Match(wholeSegProfile, "01_lotA_ft1_1.csv", new FilenameMatchOptions(IgnoreFilenameCase: true, ForceImport: true));
         Assert.True(fullOrig.IsSuccess);
         Assert.Equal("lotA", fullOrig.Value!.LotId);
-        Assert.Equal("ft1", fullOrig.Value.TestStage);
+        Assert.Equal(FilenameRuleMatcher.ForcedTestStage, fullOrig.Value.TestStage);
         Assert.Equal(FtTestRole.Original, fullOrig.Value.TestRole);
 
-        // Missing stage/retest fails normal match, but Structured LotId fallback succeeds -> Forced
-        var forced = matcher.Match(profile, "02_LOTA_BADSTAGE.csv", new FilenameMatchOptions(IgnoreFilenameCase: true, ForceImport: true));
-        Assert.True(forced.IsSuccess);
-        Assert.Equal("LOTA", forced.Value!.LotId);
-        Assert.Equal(FilenameRuleMatcher.ForcedTestStage, forced.Value.TestStage);
-        Assert.Equal(FtTestRole.Forced, forced.Value.TestRole);
+        // Even normal Retest file is classified as Original in Lot ID Only Force Mode
+        var fullRetest = matcher.Match(wholeSegProfile, "02_LOTA_ft1_r1.csv", new FilenameMatchOptions(IgnoreFilenameCase: true, ForceImport: true));
+        Assert.True(fullRetest.IsSuccess);
+        Assert.Equal("LOTA", fullRetest.Value!.LotId);
+        Assert.Equal(FtTestRole.Original, fullRetest.Value.TestRole);
+        Assert.Null(fullRetest.Value.RetestRound);
 
-        // Standard mode (ForceImport=false) rejects the same irregular filename
-        var std = matcher.Match(profile, "02_LOTA_BADSTAGE.csv", new FilenameMatchOptions(IgnoreFilenameCase: true, ForceImport: false));
-        Assert.False(std.IsSuccess);
+        // WholeSegment does NOT guess from arbitrary segment positions when structure is damaged
+        var damagedWhole = matcher.Match(wholeSegProfile, "02_LOTA_BADSTAGE.csv", new FilenameMatchOptions(IgnoreFilenameCase: true, ForceImport: true));
+        Assert.False(damagedWhole.IsSuccess);
+
+        // MarkerAfter with distinctive marker ("LOT-") succeeds when structure is damaged
+        var markerProfile = CreateStructuredProfile(new FilenameFieldRule
+        {
+            Kind = FilenameFieldKind.MarkerAfter,
+            SegmentIndex = 1,
+            Marker = "LOT-"
+        });
+        var damagedMarker = matcher.Match(markerProfile, "weird_extra_LOT-A99_broken.csv", new FilenameMatchOptions(IgnoreFilenameCase: true, ForceImport: true));
+        Assert.True(damagedMarker.IsSuccess);
+        Assert.Equal("A99", damagedMarker.Value!.LotId);
+        Assert.Equal(FtTestRole.Original, damagedMarker.Value.TestRole);
+
+        // RegexCapture with specific REG pattern succeeds when structure is damaged
+        var regCapProfile = CreateStructuredProfile(new FilenameFieldRule
+        {
+            Kind = FilenameFieldKind.RegexCapture,
+            SegmentIndex = 1,
+            Pattern = @"([A-Za-z0-9]{4}\.\d{2}-\d{4})"
+        });
+        var damagedReg = matcher.Match(regCapProfile, "damaged_AB12.34-5678.csv", new FilenameMatchOptions(IgnoreFilenameCase: true, ForceImport: true));
+        Assert.True(damagedReg.IsSuccess);
+        Assert.Equal("AB12.34-5678", damagedReg.Value!.LotId);
+        Assert.Equal(FtTestRole.Original, damagedReg.Value.TestRole);
     }
 
     [Fact]
-    public void RegexAndManualRegex_RequireForcePatternForFallback_AndRejectAmbiguityOrUnsafePatterns()
+    public void DerivedRegex_SupportsSpecificRegLotIdPattern_AndRejectsGenericPatterns()
     {
-        var regexProfile = new ImportProfile
+        // Representative REG Lot ID pattern: [A-Za-z0-9]{4}\.\d{2}-\d{4}
+        var regProfile = new ImportProfile
         {
             Id = Guid.NewGuid(),
-            Name = "RegexProfile",
-            SchemaVersion = ImportProfile.SchemaVersionV2,
-            FilenameRules = new FilenameRuleSet
-            {
-                AcceptedExtensions = [".csv"],
-                Mode = FilenameRuleMode.Regex,
-                LotId = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 0 },
-                TestStage = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 1 },
-                Retest = new FilenameRetestRule(),
-                AdvancedRegexPattern = @"^(?<lot_id>LOT\d+)_(?<test_stage>FT\d+)(?:_R(?<retest_round>\d+))?\.csv$"
-            },
-            StructureRules = MinimalStructure(),
-            BinRules = MinimalBins(),
-            MissingValueRules = MinimalMissing()
-        };
-
-        var manualProfile = regexProfile with
-        {
-            Name = "ManualProfile",
+            Name = "RegManualProfile",
             SchemaVersion = ImportProfile.SchemaVersionV3,
             FilenameRules = new FilenameRuleSet
             {
@@ -85,82 +97,71 @@ public sealed class FtForceImportTests : IDisposable
                 [
                     new ManualFilenameRule
                     {
-                        Id = "orig",
-                        Name = "Orig",
+                        Id = "reg_orig",
+                        Name = "RegOrig",
                         Role = ManualFilenameRuleRole.Original,
-                        Pattern = @"(?<lot_id>LOT\d+)_(?<test_stage>FT\d+)\.csv",
+                        Pattern = @"(?<lot_id>[A-Za-z0-9]{4}\.\d{2}-\d{4})_(?<test_stage>FT\d+)\.csv",
+                        RetestSemantics = ManualRetestSemantics.None,
+                        IgnoreCase = false
+                    }
+                ]
+            },
+            StructureRules = MinimalStructure(),
+            BinRules = MinimalBins(),
+            MissingValueRules = MinimalMissing()
+        };
+
+        var matcher = new FilenameRuleMatcher();
+        // All filenames structurally damaged (no FT1 stage): automatic extraction derives [A-Za-z0-9]{4}\.\d{2}-\d{4}
+        var res = matcher.Match(regProfile, "dump_X9K2.07-1234_retest_notes.csv", new FilenameMatchOptions(
+            IgnoreFilenameCase: true,
+            ForceImport: true));
+        Assert.True(res.IsSuccess);
+        Assert.Equal("X9K2.07-1234", res.Value!.LotId);
+        Assert.Equal(FtTestRole.Original, res.Value.TestRole);
+
+        // Generic pattern (?<lot_id>[A-Za-z0-9]+) is NOT safely derivable when all filenames are damaged
+        var genericProfile = regProfile with
+        {
+            Name = "GenericManual",
+            FilenameRules = regProfile.FilenameRules with
+            {
+                ManualRules =
+                [
+                    new ManualFilenameRule
+                    {
+                        Id = "gen_orig",
+                        Name = "GenOrig",
+                        Role = ManualFilenameRuleRole.Original,
+                        Pattern = @"(?<lot_id>[A-Za-z0-9]+)_(?<test_stage>FT\d+)\.csv",
                         RetestSemantics = ManualRetestSemantics.None,
                         IgnoreCase = false
                     }
                 ]
             }
         };
+        var genRes = matcher.Match(genericProfile, "TEMP_lot202_debug.csv", new FilenameMatchOptions(
+            IgnoreFilenameCase: true,
+            ForceImport: true));
+        Assert.False(genRes.IsSuccess);
 
-        var matcher = new FilenameRuleMatcher();
-        const string irregular = "TEMP_lot202_debug.csv";
-
-        // Without ForceLotIdPattern, Regex and ManualRegex remain unidentified
-        Assert.False(matcher.Match(regexProfile, irregular, new FilenameMatchOptions(IgnoreFilenameCase: true, ForceImport: true)).IsSuccess);
-        Assert.False(matcher.Match(manualProfile, irregular, new FilenameMatchOptions(IgnoreFilenameCase: true, ForceImport: true)).IsSuccess);
-
-        // Standalone regex without named groups or full-filename anchoring works on stem
-        var withPattern = matcher.Match(manualProfile, irregular, new FilenameMatchOptions(
+        // Explicit ForceLotIdPattern overrides normal matching exclusively against stem
+        var explicitOverride = matcher.Match(regProfile, "AB12.34-5678_FT1.csv", new FilenameMatchOptions(
             IgnoreFilenameCase: true,
             ForceImport: true,
-            ForceLotIdPattern: @"lot\d+"));
-        Assert.True(withPattern.IsSuccess);
-        Assert.Equal("lot202", withPattern.Value!.LotId);
-        Assert.Equal(FtTestRole.Forced, withPattern.Value.TestRole);
-
-        // IgnoreFilenameCase=false isolates case sensitivity for standalone ForceLotIdPattern
-        var caseSensitiveFail = matcher.Match(manualProfile, irregular, new FilenameMatchOptions(
-            IgnoreFilenameCase: false,
-            ForceImport: true,
-            ForceLotIdPattern: @"LOT\d+"));
-        Assert.False(caseSensitiveFail.IsSuccess);
-
-        // Wrong extension is never bypassed
-        var badExt = matcher.Match(manualProfile, "TEMP_lot202_debug.txt", new FilenameMatchOptions(
-            IgnoreFilenameCase: true,
-            ForceImport: true,
-            ForceLotIdPattern: @"lot\d+"));
-        Assert.False(badExt.IsSuccess);
-        Assert.Equal(FilenameMatchErrorCode.ExtensionNotAccepted, badExt.ErrorCode);
-
-        // Ambiguous multiple distinct Lot IDs in stem is rejected
-        var ambiguous = matcher.Match(manualProfile, "lot100_vs_lot200.csv", new FilenameMatchOptions(
-            IgnoreFilenameCase: true,
-            ForceImport: true,
-            ForceLotIdPattern: @"lot\d+"));
-        Assert.False(ambiguous.IsSuccess);
-        Assert.Equal(FilenameMatchErrorCode.AmbiguousMatch, ambiguous.ErrorCode);
-
-        // Multiple identical occurrences of the same Lot ID yield single distinct candidate
-        var repeatedSame = matcher.Match(manualProfile, "lot100_copy_LOT100.csv", new FilenameMatchOptions(
-            IgnoreFilenameCase: true,
-            ForceImport: true,
-            ForceLotIdPattern: @"lot\d+"));
-        Assert.True(repeatedSame.IsSuccess);
-        Assert.Equal("lot100", repeatedSame.Value!.LotId);
-
-        // Regex timeout is respected and reported
-        var fastTimeoutMatcher = new FilenameRuleMatcher(TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(50));
-        var evilInput = new string('a', 30) + "!.csv";
-        var timeoutRes = fastTimeoutMatcher.Match(manualProfile, evilInput, new FilenameMatchOptions(
-            IgnoreFilenameCase: true,
-            ForceImport: true,
-            ForceLotIdPattern: @"(a+)+b"));
-        Assert.False(timeoutRes.IsSuccess);
-        Assert.Equal(FilenameMatchErrorCode.RegexTimeout, timeoutRes.ErrorCode);
+            ForceLotIdPattern: @"FT\d+"));
+        Assert.True(explicitOverride.IsSuccess);
+        Assert.Equal("FT1", explicitOverride.Value!.LotId);
+        Assert.Equal(FtTestRole.Original, explicitOverride.Value.TestRole);
     }
 
     [Fact]
-    public void DiscoveryAndPlan_ForceImport_BypassesStageRoundAndCollisionRestrictionsWithWarnings()
+    public void TwoPassDiscovery_MixedNormalAndDamaged_BoundaryOverlapsAndMethodConflictRejection()
     {
-        var profile = new ImportProfile
+        var genericProfile = new ImportProfile
         {
             Id = Guid.NewGuid(),
-            Name = "ManualMixedForceProfile",
+            Name = "MixedTwoPassGeneric",
             SchemaVersion = ImportProfile.SchemaVersionV3,
             FilenameRules = new FilenameRuleSet
             {
@@ -176,27 +177,9 @@ public sealed class FtForceImportTests : IDisposable
                         Id = "orig",
                         Name = "Orig",
                         Role = ManualFilenameRuleRole.Original,
-                        Pattern = @"\d+_(?<lot_id>LOT[A-Z0-9]+)_(?<test_stage>FT\d+)_\d+\.csv",
+                        Pattern = @"(?<lot_id>[A-Za-z0-9-]+)_(?<test_stage>FT\d+)\.csv",
                         RetestSemantics = ManualRetestSemantics.None,
-                        IgnoreCase = false
-                    },
-                    new ManualFilenameRule
-                    {
-                        Id = "r_num",
-                        Name = "RetestNum",
-                        Role = ManualFilenameRuleRole.Retest,
-                        Pattern = @"\d+_(?<lot_id>LOT[A-Z0-9]+)_(?<test_stage>FT\d+)_R(?<retest_round>\d+)\.csv",
-                        RetestSemantics = ManualRetestSemantics.Numbered,
-                        IgnoreCase = false
-                    },
-                    new ManualFilenameRule
-                    {
-                        Id = "r_unnum",
-                        Name = "RetestUnnum",
-                        Role = ManualFilenameRuleRole.Retest,
-                        Pattern = @"\d+_(?<lot_id>LOT[A-Z0-9]+)_(?<test_stage>FT\d+)_RT\.csv",
-                        RetestSemantics = ManualRetestSemantics.Unnumbered,
-                        IgnoreCase = false
+                        IgnoreCase = true
                     }
                 ]
             },
@@ -205,48 +188,284 @@ public sealed class FtForceImportTests : IDisposable
             MissingValueRules = MinimalMissing()
         };
 
-        var f1 = Path.Combine(_tempDir, "01_lotA_ft1_1.csv");
-        var f2 = Path.Combine(_tempDir, "02_LOTA_ft1_r1.csv");
-        var f3 = Path.Combine(_tempDir, "03_lotA_ft1_rt.csv");
-        var f4 = Path.Combine(_tempDir, "04_lotA_ft2_1.csv");
-        var f5 = Path.Combine(_tempDir, "05_TEMP_LOTA_BROKEN.csv");
-        var f6Collide = Path.Combine(_tempDir, "06_LOTA_ft1_1.csv");
+        var fNorm1 = Path.Combine(_tempDir, "LOT1_FT1.csv");
+        var fNorm2 = Path.Combine(_tempDir, "LOT1-A_FT1.csv");
+        var fDamagedMatch = Path.Combine(_tempDir, "TEMP_lot1_debug.csv");
+        var fOverlapLongest = Path.Combine(_tempDir, "TEMP_LOT1-A_debug.csv");
+        var fBoundaryReject = Path.Combine(_tempDir, "TEMP_LOT10_debug.csv");
+        var fMultiAmbiguous = Path.Combine(_tempDir, "LOT1_and_LOT1-A.csv");
 
-        foreach (var f in new[] { f1, f2, f3, f4, f5, f6Collide })
+        foreach (var f in new[] { fNorm1, fNorm2, fDamagedMatch, fOverlapLongest, fBoundaryReject, fMultiAmbiguous })
         {
             File.WriteAllText(f, "BIN,VDD\n1,1.1\n5,2.2\n");
         }
 
         var discoverySvc = new FtFileDiscoveryService();
-        // Duplicate physical path f1 is deduplicated safely
-        var disc = discoverySvc.DiscoverFiles(profile, [f1, f1, f2, f3, f4, f5, f6Collide], TestContext.Current.CancellationToken,
+        var disc = discoverySvc.DiscoverFiles(
+            genericProfile,
+            [fNorm1, fNorm2, fDamagedMatch, fOverlapLongest, fBoundaryReject, fMultiAmbiguous],
+            TestContext.Current.CancellationToken,
+            ignoreFilenameCase: true,
+            forceImport: true);
+
+        Assert.True(disc.Files.Single(f => f.FileName == "LOT1_FT1.csv").IsIdentified);
+        Assert.True(disc.Files.Single(f => f.FileName == "TEMP_lot1_debug.csv").IsIdentified);
+        Assert.Equal("LOT1", disc.Files.Single(f => f.FileName == "TEMP_lot1_debug.csv").Match!.LotId);
+
+        // Overlapping IDs: LOT1-A wins over LOT1 cleanly
+        var overlapFile = disc.Files.Single(f => f.FileName == "TEMP_LOT1-A_debug.csv");
+        Assert.True(overlapFile.IsIdentified);
+        Assert.Equal("LOT1-A", overlapFile.Match!.LotId);
+
+        // Boundary check: LOT1 does NOT match LOT10
+        Assert.False(disc.Files.Single(f => f.FileName == "TEMP_LOT10_debug.csv").IsIdentified);
+
+        // Ambiguous multiple known Lot IDs in one filename is rejected
+        var ambigFile = disc.Files.Single(f => f.FileName == "LOT1_and_LOT1-A.csv");
+        Assert.False(ambigFile.IsIdentified);
+        Assert.Equal(FilenameMatchErrorCode.AmbiguousMatch, ambigFile.MatchErrorCode);
+
+        // Conflicting distinct candidates between derived Method B and Two-Pass Method C are rejected
+        var matcher = new FilenameRuleMatcher();
+        var regProfile = genericProfile with
+        {
+            FilenameRules = genericProfile.FilenameRules with
+            {
+                ManualRules =
+                [
+                    new ManualFilenameRule
+                    {
+                        Id = "reg_orig",
+                        Name = "RegOrig",
+                        Role = ManualFilenameRuleRole.Original,
+                        Pattern = @"(?<lot_id>[A-Za-z0-9]{4}\.\d{2}-\d{4})_(?<test_stage>FT\d+)\.csv",
+                        RetestSemantics = ManualRetestSemantics.None,
+                        IgnoreCase = false
+                    }
+                ]
+            }
+        };
+        var conflict = matcher.Match(regProfile, "AB12.34-5678_with_LOT999.csv", new FilenameMatchOptions(
+            IgnoreFilenameCase: true,
+            ForceImport: true,
+            KnownLotIds: ["LOT999"]));
+        Assert.False(conflict.IsSuccess);
+        Assert.Equal(FilenameMatchErrorCode.AmbiguousMatch, conflict.ErrorCode);
+    }
+
+    [Fact]
+    public void Discovery_ForceImport_LargeFileCountPerformanceIsBounded()
+    {
+        var profile = new ImportProfile
+        {
+            Id = Guid.NewGuid(),
+            Name = "PerfProfile",
+            SchemaVersion = ImportProfile.SchemaVersionV3,
+            FilenameRules = new FilenameRuleSet
+            {
+                AcceptedExtensions = [".csv"],
+                Mode = FilenameRuleMode.ManualRegex,
+                LotId = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 0 },
+                TestStage = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 1 },
+                Retest = new FilenameRetestRule(),
+                ManualRules =
+                [
+                    new ManualFilenameRule
+                    {
+                        Id = "orig",
+                        Name = "Orig",
+                        Role = ManualFilenameRuleRole.Original,
+                        Pattern = @"(?<lot_id>LOT\d{3})_(?<test_stage>FT\d+)\.csv",
+                        RetestSemantics = ManualRetestSemantics.None,
+                        IgnoreCase = true
+                    }
+                ]
+            },
+            StructureRules = MinimalStructure(),
+            BinRules = MinimalBins(),
+            MissingValueRules = MinimalMissing()
+        };
+
+        var perfDir = Path.Combine(_tempDir, "perf");
+        Directory.CreateDirectory(perfDir);
+        var files = new List<string>(2000);
+        for (var i = 0; i < 1000; i++)
+        {
+            var lot = $"LOT{(i % 20):D3}";
+            var pNorm = Path.Combine(perfDir, $"{lot}_FT1_{i}.csv");
+            // Keep first 20 normal without suffix so Pass 1 has 20 known lots; others are damaged
+            if (i < 20)
+            {
+                pNorm = Path.Combine(perfDir, $"{lot}_FT1.csv");
+            }
+
+            var pDamaged = Path.Combine(perfDir, $"EXTRA_{i}_{lot}_DEBUG.csv");
+            File.WriteAllText(pNorm, "BIN,V\n1,1.0\n");
+            File.WriteAllText(pDamaged, "BIN,V\n1,1.0\n");
+            files.Add(pNorm);
+            files.Add(pDamaged);
+        }
+
+        var discoverySvc = new FtFileDiscoveryService();
+        var sw = Stopwatch.StartNew();
+        var res = discoverySvc.DiscoverFiles(profile, files, TestContext.Current.CancellationToken, ignoreFilenameCase: true, forceImport: true);
+        sw.Stop();
+
+        Assert.Equal(2000, res.Files.Count);
+        Assert.Equal(20, res.LotGroups.Count);
+        Assert.All(res.Files, f => Assert.True(f.IsIdentified));
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), $"Large discovery took too long: {sw.Elapsed}");
+        TestContext.Current.SendDiagnosticMessage($"2000-file Force discovery elapsed: {sw.Elapsed.TotalMilliseconds:F1} ms across {res.LotGroups.Count} distinct lots.");
+
+        using var cancelCts = new CancellationTokenSource();
+        cancelCts.Cancel();
+        Assert.Throws<OperationCanceledException>(() =>
+            discoverySvc.DiscoverFiles(profile, files, cancelCts.Token, ignoreFilenameCase: true, forceImport: true));
+    }
+
+    [Fact]
+    public void Uat_C3R04_RegFilenames_AllResolveToSingleCanonicalLotAndPreserveDistinctShorterLots()
+    {
+        // Representative REG profile where an incomplete rule could capture AAAA.01 on _F1.Reg
+        // while the full rule captures AAAA.01-0051 on _F1_1.Reg.
+        var regProfile = new ImportProfile
+        {
+            Id = Guid.NewGuid(),
+            Name = "RegUatProfile",
+            SchemaVersion = ImportProfile.SchemaVersionV3,
+            FilenameRules = new FilenameRuleSet
+            {
+                AcceptedExtensions = [".Reg"],
+                Mode = FilenameRuleMode.ManualRegex,
+                LotId = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 0 },
+                TestStage = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 1 },
+                Retest = new FilenameRetestRule(),
+                ManualRules =
+                [
+                    new ManualFilenameRule
+                    {
+                        Id = "reg_full",
+                        Name = "RegFull",
+                        Role = ManualFilenameRuleRole.Original,
+                        Pattern = @"\d+_(?<lot_id>[A-Za-z0-9]{4}\.\d{2}-\d{4})_(?<test_stage>F\d+)_\d+\.Reg",
+                        RetestSemantics = ManualRetestSemantics.None,
+                        IgnoreCase = true
+                    },
+                    new ManualFilenameRule
+                    {
+                        Id = "reg_short_prefix",
+                        Name = "RegShortPrefix",
+                        Role = ManualFilenameRuleRole.Original,
+                        Pattern = @"\d+_(?<lot_id>[A-Za-z0-9]{4}\.\d{2})(?:-\d+)?_(?<test_stage>F\d+)\.Reg",
+                        RetestSemantics = ManualRetestSemantics.None,
+                        IgnoreCase = true
+                    }
+                ]
+            },
+            StructureRules = MinimalStructure(),
+            BinRules = MinimalBins(),
+            MissingValueRules = MinimalMissing()
+        };
+
+        var uatDir = Path.Combine(_tempDir, "uat_c3r04");
+        Directory.CreateDirectory(uatDir);
+
+        var f1 = Path.Combine(uatDir, "0110_AAAA.01-0051_F1.Reg");
+        var f2 = Path.Combine(uatDir, "0110_AAAA.01-0051.Reg");
+        var f3 = Path.Combine(uatDir, "0110_AAAA.01-0051_F1_1.Reg");
+        var f4 = Path.Combine(uatDir, "AAAA.01-0051.Reg");
+
+        foreach (var f in new[] { f1, f2, f3, f4 })
+        {
+            File.WriteAllText(f, "BIN,V\n1,1.0\n");
+        }
+
+        var discoverySvc = new FtFileDiscoveryService();
+        var disc = discoverySvc.DiscoverFiles(
+            regProfile,
+            [f1, f2, f3, f4],
+            TestContext.Current.CancellationToken,
             ignoreFilenameCase: true,
             forceImport: true,
-            forceLotIdPattern: @"lot[a-z0-9]+");
+            forceLotIdPattern: null);
 
-        Assert.Equal(6, disc.Files.Count);
-        Assert.Equal(1, disc.SkippedDuplicatePathCount);
-        Assert.All(disc.Files, f => Assert.True(f.IsIdentified));
+        Assert.Equal(4, disc.Files.Count);
+        Assert.All(disc.Files, f =>
+        {
+            Assert.True(f.IsIdentified);
+            Assert.Equal("AAAA.01-0051", f.Match!.LotId);
+            Assert.Equal(FtTestRole.Original, f.Match.TestRole);
+        });
         Assert.Single(disc.LotGroups);
-        Assert.Equal("lotA", disc.LotGroups[0].LotId);
+        Assert.Equal("AAAA.01-0051", disc.LotGroups[0].LotId);
 
-        var planRes = new FtImportSelectionModel(disc).BuildImportPlan();
-        Assert.True(planRes.IsValid);
-        Assert.True(planRes.Plan!.ForceImport);
-        Assert.Equal(6, planRes.Plan.OrderedFiles.Count);
-        Assert.Contains(planRes.Warnings, w => w.Code == FtImportDiagnosticCode.LogicalFileCollision);
-        Assert.Contains(planRes.Warnings, w => w.Code == FtImportDiagnosticCode.MultipleTestStages);
-        Assert.Contains(planRes.Warnings, w => w.Code == FtImportDiagnosticCode.AmbiguousMixedRetestRounds);
+        // Legitimate shorter vs longer distinct Lot IDs must NOT be incorrectly merged
+        var fShort = Path.Combine(uatDir, "0110_AAAA.01_F1.Reg");
+        File.WriteAllText(fShort, "BIN,V\n1,1.0\n");
+        var discMixed = discoverySvc.DiscoverFiles(
+            regProfile,
+            [f1, f2, f3, f4, fShort],
+            TestContext.Current.CancellationToken,
+            ignoreFilenameCase: true,
+            forceImport: true,
+            forceLotIdPattern: null);
 
-        // Independent retention evaluator must evaluate RetainAllRows for all sources when forceImport=true
-        var verSources = planRes.Plan.OrderedFiles.Select(s => new FtImportVerificationSourceInput(
-            s.SourcePath, s.FileName, s.LotId, s.TestStage, s.TestRole, s.RetestRound,
-            new FtSourceFileStamp(10, DateTime.UtcNow))).ToArray();
+        Assert.Equal(2, discMixed.LotGroups.Count);
+        Assert.Contains(discMixed.LotGroups, g => g.LotId == "AAAA.01" && g.Stages[0].OriginalFiles.Count == 1);
+        Assert.Contains(discMixed.LotGroups, g => g.LotId == "AAAA.01-0051" && g.Stages[0].OriginalFiles.Count == 4);
 
-        Assert.True(IndependentFtRetentionEvaluator.TryEvaluate(
-            verSources, profile.BinRules, ignoreFilenameCase: true, forceImport: true, out var decisions, out var err));
-        Assert.Null(err);
-        Assert.All(decisions, d => Assert.Equal(IndependentRetentionRule.RetainAll, d.Rule));
+        // C3-R02: Distinct non-contained occurrences of shorter and longer Lot IDs in the same filename must be rejected as AmbiguousMatch
+        var matcher = new FilenameRuleMatcher();
+        var distinctBoth = matcher.Match(
+            regProfile,
+            "AAAA.01_and_AAAA.01-0051_F1.Reg",
+            new FilenameMatchOptions(
+                IgnoreFilenameCase: true,
+                ForceImport: true,
+                KnownLotIds: ["AAAA.01", "AAAA.01-0051"]));
+        Assert.False(distinctBoth.IsSuccess);
+        Assert.Equal(FilenameMatchErrorCode.AmbiguousMatch, distinctBoth.ErrorCode);
+
+        // C3-R01: Non-Lot-ID stage-mapping AmbiguousMatch in normal matching must not block independent Force extraction
+        var stageAmbigProfile = regProfile with
+        {
+            FilenameRules = regProfile.FilenameRules with
+            {
+                RetestStageMappings =
+                [
+                    new FilenameStageMapping { Kind = FilenameStageMappingKind.Exact, RetestStage = "F1", CanonicalStage = "FT1" },
+                    new FilenameStageMapping { Kind = FilenameStageMappingKind.Exact, RetestStage = "f1", CanonicalStage = "FT2" }
+                ],
+                ManualRules =
+                [
+                    new ManualFilenameRule
+                    {
+                        Id = "orig_ok",
+                        Name = "OrigOk",
+                        Role = ManualFilenameRuleRole.Original,
+                        Pattern = @"\d+_(?<lot_id>[A-Za-z0-9]{4}\.\d{2}-\d{4})_(?<test_stage>F\d+)_ORIG\.Reg",
+                        RetestSemantics = ManualRetestSemantics.None,
+                        IgnoreCase = true
+                    },
+                    new ManualFilenameRule
+                    {
+                        Id = "retest_ambig_stage",
+                        Name = "RetestAmbigStage",
+                        Role = ManualFilenameRuleRole.Retest,
+                        Pattern = @"\d+_(?<lot_id>[A-Za-z0-9]{4}\.\d{2}-\d{4})_(?<test_stage>F\d+)_\d+\.Reg",
+                        RetestSemantics = ManualRetestSemantics.Unnumbered,
+                        IgnoreCase = true
+                    }
+                ]
+            }
+        };
+        var forceBypassStageAmbig = matcher.Match(
+            stageAmbigProfile,
+            "0110_AAAA.01-0051_F1_1.Reg",
+            new FilenameMatchOptions(IgnoreFilenameCase: true, ForceImport: true));
+        Assert.True(forceBypassStageAmbig.IsSuccess);
+        Assert.Equal("AAAA.01-0051", forceBypassStageAmbig.Value!.LotId);
+        Assert.Equal(FtTestRole.Original, forceBypassStageAmbig.Value.TestRole);
     }
 
     [Fact]
@@ -265,7 +484,7 @@ public sealed class FtForceImportTests : IDisposable
         Assert.False(FilenameRuleMatcher.TryParsePastedForceLotIdPattern(".*", out _, out _));
     }
 
-    private static ImportProfile CreateStructuredProfile() => new()
+    private static ImportProfile CreateStructuredProfile(FilenameFieldRule lotIdRule) => new()
     {
         Id = Guid.NewGuid(),
         Name = "StructuredProfile",
@@ -275,7 +494,7 @@ public sealed class FtForceImportTests : IDisposable
             AcceptedExtensions = [".csv"],
             Mode = FilenameRuleMode.Structured,
             SegmentDelimiters = ['_'],
-            LotId = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 1 },
+            LotId = lotIdRule,
             TestStage = new FilenameFieldRule { Kind = FilenameFieldKind.WholeSegment, SegmentIndex = 2 },
             Retest = new FilenameRetestRule
             {

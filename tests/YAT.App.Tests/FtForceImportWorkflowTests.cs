@@ -126,13 +126,13 @@ public sealed class FtForceImportWorkflowTests : IDisposable
 
         var expectedRows = new (string Lot, string Bin, string Site, string Role, double? Vth)[]
         {
-            ("lotZ", "1", "1", "Forced", 0.43),
-            ("lotZ", "5", "2", "Forced", null),
             ("lotZ", "1", "1", "Original", 0.41),
             ("lotZ", "5", "2", "Original", 0.91),
-            ("lotZ", "1", "1", "Original", 0.44),
-            ("lotZ", "1", "1", "Retest", 0.42),
-            ("lotZ", "5", "2", "Retest", 0.92)
+            ("lotZ", "1", "1", "Original", 0.42),
+            ("lotZ", "5", "2", "Original", 0.92),
+            ("lotZ", "1", "1", "Original", 0.43),
+            ("lotZ", "5", "2", "Original", null),
+            ("lotZ", "1", "1", "Original", 0.44)
         };
 
         for (var i = 0; i < expectedRows.Length; i++)
@@ -221,7 +221,7 @@ public sealed class FtForceImportWorkflowTests : IDisposable
         await vm.PasteForceLotIdPatternCommand.ExecuteAsync(null);
         await WaitUntilAsync(() => !vm.IsBusy && vm.IdentifiedFileCount == 1);
         Assert.False(vm.HasForceLotIdPatternError);
-        Assert.Equal("Forced", vm.LotGroups[0].Files[0].RoleDisplay);
+        Assert.Equal("Original", vm.LotGroups[0].Files[0].RoleDisplay);
 
         // Unfinished edits are not persisted before NextCommand
         Assert.Null(patternStore.GetPattern(p1.Id));
@@ -415,7 +415,7 @@ public sealed class FtForceImportWorkflowTests : IDisposable
                     Id = "orig",
                     Name = "Orig",
                     Role = ManualFilenameRuleRole.Original,
-                    Pattern = @"(?<lot_id>LOT\d+)_(?<test_stage>FT\d+)\.csv",
+                    Pattern = @"(?<lot_id>[A-Za-z0-9]+)_(?<test_stage>FT\d+)\.csv",
                     RetestSemantics = ManualRetestSemantics.None,
                     IgnoreCase = false
                 }

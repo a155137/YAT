@@ -54,7 +54,6 @@ public sealed partial class FtWizardFileItem : ObservableObject
         {
             FtTestRole.Original => "Original",
             FtTestRole.Retest => "Retest",
-            FtTestRole.Forced => "Forced",
             _ => "Unknown"
         };
 
