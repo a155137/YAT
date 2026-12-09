@@ -136,6 +136,7 @@ public sealed class FtImportVerificationService
             if (!IndependentFtRetentionEvaluator.TryEvaluate(
                 request.Sources,
                 request.Profile.BinRules,
+                request.IgnoreFilenameCase,
                 out var retentionDecisions,
                 out var retentionError))
             {

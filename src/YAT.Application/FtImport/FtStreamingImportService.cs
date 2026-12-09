@@ -336,7 +336,8 @@ public sealed class FtStreamingImportService
                     SelectedMeasurementIdentities: preparedPlan.RawUserSelectedMeasurements ?? preparedPlan.SelectedMeasurementHeaders,
                     ExternalHeaderMapping: preparedPlan.RawExternalHeaderMapping ?? ExternalHeaderMappingOptions.Disabled,
                     Sources: sourceInputs,
-                    IsEnabled: true);
+                    IsEnabled: true,
+                    IgnoreFilenameCase: preparedPlan.ImportPlan.IgnoreFilenameCase);
 
                 var verResult = _verifier.Verify(verificationRequest, verificationReader, verProgress, ct);
                 capturedVerificationResult = verResult;

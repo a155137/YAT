@@ -133,7 +133,8 @@ public sealed record FtFileDiscoveryResult(
     IReadOnlyList<FtLogicalFileCollision> Collisions,
     IReadOnlyList<FtImportDiagnostic> Diagnostics,
     int SkippedUnsupportedFolderFileCount,
-    int SkippedDuplicatePathCount);
+    int SkippedDuplicatePathCount,
+    bool IgnoreFilenameCase = false);
 
 internal static class FtImportProfileCloner
 {

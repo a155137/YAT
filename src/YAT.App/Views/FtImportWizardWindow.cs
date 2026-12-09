@@ -290,12 +290,34 @@ internal sealed class FtImportWizardWindow : Window
             Name = "DiscoverySummaryTextBlock",
             FontSize = 11.5,
             Opacity = 0.85,
-            TextWrapping = TextWrapping.Wrap
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center
         };
         discoverySummaryText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.DiscoverySummaryText))
         {
             Source = viewModel
         });
+
+        var ignoreFilenameCaseCheck = new CheckBox
+        {
+            Name = "IgnoreFilenameCaseCheckBox",
+            Content = "Ignore Filename Case",
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 0, 0)
+        };
+        ignoreFilenameCaseCheck.Bind(Avalonia.Controls.Primitives.ToggleButton.IsCheckedProperty, new Binding(nameof(FtImportWizardViewModel.IgnoreFilenameCase))
+        {
+            Source = viewModel,
+            Mode = BindingMode.TwoWay
+        });
+
+        var summaryAndOptionsBar = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            Children = { discoverySummaryText }
+        };
+        Grid.SetColumn(ignoreFilenameCaseCheck, 1);
+        summaryAndOptionsBar.Children.Add(ignoreFilenameCaseCheck);
 
         var grid = new Grid
         {
@@ -303,8 +325,8 @@ internal sealed class FtImportWizardWindow : Window
             RowSpacing = 10
         };
         grid.Children.Add(controlsBar);
-        Grid.SetRow(discoverySummaryText, 1);
-        grid.Children.Add(discoverySummaryText);
+        Grid.SetRow(summaryAndOptionsBar, 1);
+        grid.Children.Add(summaryAndOptionsBar);
         Grid.SetRow(filesHost, 2);
         grid.Children.Add(filesHost);
         Grid.SetRow(externalHeaderSection, 3);

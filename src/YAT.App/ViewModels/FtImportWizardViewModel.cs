@@ -318,6 +318,9 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     private string? _selectedStage;
 
     [ObservableProperty]
+    private bool _ignoreFilenameCase = true;
+
+    [ObservableProperty]
     private FtWizardLotGroupItem? _selectedLotGroup;
 
     [ObservableProperty]
@@ -685,6 +688,22 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
             _fileSelectionModel.SelectOnlyStage(value);
             SyncSelectionPresentation();
             RebuildFilePlan();
+        }
+    }
+
+    partial void OnIgnoreFilenameCaseChanged(bool value)
+    {
+        InvalidateDownstreamFromStep1();
+        if (SelectedProfile is not null && HasSources)
+        {
+            _ = RunDiscoveryAsync();
+        }
+        else
+        {
+            CancelBackgroundOperations();
+            _discoveryGeneration++;
+            IsBusy = false;
+            ClearDiscoveryPresentation();
         }
     }
 
@@ -1544,6 +1563,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         _backgroundCts = cts;
         var explicitCopy = _explicitFilePaths.ToArray();
         var folderCopy = _folderPaths.ToArray();
+        var ignoreFilenameCase = IgnoreFilenameCase;
 
         IsBusy = true;
         StatusMessage = "Discovering datalog files...";
@@ -1563,7 +1583,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
                     }
                 }
 
-                return _discoveryService.Discover(profile, mergedExplicit, primaryFolder, token);
+                return _discoveryService.Discover(profile, mergedExplicit, primaryFolder, token, ignoreFilenameCase);
             }, token);
 
             if (generation != _discoveryGeneration || token.IsCancellationRequested)

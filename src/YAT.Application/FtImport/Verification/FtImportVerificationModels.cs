@@ -74,7 +74,8 @@ public sealed record FtImportVerificationRequest(
     ExternalHeaderMappingOptions ExternalHeaderMapping,
     IReadOnlyList<FtImportVerificationSourceInput> Sources,
     bool IsEnabled = true,
-    int MaxMismatchDetails = 20);
+    int MaxMismatchDetails = 20,
+    bool IgnoreFilenameCase = false);
 
 /// <summary>
 /// Immutable result of independent FT import data verification.

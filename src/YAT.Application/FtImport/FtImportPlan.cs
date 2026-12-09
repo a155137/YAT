@@ -51,7 +51,8 @@ public sealed record FtImportPlan(
     string TestStage,
     IReadOnlyList<FtPlannedLot> Lots,
     IReadOnlyList<FtPlannedSourceFile> OrderedFiles,
-    IReadOnlyList<FtImportDiagnostic> Diagnostics);
+    IReadOnlyList<FtImportDiagnostic> Diagnostics,
+    bool IgnoreFilenameCase = false);
 
 public sealed record FtImportPlanResult(
     bool IsValid,

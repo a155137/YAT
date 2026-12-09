@@ -34,6 +34,14 @@ internal static class IndependentFtRetentionEvaluator
         IReadOnlyList<FtImportVerificationSourceInput> sources,
         BinRuleSet binRules,
         out IndependentSourceRetentionDecision[] decisions,
+        out string? error) =>
+        TryEvaluate(sources, binRules, ignoreFilenameCase: false, out decisions, out error);
+
+    public static bool TryEvaluate(
+        IReadOnlyList<FtImportVerificationSourceInput> sources,
+        BinRuleSet binRules,
+        bool ignoreFilenameCase,
+        out IndependentSourceRetentionDecision[] decisions,
         out string? error)
     {
         ArgumentNullException.ThrowIfNull(sources);
@@ -68,8 +76,9 @@ internal static class IndependentFtRetentionEvaluator
         var retainAll = new IndependentSourceRetentionDecision(IndependentRetentionRule.RetainAll, null);
         var filtered = new IndependentSourceRetentionDecision(IndependentRetentionRule.RetainGoodAndNonRetestFailOnly, allowedBins);
 
-        // Group source indices by exact (LotId, TestStage).
-        var groups = new Dictionary<(string LotId, string TestStage), List<int>>();
+        // Group source indices by (LotId, TestStage), case-insensitively when IgnoreFilenameCase is enabled.
+        var groups = new Dictionary<(string LotId, string TestStage), List<int>>(
+            ignoreFilenameCase ? LotStageKeyComparer.OrdinalIgnoreCase : LotStageKeyComparer.Ordinal);
         for (var i = 0; i < sources.Count; i++)
         {
             var src = sources[i];
@@ -157,5 +166,17 @@ internal static class IndependentFtRetentionEvaluator
         }
 
         return true;
+    }
+
+    private sealed class LotStageKeyComparer(StringComparer comparer) : IEqualityComparer<(string LotId, string TestStage)>
+    {
+        public static readonly LotStageKeyComparer Ordinal = new(StringComparer.Ordinal);
+        public static readonly LotStageKeyComparer OrdinalIgnoreCase = new(StringComparer.OrdinalIgnoreCase);
+
+        public bool Equals((string LotId, string TestStage) x, (string LotId, string TestStage) y) =>
+            comparer.Equals(x.LotId, y.LotId) && comparer.Equals(x.TestStage, y.TestStage);
+
+        public int GetHashCode((string LotId, string TestStage) obj) =>
+            HashCode.Combine(comparer.GetHashCode(obj.LotId), comparer.GetHashCode(obj.TestStage));
     }
 }

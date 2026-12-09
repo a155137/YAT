@@ -449,7 +449,8 @@ public sealed class FtImportSelectionModel
             TestStage: targetStage,
             Lots: Array.AsReadOnly(plannedLots.ToArray()),
             OrderedFiles: Array.AsReadOnly(allOrderedFiles.ToArray()),
-            Diagnostics: planDiagnostics);
+            Diagnostics: planDiagnostics,
+            IgnoreFilenameCase: Discovery.IgnoreFilenameCase);
 
         return new FtImportPlanResult(
             IsValid: true,

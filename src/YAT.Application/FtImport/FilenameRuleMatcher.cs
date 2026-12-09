@@ -63,6 +63,8 @@ public sealed record FilenameSegmentBreakdown(
     string Stem,
     IReadOnlyList<string> Segments);
 
+public sealed record FilenameMatchOptions(bool IgnoreFilenameCase = false);
+
 // Deterministic filename identifier supporting Structured (delimiter + marker occurrence) and advanced Regex modes.
 // Contains no OSAT-specific hardcoded rules.
 public sealed class FilenameRuleMatcher
@@ -87,11 +89,19 @@ public sealed class FilenameRuleMatcher
         _perFilenameBudget = perFilenameBudget ?? DefaultPerFilenameBudget;
     }
 
-    public FilenameMatchResult Match(ImportProfile profile, string fileNameOrPath) =>
-        MatchWithCancellation(profile, fileNameOrPath, CancellationToken.None);
+    public FilenameMatchResult Match(
+        ImportProfile profile,
+        string fileNameOrPath,
+        FilenameMatchOptions? options = null) =>
+        MatchWithCancellation(profile, fileNameOrPath, CancellationToken.None, options);
 
-    public FilenameMatchResult MatchWithCancellation(ImportProfile profile, string fileNameOrPath, CancellationToken cancellationToken)
+    public FilenameMatchResult MatchWithCancellation(
+        ImportProfile profile,
+        string fileNameOrPath,
+        CancellationToken cancellationToken,
+        FilenameMatchOptions? options = null)
     {
+        var ignoreFilenameCase = options?.IgnoreFilenameCase ?? false;
         ArgumentNullException.ThrowIfNull(profile);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -132,9 +142,9 @@ public sealed class FilenameRuleMatcher
         var isSchemaV2 = profile.SchemaVersion >= ImportProfile.SchemaVersionV2;
         return rules.Mode switch
         {
-            FilenameRuleMode.ManualRegex => MatchManualRegex(fileName, matchedExt, rules, cancellationToken),
-            FilenameRuleMode.Regex => MatchRegex(fileName, stem, matchedExt, rules, isSchemaV2),
-            _ => MatchStructured(fileName, stem, matchedExt, rules, isSchemaV2)
+            FilenameRuleMode.ManualRegex => MatchManualRegex(fileName, matchedExt, rules, ignoreFilenameCase, cancellationToken),
+            FilenameRuleMode.Regex => MatchRegex(fileName, stem, matchedExt, rules, isSchemaV2, ignoreFilenameCase),
+            _ => MatchStructured(fileName, stem, matchedExt, rules, isSchemaV2, ignoreFilenameCase)
         };
     }
 
@@ -199,16 +209,22 @@ public sealed class FilenameRuleMatcher
         return null;
     }
 
-    private FilenameMatchResult MatchStructured(string fileName, string stem, string matchedExt, FilenameRuleSet rules, bool isSchemaV2)
+    private FilenameMatchResult MatchStructured(
+        string fileName,
+        string stem,
+        string matchedExt,
+        FilenameRuleSet rules,
+        bool isSchemaV2,
+        bool ignoreFilenameCase)
     {
         var segments = SplitStemSegments(stem, rules.SegmentDelimiters);
 
-        if (!TryExtractField(segments, rules.LotId, nameof(FilenameRuleSet.LotId), out var lotId, out var lotError))
+        if (!TryExtractField(segments, rules.LotId, nameof(FilenameRuleSet.LotId), ignoreFilenameCase, out var lotId, out var lotError))
         {
             return lotError!;
         }
 
-        if (!TryExtractField(segments, rules.TestStage, nameof(FilenameRuleSet.TestStage), out var testStage, out var stageError))
+        if (!TryExtractField(segments, rules.TestStage, nameof(FilenameRuleSet.TestStage), ignoreFilenameCase, out var testStage, out var stageError))
         {
             return stageError!;
         }
@@ -216,7 +232,7 @@ public sealed class FilenameRuleMatcher
         int? filePart = null;
         if (rules.FilePart is not null)
         {
-            if (!TryExtractField(segments, rules.FilePart, nameof(FilenameRuleSet.FilePart), out var partText, out var partError))
+            if (!TryExtractField(segments, rules.FilePart, nameof(FilenameRuleSet.FilePart), ignoreFilenameCase, out var partText, out var partError))
             {
                 return partError!;
             }
@@ -229,12 +245,15 @@ public sealed class FilenameRuleMatcher
             filePart = parsedPart;
         }
 
-        if (!TryResolveStructuredRetest(segments, rules.Retest, out var role, out var retestRound, out var retestError))
+        if (!TryResolveStructuredRetest(segments, rules.Retest, ignoreFilenameCase, out var role, out var retestRound, out var retestError))
         {
             return retestError!;
         }
 
-        var canonicalStage = ApplyRetestStageMapping(testStage!, role, isSchemaV2, rules.RetestStageMappings);
+        if (!TryApplyRetestStageMapping(testStage!, role, isSchemaV2, rules.RetestStageMappings, ignoreFilenameCase, out var canonicalStage, out var mappingError))
+        {
+            return mappingError!;
+        }
 
         return FilenameMatchResult.Success(new MatchedDatalogFilename(
             fileName,
@@ -250,6 +269,7 @@ public sealed class FilenameRuleMatcher
         string[] segments,
         FilenameFieldRule rule,
         string fieldName,
+        bool ignoreFilenameCase,
         out string? value,
         out FilenameMatchResult? error)
     {
@@ -271,7 +291,10 @@ public sealed class FilenameRuleMatcher
 
             try
             {
-                var regex = new Regex(rule.Pattern!, RegexOptions.None, _regexTimeout);
+                var regexOptions = ignoreFilenameCase
+                    ? RegexOptions.CultureInvariant | RegexOptions.IgnoreCase
+                    : RegexOptions.None;
+                var regex = new Regex(rule.Pattern!, regexOptions, _regexTimeout);
                 var match = regex.Match(source);
                 if (!match.Success)
                 {
@@ -313,7 +336,7 @@ public sealed class FilenameRuleMatcher
                 break;
 
             case FilenameFieldKind.MarkerBefore:
-                if (!TryFindMarkerOccurrence(segment, rule.Marker!, rule.MarkerOccurrence, out var beforeIndex))
+                if (!TryFindMarkerOccurrence(segment, rule.Marker!, rule.MarkerOccurrence, ignoreFilenameCase, out var beforeIndex))
                 {
                     error = FilenameMatchResult.Failure(
                         FilenameMatchErrorCode.FieldExtractionFailed,
@@ -325,7 +348,7 @@ public sealed class FilenameRuleMatcher
                 break;
 
             case FilenameFieldKind.MarkerAfter:
-                if (!TryFindMarkerOccurrence(segment, rule.Marker!, rule.MarkerOccurrence, out var afterIndex))
+                if (!TryFindMarkerOccurrence(segment, rule.Marker!, rule.MarkerOccurrence, ignoreFilenameCase, out var afterIndex))
                 {
                     error = FilenameMatchResult.Failure(
                         FilenameMatchErrorCode.FieldExtractionFailed,
@@ -364,13 +387,14 @@ public sealed class FilenameRuleMatcher
         return true;
     }
 
-    private static bool TryFindMarkerOccurrence(string text, string marker, int occurrence, out int index)
+    private static bool TryFindMarkerOccurrence(string text, string marker, int occurrence, bool ignoreFilenameCase, out int index)
     {
         index = -1;
+        var comparison = ignoreFilenameCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var searchStart = 0;
         for (var i = 0; i < occurrence; i++)
         {
-            var found = text.IndexOf(marker, searchStart, StringComparison.Ordinal);
+            var found = text.IndexOf(marker, searchStart, comparison);
             if (found < 0)
             {
                 return false;
@@ -386,6 +410,7 @@ public sealed class FilenameRuleMatcher
     private bool TryResolveStructuredRetest(
         string[] segments,
         FilenameRetestRule retest,
+        bool ignoreFilenameCase,
         out FtTestRole role,
         out int? retestRound,
         out FilenameMatchResult? error)
@@ -397,7 +422,7 @@ public sealed class FilenameRuleMatcher
         string? roleSource = null;
         if (retest.RoleField is not null)
         {
-            if (!TryExtractField(segments, retest.RoleField, "Retest.RoleField", out roleSource, out error))
+            if (!TryExtractField(segments, retest.RoleField, "Retest.RoleField", ignoreFilenameCase, out roleSource, out error))
             {
                 return false;
             }
@@ -421,10 +446,11 @@ public sealed class FilenameRuleMatcher
             return false;
         }
 
+        var comparison = ignoreFilenameCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var hasOriginalToken = !string.IsNullOrEmpty(retest.OriginalToken);
         var hasRetestMarker = !string.IsNullOrEmpty(retest.RetestMarker);
-        var matchesOriginal = hasOriginalToken && string.Equals(roleSource, retest.OriginalToken, StringComparison.Ordinal);
-        var matchesRetest = hasRetestMarker && roleSource.Contains(retest.RetestMarker!, StringComparison.Ordinal);
+        var matchesOriginal = hasOriginalToken && string.Equals(roleSource, retest.OriginalToken, comparison);
+        var matchesRetest = hasRetestMarker && roleSource.Contains(retest.RetestMarker!, comparison);
 
         if (matchesOriginal && matchesRetest)
         {
@@ -437,7 +463,7 @@ public sealed class FilenameRuleMatcher
             role = FtTestRole.Retest;
             if (retest.RetestRoundField is not null)
             {
-                if (!TryExtractField(segments, retest.RetestRoundField, "Retest.RetestRoundField", out var roundText, out error))
+                if (!TryExtractField(segments, retest.RetestRoundField, "Retest.RetestRoundField", ignoreFilenameCase, out var roundText, out error))
                 {
                     return false;
                 }
@@ -472,13 +498,22 @@ public sealed class FilenameRuleMatcher
         return true;
     }
 
-    private FilenameMatchResult MatchRegex(string fileName, string stem, string matchedExt, FilenameRuleSet rules, bool isSchemaV2)
+    private FilenameMatchResult MatchRegex(
+        string fileName,
+        string stem,
+        string matchedExt,
+        FilenameRuleSet rules,
+        bool isSchemaV2,
+        bool ignoreFilenameCase)
     {
         Match match;
         Regex regex;
         try
         {
-            regex = new Regex(rules.AdvancedRegexPattern!, RegexOptions.None, _regexTimeout);
+            var regexOptions = ignoreFilenameCase
+                ? RegexOptions.CultureInvariant | RegexOptions.IgnoreCase
+                : RegexOptions.None;
+            regex = new Regex(rules.AdvancedRegexPattern!, regexOptions, _regexTimeout);
             match = regex.Match(fileName);
             if (!match.Success)
             {
@@ -531,16 +566,27 @@ public sealed class FilenameRuleMatcher
         }
         else if (roleGroup.Success && !string.IsNullOrEmpty(roleGroup.Value))
         {
-            if (string.Equals(roleGroup.Value, "Original", StringComparison.OrdinalIgnoreCase)
+            var tokenComparison = ignoreFilenameCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var matchesOriginal = string.Equals(roleGroup.Value, "Original", StringComparison.OrdinalIgnoreCase)
                 || (!string.IsNullOrEmpty(rules.Retest.OriginalToken)
-                    && string.Equals(roleGroup.Value, rules.Retest.OriginalToken, StringComparison.Ordinal)))
+                    && string.Equals(roleGroup.Value, rules.Retest.OriginalToken, tokenComparison));
+            var matchesRetest = isSchemaV2
+                && rules.Retest.AllowUnnumberedRegexRetest == true
+                && !string.IsNullOrWhiteSpace(rules.Retest.RetestMarker)
+                && string.Equals(roleGroup.Value, rules.Retest.RetestMarker, tokenComparison);
+
+            if (matchesOriginal && matchesRetest)
+            {
+                return FilenameMatchResult.Failure(
+                    FilenameMatchErrorCode.AmbiguousMatch,
+                    $"Regex 'retest' group '{roleGroup.Value}' matches both Original and Retest markers.");
+            }
+
+            if (matchesOriginal)
             {
                 role = FtTestRole.Original;
             }
-            else if (isSchemaV2
-                && rules.Retest.AllowUnnumberedRegexRetest == true
-                && !string.IsNullOrWhiteSpace(rules.Retest.RetestMarker)
-                && string.Equals(roleGroup.Value, rules.Retest.RetestMarker, StringComparison.Ordinal))
+            else if (matchesRetest)
             {
                 role = FtTestRole.Retest;
             }
@@ -563,7 +609,10 @@ public sealed class FilenameRuleMatcher
                 "Regex pattern must include 'retest' or 'retest_round' group to determine Original vs Retest.");
         }
 
-        var canonicalStage = ApplyRetestStageMapping(testStage, role, isSchemaV2, rules.RetestStageMappings);
+        if (!TryApplyRetestStageMapping(testStage, role, isSchemaV2, rules.RetestStageMappings, ignoreFilenameCase, out var canonicalStage, out var mappingError))
+        {
+            return mappingError!;
+        }
 
         return FilenameMatchResult.Success(new MatchedDatalogFilename(
             fileName,
@@ -579,6 +628,7 @@ public sealed class FilenameRuleMatcher
         string fileName,
         string matchedExt,
         FilenameRuleSet rules,
+        bool ignoreFilenameCase,
         CancellationToken cancellationToken)
     {
         var enabledRules = rules.ManualRules!.Where(r => r.IsEnabled).ToArray();
@@ -596,7 +646,7 @@ public sealed class FilenameRuleMatcher
                     new FilenameRuleDiagnosticRef(rule.Id, rule.Name));
             }
 
-            var options = RegexOptions.CultureInvariant | (rule.IgnoreCase ? RegexOptions.IgnoreCase : RegexOptions.None);
+            var options = RegexOptions.CultureInvariant | ((ignoreFilenameCase || rule.IgnoreCase) ? RegexOptions.IgnoreCase : RegexOptions.None);
             var regex = GetOrCreateFullStringRegex(rule.Pattern, options);
 
             try
@@ -707,7 +757,10 @@ public sealed class FilenameRuleMatcher
             }
         }
 
-        var canonicalStage = ApplyRetestStageMapping(testStage, role, isSchemaV2: true, rules.RetestStageMappings);
+        if (!TryApplyRetestStageMapping(testStage, role, isSchemaV2: true, rules.RetestStageMappings, ignoreFilenameCase, out var canonicalStage, out var mappingError))
+        {
+            return mappingError! with { MatchedRule = ruleRef };
+        }
 
         return FilenameMatchResult.Success(
             new MatchedDatalogFilename(
@@ -802,39 +855,115 @@ public sealed class FilenameRuleMatcher
         string rawStage,
         FtTestRole role,
         bool isSchemaV2,
-        IReadOnlyList<FilenameStageMapping>? mappings)
+        IReadOnlyList<FilenameStageMapping>? mappings,
+        bool ignoreFilenameCase = false)
     {
+        return TryApplyRetestStageMapping(rawStage, role, isSchemaV2, mappings, ignoreFilenameCase, out var canonicalStage, out _)
+            ? canonicalStage
+            : rawStage;
+    }
+
+    internal static bool TryApplyRetestStageMapping(
+        string rawStage,
+        FtTestRole role,
+        bool isSchemaV2,
+        IReadOnlyList<FilenameStageMapping>? mappings,
+        bool ignoreFilenameCase,
+        out string canonicalStage,
+        out FilenameMatchResult? error)
+    {
+        canonicalStage = rawStage;
+        error = null;
+
         if (role != FtTestRole.Retest || !isSchemaV2 || mappings is null || mappings.Count == 0)
         {
-            return rawStage;
+            return true;
         }
 
-        // 1. Exact match takes precedence over Prefix (case-sensitive, single-pass).
-        foreach (var mapping in mappings)
+        var comparison = ignoreFilenameCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+        // 1. Exact match takes precedence over Prefix.
+        if (!ignoreFilenameCase)
         {
-            if (mapping.Kind == FilenameStageMappingKind.Exact
-                && string.Equals(rawStage, mapping.RetestStage, StringComparison.Ordinal))
+            foreach (var mapping in mappings)
             {
-                return mapping.CanonicalStage;
+                if (mapping.Kind == FilenameStageMappingKind.Exact
+                    && string.Equals(rawStage, mapping.RetestStage, comparison))
+                {
+                    canonicalStage = mapping.CanonicalStage;
+                    return true;
+                }
+            }
+        }
+        else
+        {
+            FilenameStageMapping? exactMatch = null;
+            foreach (var mapping in mappings)
+            {
+                if (mapping.Kind == FilenameStageMappingKind.Exact
+                    && string.Equals(rawStage, mapping.RetestStage, comparison))
+                {
+                    if (exactMatch is not null
+                        && !string.Equals(exactMatch.CanonicalStage, mapping.CanonicalStage, StringComparison.OrdinalIgnoreCase))
+                    {
+                        error = FilenameMatchResult.Failure(
+                            FilenameMatchErrorCode.AmbiguousMatch,
+                            $"Retest stage '{rawStage}' matches multiple Exact stage mappings case-insensitively ('{exactMatch.RetestStage}' -> '{exactMatch.CanonicalStage}', '{mapping.RetestStage}' -> '{mapping.CanonicalStage}').");
+                        return false;
+                    }
+
+                    exactMatch ??= mapping;
+                }
+            }
+
+            if (exactMatch is not null)
+            {
+                canonicalStage = exactMatch.CanonicalStage;
+                return true;
             }
         }
 
-        // 2. Longest valid prefix takes precedence (requires a non-empty remaining suffix, single-pass).
+        // 2. Longest valid prefix takes precedence (requires a non-empty remaining suffix).
         FilenameStageMapping? bestPrefix = null;
+        var hasAmbiguousBestPrefix = false;
+        FilenameStageMapping? conflictingPrefix = null;
+
         foreach (var mapping in mappings)
         {
             if (mapping.Kind == FilenameStageMappingKind.Prefix
                 && rawStage.Length > mapping.RetestStage.Length
-                && rawStage.StartsWith(mapping.RetestStage, StringComparison.Ordinal)
-                && (bestPrefix is null || mapping.RetestStage.Length > bestPrefix.RetestStage.Length))
+                && rawStage.StartsWith(mapping.RetestStage, comparison))
             {
-                bestPrefix = mapping;
+                if (bestPrefix is null || mapping.RetestStage.Length > bestPrefix.RetestStage.Length)
+                {
+                    bestPrefix = mapping;
+                    hasAmbiguousBestPrefix = false;
+                    conflictingPrefix = null;
+                }
+                else if (ignoreFilenameCase
+                    && mapping.RetestStage.Length == bestPrefix.RetestStage.Length
+                    && !string.Equals(bestPrefix.CanonicalStage, mapping.CanonicalStage, StringComparison.OrdinalIgnoreCase))
+                {
+                    hasAmbiguousBestPrefix = true;
+                    conflictingPrefix = mapping;
+                }
             }
         }
 
-        return bestPrefix is not null
-            ? bestPrefix.CanonicalStage + rawStage[bestPrefix.RetestStage.Length..]
-            : rawStage;
+        if (hasAmbiguousBestPrefix && bestPrefix is not null && conflictingPrefix is not null)
+        {
+            error = FilenameMatchResult.Failure(
+                FilenameMatchErrorCode.AmbiguousMatch,
+                $"Retest stage '{rawStage}' matches multiple Prefix stage mappings case-insensitively ('{bestPrefix.RetestStage}' -> '{bestPrefix.CanonicalStage}', '{conflictingPrefix.RetestStage}' -> '{conflictingPrefix.CanonicalStage}').");
+            return false;
+        }
+
+        if (bestPrefix is not null)
+        {
+            canonicalStage = bestPrefix.CanonicalStage + rawStage[bestPrefix.RetestStage.Length..];
+        }
+
+        return true;
     }
 
     private static bool TryParsePositiveInt(string text, string fieldName, out int value, out FilenameMatchResult? error)

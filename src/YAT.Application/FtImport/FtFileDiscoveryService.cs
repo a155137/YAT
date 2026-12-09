@@ -24,28 +24,31 @@ public sealed class FtFileDiscoveryService
     public FtFileDiscoveryResult DiscoverFiles(
         ImportProfile profile,
         IReadOnlyList<string> filePaths,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool ignoreFilenameCase = false)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(filePaths);
-        return Discover(profile, explicitFilePaths: filePaths, folderPath: null, cancellationToken);
+        return Discover(profile, explicitFilePaths: filePaths, folderPath: null, cancellationToken, ignoreFilenameCase);
     }
 
     public FtFileDiscoveryResult DiscoverFolder(
         ImportProfile profile,
         string folderPath,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool ignoreFilenameCase = false)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentException.ThrowIfNullOrWhiteSpace(folderPath);
-        return Discover(profile, explicitFilePaths: null, folderPath: folderPath, cancellationToken);
+        return Discover(profile, explicitFilePaths: null, folderPath: folderPath, cancellationToken, ignoreFilenameCase);
     }
 
     public FtFileDiscoveryResult Discover(
         ImportProfile profile,
         IReadOnlyList<string>? explicitFilePaths,
         string? folderPath,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool ignoreFilenameCase = false)
     {
         ArgumentNullException.ThrowIfNull(profile);
         cancellationToken.ThrowIfCancellationRequested();
@@ -71,7 +74,8 @@ public sealed class FtFileDiscoveryService
                 [],
                 Array.AsReadOnly(diagnostics.ToArray()),
                 SkippedUnsupportedFolderFileCount: 0,
-                SkippedDuplicatePathCount: 0);
+                SkippedDuplicatePathCount: 0,
+                IgnoreFilenameCase: ignoreFilenameCase);
         }
 
         var acceptedExtensions = snapshot.FilenameRules.AcceptedExtensions
@@ -227,14 +231,34 @@ public sealed class FtFileDiscoveryService
 
         var provisionalFiles = new List<FtDiscoveredFile>(candidates.Count);
         var logicalBuckets = new Dictionary<FtLogicalFileKey, List<int>>();
+        var matchOptions = new FilenameMatchOptions(ignoreFilenameCase);
+        var canonicalLotByKey = ignoreFilenameCase ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) : null;
+        var canonicalStageByKey = ignoreFilenameCase ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) : null;
 
         foreach (var candidate in candidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var matchResult = _matcher.MatchWithCancellation(snapshot, candidate.FullPath, cancellationToken);
+            var matchResult = _matcher.MatchWithCancellation(snapshot, candidate.FullPath, cancellationToken, matchOptions);
             if (matchResult.IsSuccess && matchResult.Value is { } matched)
             {
+                if (ignoreFilenameCase && canonicalLotByKey is not null && canonicalStageByKey is not null)
+                {
+                    if (!canonicalLotByKey.TryGetValue(matched.LotId, out var canonicalLotId))
+                    {
+                        canonicalLotId = matched.LotId;
+                        canonicalLotByKey[canonicalLotId] = canonicalLotId;
+                    }
+
+                    if (!canonicalStageByKey.TryGetValue(matched.TestStage, out var canonicalStage))
+                    {
+                        canonicalStage = matched.TestStage;
+                        canonicalStageByKey[canonicalStage] = canonicalStage;
+                    }
+
+                    matched = matched with { LotId = canonicalLotId, TestStage = canonicalStage };
+                }
+
                 var logicalKey = new FtLogicalFileKey(
                     matched.LotId,
                     matched.TestStage,
@@ -337,7 +361,8 @@ public sealed class FtFileDiscoveryService
             Array.AsReadOnly(collisions.ToArray()),
             Array.AsReadOnly(diagnostics.ToArray()),
             skippedUnsupportedFolderFiles,
-            skippedDuplicatePaths);
+            skippedDuplicatePaths,
+            IgnoreFilenameCase: ignoreFilenameCase);
     }
 
     private static IReadOnlyList<FtLotGroup> BuildLotGroups(
