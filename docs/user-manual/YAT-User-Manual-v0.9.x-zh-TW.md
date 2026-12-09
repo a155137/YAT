@@ -2,12 +2,12 @@
 
 # YAT 使用者操作手冊（User Manual）
 
-**適用於 YAT v0.8.x 文件系列（基於 v0.8.0 功能實作）｜半導體產品工程師（Product Engineer）**
+**適用於 YAT v0.9.x 文件系列（基於 v0.9.0 功能實作）｜半導體產品工程師（Product Engineer）**
 
 ---
 
 > **官方發行與更新下載**：[https://github.com/a155137/YAT/releases](https://github.com/a155137/YAT/releases)  
-> **適用版本與基準**：本手冊屬於 **YAT v0.8.x** 文件系列，內容以正式版 **`v0.8.0`** 實作與驗證結果為基準。手冊聚焦實務操作與工程判讀，不涉及統計公式推導或軟體內部架構。
+> **適用版本與基準**：本手冊屬於 **YAT v0.9.x** 文件系列，內容以正式版 **`v0.9.0`** 實作與驗證結果為基準。手冊聚焦實務操作與工程判讀，不涉及統計公式推導或軟體內部架構。
 
 <!-- TOC -->
 
@@ -406,6 +406,23 @@ YAT 在 **`Statistics > Basic Statistics`** 選單下提供兩項結構化數值
   - 驗證完成或失敗後，畫面會顯示統計摘要（已比對列數、檢查儲存格數與耗時）及差異清單（若有），並可點選 **`Copy Verification Report`** 複製純文字驗證報告（報告不會外洩完整 Datalog 內容或敏感絕對路徑；但報告內仍可能包含敏感量測數值或檔名資訊，建議於對外分享前先自行檢視）。
 - **驗證邊界說明**：
   - 本驗證係以使用者選定之來源 Datalog、使用中 `Import Profile` 與已寫入工作表為對象進行獨立重算與比對；**不代表驗證能保證 Profile 規則本身設定正確、未選取／未識別檔案的完整性、原始測試機台數據正確性，或外層 ZIP 容器標頭是否正確**。
+
+### 9.4 `Ignore Filename Case` 與 `Force Import Mode`（Lot ID Only 強制匯入）
+
+Step 1 提供兩個匯入層級控制選項（不變更 Profile Schema）：
+
+- **`Ignore Filename Case`（預設啟用）**：
+  - 啟用時以文化無關（Culture-Invariant）不區分大小寫進行檔名比對、`Original`/`Retest` 標記、`Retest Stage Mapping` 及 `Lot ID`/`TestStage` 分組（採用第一筆決定性排序來源的拼寫）；**不會影響量測欄位名稱或 `Bin`/`Site` 原始資料大小寫**。
+  - 關閉時嚴格保留 Profile 既有大小寫與每條 `ManualRegex` 自身的 `IgnoreCase` 設定。
+- **`Force Import Mode`（預設關閉，獨立 Lot ID Only 模式）**：
+  - **全部視為 `Original` 與全量保留**：忽略原始檔名結構、Stage、Role、Retest Round 與 File Part；**所有識別成功檔案一律歸類為 `Original`**（工作表 `Test_Role = "Original"`），並**保留所有選定來源的全部有效資料列（Retain All）**，不進行重測濾除或去重，亦會以警告放行多 Stage 與邏輯碰撞（仍嚴格阻擋實體重複路徑與 Datalog 格式／數值錯誤，並支援 `Verify imported data` 獨立驗證與交易復原）。
+  - **自動擷取（`Force Lot ID Regex` 留空）**：
+    1. 重用 `Structured` 規則中具辨識度（非單純字元長度或任意區段位置）的獨立 `LotId` 特徵或安全 `RegexCapture`。
+    2. 從 `Regex` / `ManualRegex` 的 `(?<lot_id>...)` 群組保守推導安全且具特異性的獨立 Regex（支援如 `[A-Za-z0-9]{4}\.\d{2}-\d{4}` 等格式；故意拒絕 `[A-Za-z0-9]+`、`[^_]+`、`.+` 等泛用群組與含錨點／反向參考之模式）。
+    3. **Two-Pass 邊界反查**：利用同批正常比對成功檔案收集已知 `LotId`，於其他損壞檔名主幹進行非英數邊界與重疊最長匹配反查；若不同方法產生衝突候選或同檔命中多個相異 `LotId` 則安全拒絕。
+  - **AI 輔助 `Force Lot ID Regex` 與記憶**：
+    - 當整批檔案結構損壞且 Profile 僅使用 `WholeSegment`／泛用群組時，可點選 **`Copy AI Prompt`** 複製內建提示詞（無需 Regex 背景、僅需去識別化檔名範例與預期 Lot ID、絕不要求 Datalog 機密內容），取得單一獨立 Regex 後點選 **`Paste Pattern`**（支援純單行 Regex 或單一 fenced regex 區塊；填寫此欄時將獨家針對檔名主幹比對，不被正常比對覆寫）。
+    - 成功套用至下一步後，系統會依 `ImportProfile.Id` 記憶該 Pattern 並於下次選取同一 Profile 時自動還原（**永遠不會自動勾選 `Force Import Mode`**）；可隨時點選 **`Clear`** 清除記憶。
 
 ---
 

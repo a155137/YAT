@@ -2,7 +2,7 @@
 
 # YAT 快速入門指南（Quick Start Guide）
 
-**版本 v0.8.x｜基於 YAT v0.8.0 功能實作｜適用於半導體產品工程師（Product Engineer）**
+**版本 v0.9.x｜基於 YAT v0.9.0 功能實作｜適用於半導體產品工程師（Product Engineer）**
 
 ---
 
@@ -147,6 +147,8 @@ YAT 主視窗左側為 **`Project Explorer`**（管理專案與工作表）及 *
 
 ### 操作步驟與保留原則
 1. **Step 1 — 選擇 Profile 與檔案**：選擇 **`Import Profile`** 後加入檔案或資料夾；無法匹配規則的檔案會獨立列於 **`Unidentified Files`** 並明確標示不會納入匯入。
+   - **`Ignore Filename Case`（預設勾選）**：不區分大小寫進行檔名比對、Original/Retest 標記、Stage Mapping 與 Lot ID / Stage 分組；關閉時嚴格依 Profile 原始大小寫與各條規則設定比對。
+   - **`Force Import Mode`（預設關閉）**：獨立「Lot ID Only」模式，忽略原始檔名結構、Stage、Role、Round 與 Part，將所有識別成功檔案一律視為 **`Original`** 並保留全部有效資料列（不做重測篩選或去重，可能包含重複測試紀錄）。**`Force Lot ID Regex` 留空時會自動嘗試安全擷取**（支援具辨識度 Marker、安全 `lot_id` Regex 子集與同批正常檔 Two-Pass 邊界反查）；若無法安全推導，可透過 **`Copy AI Prompt`** 請 AI 產生獨立 Regex 後按 **`Paste Pattern`** 貼上，成功套用後會依 Profile 自動記憶（不會自動啟用 Force Mode）。
 2. **Step 2 — 選擇量測測項**：使用 **`Add >`** / **`< Remove`** 挑選欲匯入的測項，並可透過搜尋框快速過濾。
 3. **Step 3 — 確認匯入與獨立驗證**：
    - **`Verify imported data` 預設為勾選**（每次匯入皆可手動取消）；啟用時會在資料交易提交（commit）前，逐列比對寫入工作表與來源 Datalog 之數值一致性（大型資料集會增加匯入時間）。

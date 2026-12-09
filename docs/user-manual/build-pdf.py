@@ -1,4 +1,4 @@
-"""Reproducible Markdown-to-PDF generator for YAT User Manual (v0.8.x).
+"""Reproducible Markdown-to-PDF generator for YAT User Manual (v0.9.x).
 
 Requirements:
   - Python 3.10+ (standard library only; no third-party pip packages required)
@@ -6,7 +6,7 @@ Requirements:
 
 Usage:
   py build-pdf.py
-  py build-pdf.py --input YAT-User-Manual-v0.8.x-zh-TW.md --output YAT-User-Manual-v0.8.x-zh-TW.pdf
+  py build-pdf.py --input YAT-User-Manual-v0.9.x-zh-TW.md --output YAT-User-Manual-v0.9.x-zh-TW.pdf
 """
 
 import argparse
@@ -18,8 +18,8 @@ import subprocess
 import zlib
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_MD = os.path.join(SCRIPT_DIR, "YAT-User-Manual-v0.8.x-zh-TW.md")
-DEFAULT_PDF = os.path.join(SCRIPT_DIR, "YAT-User-Manual-v0.8.x-zh-TW.pdf")
+DEFAULT_MD = os.path.join(SCRIPT_DIR, "YAT-User-Manual-v0.9.x-zh-TW.md")
+DEFAULT_PDF = os.path.join(SCRIPT_DIR, "YAT-User-Manual-v0.9.x-zh-TW.pdf")
 
 
 def find_browser(explicit: str | None = None) -> str:
@@ -356,14 +356,14 @@ def extract_page_map(pdf_path: str) -> tuple[int, dict[str, int], int, bool]:
 
 def wrap_html(body_html: str, is_quick_start: bool = False) -> str:
     doc_title = (
-        "YAT v0.8.x 快速入門指南（Quick Start Guide）"
+        "YAT v0.9.x 快速入門指南（Quick Start Guide）"
         if is_quick_start
-        else "YAT v0.8.x 使用者操作手冊（User Manual）"
+        else "YAT v0.9.x 使用者操作手冊（User Manual）"
     )
     footer_left = (
-        "YAT v0.8.x — Quick Start (zh-TW)"
+        "YAT v0.9.x — Quick Start (zh-TW)"
         if is_quick_start
-        else "YAT v0.8.x — User Manual (zh-TW)"
+        else "YAT v0.9.x — User Manual (zh-TW)"
     )
     body_class = ' class="quick-start"' if is_quick_start else ""
     return f"""<!DOCTYPE html>
