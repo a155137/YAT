@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using YAT.Application.Abstractions.ImportProfiles;
+using YAT.Application.Abstractions.Settings;
 using YAT.Application.Exceptions;
 using YAT.Application.FtImport;
 using YAT.Application.FtImport.Verification;
@@ -49,7 +50,13 @@ public sealed partial class FtWizardFileItem : ObservableObject
 
     public string RoleDisplay => File.Match is null
         ? "Unidentified"
-        : File.Match.TestRole == FtTestRole.Original ? "Original" : "Retest";
+        : File.Match.TestRole switch
+        {
+            FtTestRole.Original => "Original",
+            FtTestRole.Retest => "Retest",
+            FtTestRole.Forced => "Forced",
+            _ => "Unknown"
+        };
 
     public string RoundDisplay => File.Match?.RetestRound is { } round ? $"R{round}" : "—";
 
@@ -150,6 +157,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     private readonly IFtImportWizardDialogs _dialogs;
     private readonly MainWindowSession _session;
     private readonly IReadOnlyList<string> _existingWorksheetNames;
+    private readonly IForceLotIdPatternStore? _forcePatternStore;
     private readonly FtFileDiscoveryService _discoveryService;
     private readonly FtSchemaPreparationService _schemaService;
     private readonly ExternalHeaderTableParser _externalHeaderParser = new();
@@ -170,6 +178,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
     private CancellationTokenSource? _backgroundCts;
     private CancellationTokenSource? _externalHeaderCts;
+    private CancellationTokenSource? _forcePatternDebounceCts;
     private CancellationTokenSource? _importCts;
     private Task _currentDiscoveryTask = Task.CompletedTask;
     private long _discoveryGeneration;
@@ -177,6 +186,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     private long _externalHeaderGeneration;
     private bool _suppressStageCallback;
     private bool _suppressProfileCallback;
+    private bool _suppressForcePatternCallback;
     private FtImportProgressPhase _currentProgressPhase;
     private bool _disposed;
 
@@ -187,6 +197,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         IFtImportWizardDialogs dialogs,
         MainWindowSession session,
         IReadOnlyList<string> existingWorksheetNames,
+        IForceLotIdPatternStore? forcePatternStore = null,
         FtFileDiscoveryService? discoveryService = null,
         FtSchemaPreparationService? schemaService = null)
     {
@@ -199,6 +210,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         _dialogs = dialogs;
         _session = session;
         _existingWorksheetNames = existingWorksheetNames;
+        _forcePatternStore = forcePatternStore;
         _discoveryService = discoveryService ?? new FtFileDiscoveryService();
         _schemaService = schemaService ?? new FtSchemaPreparationService();
 
@@ -319,6 +331,30 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     private bool _ignoreFilenameCase = true;
+
+    [ObservableProperty]
+    private bool _forceImport;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanClearForceLotIdPattern))]
+    private string _forceLotIdPattern = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasForceLotIdPatternError))]
+    private string? _forceLotIdPatternError;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasForcePatternStatusMessage))]
+    private string? _forcePatternStatusMessage;
+
+    public bool HasForceLotIdPatternError => !string.IsNullOrWhiteSpace(ForceLotIdPatternError);
+
+    public bool HasForcePatternStatusMessage => !string.IsNullOrWhiteSpace(ForcePatternStatusMessage);
+
+    public bool CanClearForceLotIdPattern =>
+        SelectedProfile is not null
+        && (!string.IsNullOrWhiteSpace(ForceLotIdPattern)
+            || !string.IsNullOrWhiteSpace(_forcePatternStore?.GetPattern(SelectedProfile.Id)));
 
     [ObservableProperty]
     private FtWizardLotGroupItem? _selectedLotGroup;
@@ -643,6 +679,8 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
                 _suppressProfileCallback = false;
             }
 
+            RestoreRememberedForcePattern(SelectedProfile);
+
             StatusMessage = Profiles.Count == 0
                 ? "No import profiles found. Create one in File > FT Profile Manager..."
                 : "Select files or a folder to discover FT datalogs.";
@@ -661,6 +699,8 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
             return;
         }
 
+        CancelForcePatternDebounce();
+        RestoreRememberedForcePattern(value);
         InvalidateDownstreamFromStep1();
         if (value is not null && HasSources)
         {
@@ -673,6 +713,27 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
             IsBusy = false;
             ClearDiscoveryPresentation();
         }
+    }
+
+    private void RestoreRememberedForcePattern(ImportProfile? profile)
+    {
+        var remembered = profile is not null ? _forcePatternStore?.GetPattern(profile.Id) : null;
+        _suppressForcePatternCallback = true;
+        try
+        {
+            ForceLotIdPattern = remembered ?? string.Empty;
+            ForceLotIdPatternError = null;
+            ForcePatternStatusMessage = remembered is not null
+                ? "Restored remembered Force Lot ID pattern for this profile."
+                : null;
+        }
+        finally
+        {
+            _suppressForcePatternCallback = false;
+        }
+
+        OnPropertyChanged(nameof(CanClearForceLotIdPattern));
+        ClearForceLotIdPatternCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnSelectedStageChanged(string? value)
@@ -706,6 +767,199 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
             ClearDiscoveryPresentation();
         }
     }
+
+    partial void OnForceImportChanged(bool value)
+    {
+        CancelForcePatternDebounce();
+        InvalidateDownstreamFromStep1();
+
+        if (value && !FilenameRuleMatcher.ValidateForceLotIdPattern(ForceLotIdPattern, out var patternError))
+        {
+            ForceLotIdPatternError = patternError;
+            CancelBackgroundOperations();
+            _discoveryGeneration++;
+            IsBusy = false;
+            ClearDiscoveryPresentation();
+            return;
+        }
+
+        ForceLotIdPatternError = null;
+        if (SelectedProfile is not null && HasSources)
+        {
+            _ = RunDiscoveryAsync();
+        }
+        else
+        {
+            CancelBackgroundOperations();
+            _discoveryGeneration++;
+            IsBusy = false;
+            ClearDiscoveryPresentation();
+        }
+    }
+
+    partial void OnForceLotIdPatternChanged(string value)
+    {
+        ClearForceLotIdPatternCommand.NotifyCanExecuteChanged();
+        if (_suppressForcePatternCallback)
+        {
+            return;
+        }
+
+        CancelForcePatternDebounce();
+        ForcePatternStatusMessage = null;
+        InvalidateDownstreamFromStep1();
+
+        if (!FilenameRuleMatcher.ValidateForceLotIdPattern(value, out var patternError))
+        {
+            ForceLotIdPatternError = patternError;
+            if (ForceImport)
+            {
+                CancelBackgroundOperations();
+                _discoveryGeneration++;
+                IsBusy = false;
+                ClearDiscoveryPresentation();
+            }
+
+            return;
+        }
+
+        ForceLotIdPatternError = null;
+        if (ForceImport && SelectedProfile is not null && HasSources)
+        {
+            _ = DebounceForcePatternDiscoveryAsync();
+        }
+    }
+
+    private async Task DebounceForcePatternDiscoveryAsync()
+    {
+        var cts = new CancellationTokenSource();
+        _forcePatternDebounceCts = cts;
+        try
+        {
+            await Task.Delay(250, cts.Token);
+            if (!cts.Token.IsCancellationRequested && !_disposed && ForceImport && SelectedProfile is not null && HasSources)
+            {
+                await RunDiscoveryAsync();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by newer edit or cancellation.
+        }
+        finally
+        {
+            if (ReferenceEquals(_forcePatternDebounceCts, cts))
+            {
+                _forcePatternDebounceCts = null;
+            }
+
+            cts.Dispose();
+        }
+    }
+
+    private void CancelForcePatternDebounce()
+    {
+        if (_forcePatternDebounceCts is not null)
+        {
+            _forcePatternDebounceCts.Cancel();
+            _forcePatternDebounceCts = null;
+        }
+    }
+
+    [RelayCommand]
+    private async Task CopyForceLotIdAiPromptAsync()
+    {
+        var prompt = BuildForceLotIdAiPrompt();
+        await _dialogs.WriteClipboardTextAsync(prompt);
+        ForcePatternStatusMessage = "Copied AI Prompt for Force Lot ID extraction.";
+    }
+
+    [RelayCommand]
+    private async Task PasteForceLotIdPatternAsync()
+    {
+        var raw = await _dialogs.ReadClipboardTextAsync();
+        if (!FilenameRuleMatcher.TryParsePastedForceLotIdPattern(raw, out var parsed, out var error))
+        {
+            ForceLotIdPatternError = error ?? "Pasted text is not a valid Force Lot ID regex pattern.";
+            ForcePatternStatusMessage = null;
+            return;
+        }
+
+        ForceLotIdPatternError = null;
+        CancelForcePatternDebounce();
+        _suppressForcePatternCallback = true;
+        try
+        {
+            ForceLotIdPattern = parsed!;
+        }
+        finally
+        {
+            _suppressForcePatternCallback = false;
+        }
+
+        OnPropertyChanged(nameof(CanClearForceLotIdPattern));
+        ClearForceLotIdPatternCommand.NotifyCanExecuteChanged();
+        ForcePatternStatusMessage = "Validated and pasted Force Lot ID pattern.";
+        InvalidateDownstreamFromStep1();
+        if (ForceImport && SelectedProfile is not null && HasSources)
+        {
+            await RunDiscoveryAsync();
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanClearForceLotIdPattern))]
+    private void ClearForceLotIdPattern()
+    {
+        CancelForcePatternDebounce();
+        if (SelectedProfile is { } profile)
+        {
+            _forcePatternStore?.SavePattern(profile.Id, null);
+        }
+
+        _suppressForcePatternCallback = true;
+        try
+        {
+            ForceLotIdPattern = string.Empty;
+        }
+        finally
+        {
+            _suppressForcePatternCallback = false;
+        }
+
+        ForceLotIdPatternError = null;
+        ForcePatternStatusMessage = "Cleared Force Lot ID pattern.";
+        OnPropertyChanged(nameof(CanClearForceLotIdPattern));
+        ClearForceLotIdPatternCommand.NotifyCanExecuteChanged();
+        InvalidateDownstreamFromStep1();
+        if (ForceImport && SelectedProfile is not null && HasSources)
+        {
+            _ = RunDiscoveryAsync();
+        }
+        else
+        {
+            CancelBackgroundOperations();
+            _discoveryGeneration++;
+            IsBusy = false;
+            ClearDiscoveryPresentation();
+        }
+    }
+
+    public static string BuildForceLotIdAiPrompt() =>
+        """
+        You are helping a semiconductor engineer extract ONLY the Lot ID from datalog filenames.
+        Assume the user has NO knowledge of regular expressions (regex).
+
+        Instructions:
+        1. Ask the user to paste 3 to 10 representative anonymized datalog filenames (extensions included) along with the exact expected Lot ID for each filename. Never ask for confidential datalog file contents or full local folder paths.
+        2. Ask simple, plain-language clarification questions only if needed (e.g., whether a prefix/suffix should be excluded, or whether Lot IDs vary in length).
+        3. Respond in the same language the user uses.
+        4. Generate ONE standalone regular expression (searched against the filename stem without the extension) that matches ONLY the Lot ID:
+           - Exclude prefixes, test stages (e.g., FT1, RT), retest markers/rounds (e.g., R1, R2), file parts, and file extensions.
+           - Consider word/delimiter boundaries, partial matches, ambiguity, and ensure it never matches an empty string.
+           - Do NOT wrap it in a JSON rule package.
+        5. Validate your regex against every example the user provided and show the extracted Lot ID for each filename.
+        6. Output the final regex inside a single fenced code block (```regex ... ```) so the user can copy and paste it directly into YAT.
+        """;
 
     partial void OnAvailableSearchTextChanged(string value) => RefreshTestItemLists();
 
@@ -1093,6 +1347,15 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
             if (_currentPlanResult is not { IsValid: true, Plan: not null })
             {
                 return;
+            }
+
+            if (ForceImport && SelectedProfile is { } activeProfile
+                && !string.IsNullOrWhiteSpace(ForceLotIdPattern)
+                && FilenameRuleMatcher.ValidateForceLotIdPattern(ForceLotIdPattern, out _))
+            {
+                _forcePatternStore?.SavePattern(activeProfile.Id, ForceLotIdPattern.Trim());
+                OnPropertyChanged(nameof(CanClearForceLotIdPattern));
+                ClearForceLotIdPatternCommand.NotifyCanExecuteChanged();
             }
 
             CurrentStep = FtImportWizardStep.TestItems;
@@ -1564,6 +1827,8 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         var explicitCopy = _explicitFilePaths.ToArray();
         var folderCopy = _folderPaths.ToArray();
         var ignoreFilenameCase = IgnoreFilenameCase;
+        var forceImport = ForceImport;
+        var forceLotIdPattern = forceImport ? ForceLotIdPattern : null;
 
         IsBusy = true;
         StatusMessage = "Discovering datalog files...";
@@ -1583,7 +1848,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
                     }
                 }
 
-                return _discoveryService.Discover(profile, mergedExplicit, primaryFolder, token, ignoreFilenameCase);
+                return _discoveryService.Discover(profile, mergedExplicit, primaryFolder, token, ignoreFilenameCase, forceImport, forceLotIdPattern);
             }, token);
 
             if (generation != _discoveryGeneration || token.IsCancellationRequested)
@@ -1614,7 +1879,10 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
                 if (stages.Length == 1)
                 {
                     SelectedStage = stages[0];
-                    _fileSelectionModel.SelectOnlyStage(stages[0]);
+                    if (!forceImport)
+                    {
+                        _fileSelectionModel.SelectOnlyStage(stages[0]);
+                    }
                 }
                 else
                 {
@@ -2046,6 +2314,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
     private void CancelBackgroundOperations()
     {
+        CancelForcePatternDebounce();
         if (_backgroundCts is not null)
         {
             _backgroundCts.Cancel();

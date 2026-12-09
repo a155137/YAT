@@ -137,6 +137,7 @@ public sealed class FtImportVerificationService
                 request.Sources,
                 request.Profile.BinRules,
                 request.IgnoreFilenameCase,
+                request.ForceImport,
                 out var retentionDecisions,
                 out var retentionError))
             {
@@ -356,7 +357,13 @@ public sealed class FtImportVerificationService
                         comparedRowCount * selectedCount));
 
                     var expectedLotId = src.LotId;
-                    var expectedTestRole = src.TestRole == FtTestRole.Original ? "Original" : "Retest";
+                    var expectedTestRole = src.TestRole switch
+                    {
+                        FtTestRole.Original => "Original",
+                        FtTestRole.Retest => "Retest",
+                        FtTestRole.Forced => "Forced",
+                        _ => throw new ArgumentOutOfRangeException(nameof(src.TestRole), src.TestRole, "Unsupported FT test role.")
+                    };
 
                     var streamOutcome = _reader.StreamExpectedRows(
                         src.SourcePath,

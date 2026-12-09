@@ -8,7 +8,8 @@ namespace YAT.Application.FtImport;
 public enum FtTestRole
 {
     Original,
-    Retest
+    Retest,
+    Forced
 }
 
 public sealed record MatchedDatalogFilename(
@@ -63,12 +64,16 @@ public sealed record FilenameSegmentBreakdown(
     string Stem,
     IReadOnlyList<string> Segments);
 
-public sealed record FilenameMatchOptions(bool IgnoreFilenameCase = false);
+public sealed record FilenameMatchOptions(
+    bool IgnoreFilenameCase = false,
+    bool ForceImport = false,
+    string? ForceLotIdPattern = null);
 
 // Deterministic filename identifier supporting Structured (delimiter + marker occurrence) and advanced Regex modes.
 // Contains no OSAT-specific hardcoded rules.
 public sealed class FilenameRuleMatcher
 {
+    public const string ForcedTestStage = "(Forced)";
     private const int MaxCachedRegexCount = 256;
     private static readonly TimeSpan DefaultRegexTimeout = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan DefaultPerFilenameBudget = TimeSpan.FromSeconds(1);
@@ -76,7 +81,7 @@ public sealed class FilenameRuleMatcher
     private readonly TimeSpan _regexTimeout;
     private readonly TimeSpan _perFilenameBudget;
     private readonly Lock _regexCacheLock = new();
-    private readonly Dictionary<(string Pattern, RegexOptions Options), Regex> _regexCache = new();
+    private readonly Dictionary<(string Pattern, RegexOptions Options, bool FullString), Regex> _regexCache = new();
 
     public FilenameRuleMatcher()
         : this(DefaultRegexTimeout, DefaultPerFilenameBudget)
@@ -102,6 +107,8 @@ public sealed class FilenameRuleMatcher
         FilenameMatchOptions? options = null)
     {
         var ignoreFilenameCase = options?.IgnoreFilenameCase ?? false;
+        var forceImport = options?.ForceImport ?? false;
+        var forceLotIdPattern = options?.ForceLotIdPattern;
         ArgumentNullException.ThrowIfNull(profile);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -139,13 +146,30 @@ public sealed class FilenameRuleMatcher
             return FilenameMatchResult.Failure(FilenameMatchErrorCode.InvalidFileName, $"File '{fileName}' has no name before extension '{matchedExt}'.");
         }
 
+        var budgetStopwatch = Stopwatch.StartNew();
         var isSchemaV2 = profile.SchemaVersion >= ImportProfile.SchemaVersionV2;
-        return rules.Mode switch
+        var result = rules.Mode switch
         {
-            FilenameRuleMode.ManualRegex => MatchManualRegex(fileName, matchedExt, rules, ignoreFilenameCase, cancellationToken),
+            FilenameRuleMode.ManualRegex => MatchManualRegex(fileName, matchedExt, rules, ignoreFilenameCase, budgetStopwatch, cancellationToken),
             FilenameRuleMode.Regex => MatchRegex(fileName, stem, matchedExt, rules, isSchemaV2, ignoreFilenameCase),
             _ => MatchStructured(fileName, stem, matchedExt, rules, isSchemaV2, ignoreFilenameCase)
         };
+
+        if (result.IsSuccess || !forceImport || IsSevereForceBlockingError(result.ErrorCode))
+        {
+            return result;
+        }
+
+        return TryForceExtractLotId(
+            fileName,
+            stem,
+            matchedExt,
+            rules,
+            ignoreFilenameCase,
+            forceLotIdPattern,
+            budgetStopwatch,
+            cancellationToken,
+            result);
     }
 
     public FilenameSegmentBreakdown ExtractSegments(
@@ -629,10 +653,10 @@ public sealed class FilenameRuleMatcher
         string matchedExt,
         FilenameRuleSet rules,
         bool ignoreFilenameCase,
+        Stopwatch budgetStopwatch,
         CancellationToken cancellationToken)
     {
         var enabledRules = rules.ManualRules!.Where(r => r.IsEnabled).ToArray();
-        var budgetStopwatch = Stopwatch.StartNew();
         var matches = new List<(ManualFilenameRule Rule, Match Match)>();
 
         foreach (var rule in enabledRules)
@@ -776,9 +800,309 @@ public sealed class FilenameRuleMatcher
 
     internal static string BuildFullStringPattern(string pattern) => $@"\A(?:{pattern})\z";
 
-    private Regex GetOrCreateFullStringRegex(string pattern, RegexOptions options)
+    public static bool TryParsePastedForceLotIdPattern(string? rawText, out string? pattern, out string? errorMessage)
     {
-        var key = (pattern, options);
+        pattern = null;
+        errorMessage = null;
+
+        if (string.IsNullOrWhiteSpace(rawText))
+        {
+            errorMessage = "Clipboard does not contain a Force Lot ID regex pattern.";
+            return false;
+        }
+
+        var trimmed = rawText.Trim();
+        var fenceMatches = Regex.Matches(trimmed, @"```[^\r\n]*", RegexOptions.CultureInvariant);
+        if (fenceMatches.Count > 0)
+        {
+            if (fenceMatches.Count != 2 || !trimmed.StartsWith("```", StringComparison.Ordinal) || !trimmed.EndsWith("```", StringComparison.Ordinal))
+            {
+                errorMessage = "Pasted text must contain either a plain regex or a single fenced regex block.";
+                return false;
+            }
+
+            var firstNewline = trimmed.IndexOf('\n');
+            if (firstNewline < 0)
+            {
+                errorMessage = "Fenced regex block is malformed.";
+                return false;
+            }
+
+            var inner = trimmed[(firstNewline + 1)..^3].Trim();
+            if (string.IsNullOrWhiteSpace(inner))
+            {
+                errorMessage = "Fenced regex block is empty.";
+                return false;
+            }
+
+            trimmed = inner;
+        }
+
+        var nonEmptyLines = trimmed
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Trim())
+            .Where(l => l.Length > 0)
+            .ToArray();
+
+        if (nonEmptyLines.Length != 1)
+        {
+            errorMessage = "Force Lot ID pattern must be a single non-empty regex line.";
+            return false;
+        }
+
+        var candidate = nonEmptyLines[0];
+        if (!ValidateForceLotIdPattern(candidate, out errorMessage))
+        {
+            return false;
+        }
+
+        pattern = candidate;
+        return true;
+    }
+
+    public static bool ValidateForceLotIdPattern(string? pattern, out string? errorMessage)
+    {
+        errorMessage = null;
+        if (string.IsNullOrWhiteSpace(pattern))
+        {
+            return true;
+        }
+
+        var trimmed = pattern.Trim();
+        if (trimmed.Contains('\r') || trimmed.Contains('\n'))
+        {
+            errorMessage = "Force Lot ID pattern must be a single line.";
+            return false;
+        }
+
+        try
+        {
+            var compiled = new Regex(trimmed, RegexOptions.CultureInvariant, DefaultRegexTimeout);
+            if (compiled.IsMatch(string.Empty))
+            {
+                errorMessage = "Force Lot ID pattern must not match an empty string.";
+                return false;
+            }
+
+            return true;
+        }
+        catch (ArgumentException ex)
+        {
+            errorMessage = $"Invalid Force Lot ID regex pattern: {ex.Message}";
+            return false;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            errorMessage = "Force Lot ID regex pattern timed out during validation.";
+            return false;
+        }
+    }
+
+    private static bool IsSevereForceBlockingError(FilenameMatchErrorCode? errorCode) =>
+        errorCode is FilenameMatchErrorCode.InvalidProfile
+            or FilenameMatchErrorCode.InvalidFileName
+            or FilenameMatchErrorCode.ExtensionNotAccepted
+            or FilenameMatchErrorCode.RegexTimeout
+            or FilenameMatchErrorCode.AmbiguousMatch;
+
+    private FilenameMatchResult TryForceExtractLotId(
+        string fileName,
+        string stem,
+        string matchedExt,
+        FilenameRuleSet rules,
+        bool ignoreFilenameCase,
+        string? forceLotIdPattern,
+        Stopwatch budgetStopwatch,
+        CancellationToken cancellationToken,
+        FilenameMatchResult originalFailure)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (!string.IsNullOrWhiteSpace(forceLotIdPattern))
+        {
+            if (budgetStopwatch.Elapsed >= _perFilenameBudget)
+            {
+                return FilenameMatchResult.Failure(
+                    FilenameMatchErrorCode.RegexTimeout,
+                    $"Filename '{fileName}' exceeded the cumulative regex evaluation budget before Force Lot ID fallback.");
+            }
+
+            var trimmedPattern = forceLotIdPattern.Trim();
+            if (!ValidateForceLotIdPattern(trimmedPattern, out var validationError))
+            {
+                return FilenameMatchResult.Failure(
+                    FilenameMatchErrorCode.InvalidProfile,
+                    validationError ?? "Invalid Force Lot ID regex pattern.");
+            }
+
+            var options = RegexOptions.CultureInvariant | (ignoreFilenameCase ? RegexOptions.IgnoreCase : RegexOptions.None);
+            Regex regex;
+            try
+            {
+                regex = GetOrCreateRegex(trimmedPattern, options, fullString: false);
+            }
+            catch (ArgumentException ex)
+            {
+                return FilenameMatchResult.Failure(
+                    FilenameMatchErrorCode.InvalidProfile,
+                    $"Invalid Force Lot ID regex pattern: {ex.Message}");
+            }
+
+            try
+            {
+                var matches = regex.Matches(stem);
+                var comparer = ignoreFilenameCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+                var candidates = new List<string>();
+                var seen = new HashSet<string>(comparer);
+                var hasNamedLotId = regex.GroupNumberFromName("lot_id") >= 0;
+                var groupNumbers = regex.GetGroupNumbers();
+
+                foreach (Match match in matches)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (budgetStopwatch.Elapsed >= _perFilenameBudget)
+                    {
+                        return FilenameMatchResult.Failure(
+                            FilenameMatchErrorCode.RegexTimeout,
+                            $"Filename '{fileName}' exceeded the Force Lot ID regex evaluation budget.");
+                    }
+
+                    if (!match.Success)
+                    {
+                        continue;
+                    }
+
+                    string? candidate;
+                    if (hasNamedLotId)
+                    {
+                        var g = match.Groups["lot_id"];
+                        if (!g.Success || string.IsNullOrWhiteSpace(g.Value))
+                        {
+                            return FilenameMatchResult.Failure(
+                                FilenameMatchErrorCode.FieldExtractionFailed,
+                                $"Force Lot ID pattern matched '{fileName}' but 'lot_id' group was empty.");
+                        }
+
+                        candidate = g.Value;
+                    }
+                    else if (groupNumbers.Length > 1)
+                    {
+                        var capturedValues = new List<string>();
+                        var capturedSeen = new HashSet<string>(comparer);
+                        foreach (var gNum in groupNumbers)
+                        {
+                            if (gNum == 0)
+                            {
+                                continue;
+                            }
+
+                            var g = match.Groups[gNum];
+                            if (g.Success && !string.IsNullOrWhiteSpace(g.Value) && capturedSeen.Add(g.Value))
+                            {
+                                capturedValues.Add(g.Value);
+                            }
+                        }
+
+                        if (capturedValues.Count == 0)
+                        {
+                            return FilenameMatchResult.Failure(
+                                FilenameMatchErrorCode.FieldExtractionFailed,
+                                $"Force Lot ID pattern matched '{fileName}' but captured an empty Lot ID.");
+                        }
+
+                        if (capturedValues.Count > 1)
+                        {
+                            return FilenameMatchResult.Failure(
+                                FilenameMatchErrorCode.AmbiguousMatch,
+                                $"Force Lot ID pattern captured multiple distinct Lot ID values in '{fileName}'.");
+                        }
+
+                        candidate = capturedValues[0];
+                    }
+                    else
+                    {
+                        candidate = match.Value;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(candidate))
+                    {
+                        return FilenameMatchResult.Failure(
+                            FilenameMatchErrorCode.FieldExtractionFailed,
+                            $"Force Lot ID pattern matched an empty value in '{fileName}'.");
+                    }
+
+                    var normalizedCandidate = candidate.Trim();
+                    if (seen.Add(normalizedCandidate))
+                    {
+                        candidates.Add(normalizedCandidate);
+                    }
+                }
+
+                if (candidates.Count == 0)
+                {
+                    return FilenameMatchResult.Failure(
+                        FilenameMatchErrorCode.FieldExtractionFailed,
+                        $"Force Lot ID pattern did not match any Lot ID in '{fileName}'.");
+                }
+
+                if (candidates.Count > 1)
+                {
+                    return FilenameMatchResult.Failure(
+                        FilenameMatchErrorCode.AmbiguousMatch,
+                        $"Force Lot ID pattern matched multiple distinct Lot IDs in '{fileName}': {string.Join(", ", candidates)}.");
+                }
+
+                return FilenameMatchResult.Success(new MatchedDatalogFilename(
+                    fileName,
+                    matchedExt,
+                    candidates[0],
+                    ForcedTestStage,
+                    FtTestRole.Forced,
+                    RetestRound: null,
+                    FilePart: null));
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                return FilenameMatchResult.Failure(
+                    FilenameMatchErrorCode.RegexTimeout,
+                    $"Force Lot ID regex timed out while evaluating '{fileName}'.");
+            }
+        }
+
+        if (rules.Mode == FilenameRuleMode.Structured)
+        {
+            var segments = SplitStemSegments(stem, rules.SegmentDelimiters);
+            if (!TryExtractField(segments, rules.LotId, nameof(FilenameRuleSet.LotId), ignoreFilenameCase, out var lotId, out var lotError))
+            {
+                return lotError!;
+            }
+
+            if (string.IsNullOrWhiteSpace(lotId))
+            {
+                return FilenameMatchResult.Failure(
+                    FilenameMatchErrorCode.FieldExtractionFailed,
+                    $"Structured LotId extraction produced an empty value for '{fileName}'.");
+            }
+
+            return FilenameMatchResult.Success(new MatchedDatalogFilename(
+                fileName,
+                matchedExt,
+                lotId.Trim(),
+                ForcedTestStage,
+                FtTestRole.Forced,
+                RetestRound: null,
+                FilePart: null));
+        }
+
+        return originalFailure;
+    }
+
+    private Regex GetOrCreateFullStringRegex(string pattern, RegexOptions options) =>
+        GetOrCreateRegex(pattern, options, fullString: true);
+
+    private Regex GetOrCreateRegex(string pattern, RegexOptions options, bool fullString)
+    {
+        var key = (pattern, options, fullString);
         lock (_regexCacheLock)
         {
             if (_regexCache.TryGetValue(key, out var cached))
@@ -787,7 +1111,8 @@ public sealed class FilenameRuleMatcher
             }
         }
 
-        var compiled = new Regex(BuildFullStringPattern(pattern), options, _regexTimeout);
+        var actualPattern = fullString ? BuildFullStringPattern(pattern) : pattern;
+        var compiled = new Regex(actualPattern, options, _regexTimeout);
         lock (_regexCacheLock)
         {
             if (_regexCache.Count >= MaxCachedRegexCount)

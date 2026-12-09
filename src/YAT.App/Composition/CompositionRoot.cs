@@ -1,4 +1,5 @@
 using YAT.Application.Abstractions.ImportProfiles;
+using YAT.Application.Abstractions.Settings;
 using YAT.Application.Analyses;
 using YAT.Application.Exceptions;
 using YAT.Application.Export;
@@ -230,6 +231,9 @@ public sealed class CompositionRoot
     public IImportProfileStore CreateImportProfileStore(string? directoryPath = null) =>
         directoryPath is null ? new JsonImportProfileStore() : new JsonImportProfileStore(directoryPath);
 
+    public IForceLotIdPatternStore CreateForceLotIdPatternStore(string? filePath = null) =>
+        filePath is null ? new JsonForceLotIdPatternStore() : new JsonForceLotIdPatternStore(filePath);
+
     public IImportProfileSerializer CreateImportProfileSerializer() => new JsonImportProfileSerializer();
 
     public ImportProfileManagerController CreateImportProfileManager(
@@ -256,7 +260,8 @@ public sealed class CompositionRoot
         Func<IFtImportWizardDialogs> dialogsFactory,
         IFtImportWizardPresenter presenter,
         IImportProfileStore? store = null,
-        Func<bool>? canOpen = null)
+        Func<bool>? canOpen = null,
+        IForceLotIdPatternStore? forcePatternStore = null)
     {
         ArgumentNullException.ThrowIfNull(lifecycle);
         ArgumentNullException.ThrowIfNull(dialogsFactory);
@@ -267,7 +272,8 @@ public sealed class CompositionRoot
             presenter,
             () => lifecycle.CurrentSession,
             () => lifecycle.Project,
-            canOpen);
+            canOpen,
+            forcePatternStore ?? CreateForceLotIdPatternStore());
     }
 
     public MainWindowShellViewModel CreateMainWindowShellViewModel(

@@ -337,7 +337,8 @@ public sealed class FtStreamingImportService
                     ExternalHeaderMapping: preparedPlan.RawExternalHeaderMapping ?? ExternalHeaderMappingOptions.Disabled,
                     Sources: sourceInputs,
                     IsEnabled: true,
-                    IgnoreFilenameCase: preparedPlan.ImportPlan.IgnoreFilenameCase);
+                    IgnoreFilenameCase: preparedPlan.ImportPlan.IgnoreFilenameCase,
+                    ForceImport: preparedPlan.ImportPlan.ForceImport);
 
                 var verResult = _verifier.Verify(verificationRequest, verificationReader, verProgress, ct);
                 capturedVerificationResult = verResult;
@@ -431,7 +432,13 @@ public sealed class FtStreamingImportService
                         lastProgressTick = Stopwatch.GetTimestamp();
 
                         var lotId = source.SourceFile.LotId;
-                        var testRoleText = source.SourceFile.TestRole == FtTestRole.Original ? "Original" : "Retest";
+                        var testRoleText = source.SourceFile.TestRole switch
+                        {
+                            FtTestRole.Original => "Original",
+                            FtTestRole.Retest => "Retest",
+                            FtTestRole.Forced => "Forced",
+                            _ => throw new ArgumentOutOfRangeException(nameof(source.SourceFile.TestRole), source.SourceFile.TestRole, "Unsupported FT test role.")
+                        };
                         var baseProcessed = totalProcessed;
                         var baseRetained = totalRetained;
                         var baseFiltered = totalFiltered;

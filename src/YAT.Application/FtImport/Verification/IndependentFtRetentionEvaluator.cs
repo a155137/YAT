@@ -42,6 +42,15 @@ internal static class IndependentFtRetentionEvaluator
         BinRuleSet binRules,
         bool ignoreFilenameCase,
         out IndependentSourceRetentionDecision[] decisions,
+        out string? error) =>
+        TryEvaluate(sources, binRules, ignoreFilenameCase, forceImport: false, out decisions, out error);
+
+    public static bool TryEvaluate(
+        IReadOnlyList<FtImportVerificationSourceInput> sources,
+        BinRuleSet binRules,
+        bool ignoreFilenameCase,
+        bool forceImport,
+        out IndependentSourceRetentionDecision[] decisions,
         out string? error)
     {
         ArgumentNullException.ThrowIfNull(sources);
@@ -75,6 +84,22 @@ internal static class IndependentFtRetentionEvaluator
 
         var retainAll = new IndependentSourceRetentionDecision(IndependentRetentionRule.RetainAll, null);
         var filtered = new IndependentSourceRetentionDecision(IndependentRetentionRule.RetainGoodAndNonRetestFailOnly, allowedBins);
+
+        if (forceImport)
+        {
+            for (var i = 0; i < sources.Count; i++)
+            {
+                if (string.IsNullOrWhiteSpace(sources[i].LotId) || string.IsNullOrWhiteSpace(sources[i].TestStage))
+                {
+                    error = $"Source '{sources[i].FileName}' is missing required LotId or TestStage semantics.";
+                    return false;
+                }
+
+                decisions[i] = retainAll;
+            }
+
+            return true;
+        }
 
         // Group source indices by (LotId, TestStage), case-insensitively when IgnoreFilenameCase is enabled.
         var groups = new Dictionary<(string LotId, string TestStage), List<int>>(

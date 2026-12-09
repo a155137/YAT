@@ -216,8 +216,9 @@ public sealed class FtImportSelectionModel
         }
 
         var identifiedSelected = selectedFiles.Where(f => f.IsIdentified && f.Match is not null).ToList();
+        var forceImport = Discovery.ForceImport;
 
-        // Reject unresolved logical file collisions within the selected subset.
+        // Logical file collisions: reject in Standard Mode; emit warning and allow in Force Mode.
         foreach (var group in identifiedSelected
             .GroupBy(f => f.LogicalKey!)
             .Where(g => g.Count() > 1)
@@ -229,15 +230,27 @@ public sealed class FtImportSelectionModel
         {
             var key = group.Key;
             var collidingNames = string.Join(", ", group.Select(f => f.FileName).OrderBy(n => n, StringComparer.OrdinalIgnoreCase));
-            errors.Add(new FtImportDiagnostic(
-                FtImportDiagnosticSeverity.Error,
-                FtImportDiagnosticCode.LogicalFileCollision,
-                $"Selected files contain an unresolved logical collision for Lot '{key.LotId}', Stage '{key.TestStage}' ({collidingNames}). Deselect duplicate logical file(s) to resolve.",
-                LotId: key.LotId,
-                TestStage: key.TestStage));
+            if (forceImport)
+            {
+                warnings.Add(new FtImportDiagnostic(
+                    FtImportDiagnosticSeverity.Warning,
+                    FtImportDiagnosticCode.LogicalFileCollision,
+                    $"Force Import retained colliding logical files for Lot '{key.LotId}', Stage '{key.TestStage}' ({collidingNames}). Duplicate test records may be included.",
+                    LotId: key.LotId,
+                    TestStage: key.TestStage));
+            }
+            else
+            {
+                errors.Add(new FtImportDiagnostic(
+                    FtImportDiagnosticSeverity.Error,
+                    FtImportDiagnosticCode.LogicalFileCollision,
+                    $"Selected files contain an unresolved logical collision for Lot '{key.LotId}', Stage '{key.TestStage}' ({collidingNames}). Deselect duplicate logical file(s) to resolve.",
+                    LotId: key.LotId,
+                    TestStage: key.TestStage));
+            }
         }
 
-        // Enforce single Test Stage restriction across selected files.
+        // Test Stage restriction: single stage in Standard Mode; multi-stage allowed with warning in Force Mode.
         var selectedStages = identifiedSelected
             .Select(f => f.Match!.TestStage)
             .Distinct(StringComparer.Ordinal)
@@ -246,10 +259,20 @@ public sealed class FtImportSelectionModel
 
         if (selectedStages.Length > 1)
         {
-            errors.Add(new FtImportDiagnostic(
-                FtImportDiagnosticSeverity.Error,
-                FtImportDiagnosticCode.MultipleTestStages,
-                $"Selected files span multiple Test Stages ({string.Join(", ", selectedStages)}). Select files from a single Test Stage per import."));
+            if (forceImport)
+            {
+                warnings.Add(new FtImportDiagnostic(
+                    FtImportDiagnosticSeverity.Warning,
+                    FtImportDiagnosticCode.MultipleTestStages,
+                    $"Force Import bypassed multi-stage restriction across selected stages ({string.Join(", ", selectedStages)})."));
+            }
+            else
+            {
+                errors.Add(new FtImportDiagnostic(
+                    FtImportDiagnosticSeverity.Error,
+                    FtImportDiagnosticCode.MultipleTestStages,
+                    $"Selected files span multiple Test Stages ({string.Join(", ", selectedStages)}). Select files from a single Test Stage per import."));
+            }
         }
 
         if (errors.Count > 0)
@@ -257,185 +280,208 @@ public sealed class FtImportSelectionModel
             return BuildFailureResult(errors, warnings);
         }
 
-        var targetStage = selectedStages[0];
+        var targetStage = selectedStages.Length == 1 ? selectedStages[0] : FilenameRuleMatcher.ForcedTestStage;
         var plannedLots = new List<FtPlannedLot>();
         var allOrderedFiles = new List<FtPlannedSourceFile>(identifiedSelected.Count);
 
         foreach (var lotGroup in Discovery.LotGroups)
         {
-            var stageGroup = lotGroup.Stages.FirstOrDefault(s => string.Equals(s.TestStage, targetStage, StringComparison.Ordinal));
-            if (stageGroup is null)
+            foreach (var stageGroup in lotGroup.Stages)
             {
-                continue;
-            }
-
-            var selectedOriginals = stageGroup.OriginalFiles
-                .Where(f => _selectedFileIds.Contains(f.Id))
-                .Select(ToPlannedFile)
-                .ToArray();
-
-            var plannedRetestRounds = new List<FtPlannedRetestRound>();
-            var selectedRetestRoundNumbers = new List<int>();
-            var hasAnySelectedRetest = false;
-            var hasSelectedUnnumberedRetest = false;
-
-            foreach (var roundGroup in stageGroup.RetestRounds)
-            {
-                var selectedInRound = roundGroup.Files
-                    .Where(f => _selectedFileIds.Contains(f.Id))
-                    .Select(ToPlannedFile)
-                    .ToArray();
-
-                if (selectedInRound.Length == 0)
+                var stageName = stageGroup.TestStage;
+                if (!forceImport && !string.Equals(stageName, targetStage, StringComparison.Ordinal))
                 {
                     continue;
                 }
 
-                hasAnySelectedRetest = true;
-                if (roundGroup.RetestRound is { } roundNum)
-                {
-                    selectedRetestRoundNumbers.Add(roundNum);
-                }
-                else
-                {
-                    hasSelectedUnnumberedRetest = true;
-                }
-
-                var parts = selectedInRound
-                    .Where(f => f.FilePart.HasValue)
-                    .Select(f => f.FilePart!.Value)
-                    .Distinct()
-                    .OrderBy(p => p)
+                var selectedOriginals = stageGroup.OriginalFiles
+                    .Where(f => _selectedFileIds.Contains(f.Id))
+                    .Select(ToPlannedFile)
                     .ToArray();
 
-                plannedRetestRounds.Add(new FtPlannedRetestRound(
-                    roundGroup.RetestRound,
-                    Array.AsReadOnly(selectedInRound),
-                    Array.AsReadOnly(parts)));
+                var selectedForced = (stageGroup.ForcedFiles ?? [])
+                    .Where(f => _selectedFileIds.Contains(f.Id))
+                    .Select(ToPlannedFile)
+                    .ToArray();
 
-                // Partial round diagnostic (non-blocking).
-                if (selectedInRound.Length < roundGroup.Files.Count)
+                var plannedRetestRounds = new List<FtPlannedRetestRound>();
+                var selectedRetestRoundNumbers = new List<int>();
+                var hasAnySelectedRetest = false;
+                var hasSelectedUnnumberedRetest = false;
+
+                foreach (var roundGroup in stageGroup.RetestRounds)
                 {
-                    var roundLabel = roundGroup.RetestRound is { } r ? $"Retest Round {r}" : "Retest";
+                    var selectedInRound = roundGroup.Files
+                        .Where(f => _selectedFileIds.Contains(f.Id))
+                        .Select(ToPlannedFile)
+                        .ToArray();
+
+                    if (selectedInRound.Length == 0)
+                    {
+                        continue;
+                    }
+
+                    hasAnySelectedRetest = true;
+                    if (roundGroup.RetestRound is { } roundNum)
+                    {
+                        selectedRetestRoundNumbers.Add(roundNum);
+                    }
+                    else
+                    {
+                        hasSelectedUnnumberedRetest = true;
+                    }
+
+                    var parts = selectedInRound
+                        .Where(f => f.FilePart.HasValue)
+                        .Select(f => f.FilePart!.Value)
+                        .Distinct()
+                        .OrderBy(p => p)
+                        .ToArray();
+
+                    plannedRetestRounds.Add(new FtPlannedRetestRound(
+                        roundGroup.RetestRound,
+                        Array.AsReadOnly(selectedInRound),
+                        Array.AsReadOnly(parts)));
+
+                    // Partial round diagnostic (non-blocking).
+                    if (selectedInRound.Length < roundGroup.Files.Count)
+                    {
+                        var roundLabel = roundGroup.RetestRound is { } r ? $"Retest Round {r}" : "Retest";
+                        warnings.Add(new FtImportDiagnostic(
+                            FtImportDiagnosticSeverity.Warning,
+                            FtImportDiagnosticCode.PartialRoundSelection,
+                            $"Lot '{lotGroup.LotId}' ({stageName}) {roundLabel}: selected {selectedInRound.Length} of {roundGroup.Files.Count} discovered files.",
+                            LotId: lotGroup.LotId,
+                            TestStage: stageName));
+                    }
+                }
+
+                if (selectedOriginals.Length == 0 && !hasAnySelectedRetest && selectedForced.Length == 0)
+                {
+                    continue;
+                }
+
+                // Case D: Mixed numbered and unnumbered Retest files in the same Lot & Stage is ambiguous in Standard Mode.
+                if (selectedRetestRoundNumbers.Count > 0 && hasSelectedUnnumberedRetest)
+                {
+                    if (forceImport)
+                    {
+                        warnings.Add(new FtImportDiagnostic(
+                            FtImportDiagnosticSeverity.Warning,
+                            FtImportDiagnosticCode.AmbiguousMixedRetestRounds,
+                            $"Force Import retained mixed numbered and unnumbered Retest files for Lot '{lotGroup.LotId}' ({stageName}).",
+                            LotId: lotGroup.LotId,
+                            TestStage: stageName));
+                    }
+                    else
+                    {
+                        errors.Add(new FtImportDiagnostic(
+                            FtImportDiagnosticSeverity.Error,
+                            FtImportDiagnosticCode.AmbiguousMixedRetestRounds,
+                            $"Lot '{lotGroup.LotId}' ({stageName}) mixes numbered Retest Round(s) and unnumbered Retest file(s) in the current selection. Exclude either the numbered or unnumbered Retest file(s) so the latest Retest group is unambiguous.",
+                            LotId: lotGroup.LotId,
+                            TestStage: stageName));
+                        continue;
+                    }
+                }
+
+                selectedRetestRoundNumbers.Sort();
+                int? latestSelectedRound = selectedRetestRoundNumbers.Count > 0
+                    ? selectedRetestRoundNumbers[^1]
+                    : null;
+                var latestRetestKind = !hasAnySelectedRetest
+                    ? FtLatestRetestKind.None
+                    : hasSelectedUnnumberedRetest
+                        ? FtLatestRetestKind.UnnumberedGroup
+                        : FtLatestRetestKind.NumberedRound;
+
+                // Partial selection diagnostics for this Lot & Stage (informational/warning only; never invalidate).
+                var discoveredForced = stageGroup.ForcedFiles ?? [];
+                var totalDiscoveredInStage = stageGroup.OriginalFiles.Count + stageGroup.RetestRounds.Sum(r => r.Files.Count) + discoveredForced.Count;
+                var totalSelectedInStage = selectedOriginals.Length + plannedRetestRounds.Sum(r => r.Files.Count) + selectedForced.Length;
+
+                if (totalSelectedInStage < totalDiscoveredInStage)
+                {
+                    warnings.Add(new FtImportDiagnostic(
+                        FtImportDiagnosticSeverity.Warning,
+                        FtImportDiagnosticCode.PartialLotSelection,
+                        $"Lot '{lotGroup.LotId}' ({stageName}) is partially selected ({totalSelectedInStage} of {totalDiscoveredInStage} discovered files).",
+                        LotId: lotGroup.LotId,
+                        TestStage: stageName));
+                }
+
+                if (stageGroup.OriginalFiles.Count > 0 && selectedOriginals.Length > 0 && selectedOriginals.Length < stageGroup.OriginalFiles.Count)
+                {
                     warnings.Add(new FtImportDiagnostic(
                         FtImportDiagnosticSeverity.Warning,
                         FtImportDiagnosticCode.PartialRoundSelection,
-                        $"Lot '{lotGroup.LotId}' ({targetStage}) {roundLabel}: selected {selectedInRound.Length} of {roundGroup.Files.Count} discovered files.",
+                        $"Lot '{lotGroup.LotId}' ({stageName}) Original: selected {selectedOriginals.Length} of {stageGroup.OriginalFiles.Count} discovered files.",
                         LotId: lotGroup.LotId,
-                        TestStage: targetStage));
+                        TestStage: stageName));
                 }
-            }
 
-            if (selectedOriginals.Length == 0 && !hasAnySelectedRetest)
-            {
-                continue;
-            }
+                if (stageGroup.OriginalFiles.Count > 0 && selectedOriginals.Length == 0)
+                {
+                    warnings.Add(new FtImportDiagnostic(
+                        FtImportDiagnosticSeverity.Warning,
+                        FtImportDiagnosticCode.OriginalFilesExcluded,
+                        $"Lot '{lotGroup.LotId}' ({stageName}) has {stageGroup.OriginalFiles.Count} discovered Original file(s) excluded from selection.",
+                        LotId: lotGroup.LotId,
+                        TestStage: stageName));
+                }
 
-            // Case D: Mixed numbered and unnumbered Retest files in the same Lot & Stage is ambiguous.
-            if (selectedRetestRoundNumbers.Count > 0 && hasSelectedUnnumberedRetest)
-            {
-                errors.Add(new FtImportDiagnostic(
-                    FtImportDiagnosticSeverity.Error,
-                    FtImportDiagnosticCode.AmbiguousMixedRetestRounds,
-                    $"Lot '{lotGroup.LotId}' ({targetStage}) mixes numbered Retest Round(s) and unnumbered Retest file(s) in the current selection. Exclude either the numbered or unnumbered Retest file(s) so the latest Retest group is unambiguous.",
+                if (hasAnySelectedRetest && selectedOriginals.Length == 0)
+                {
+                    warnings.Add(new FtImportDiagnostic(
+                        FtImportDiagnosticSeverity.Info,
+                        FtImportDiagnosticCode.RetestOnlySelection,
+                        $"Lot '{lotGroup.LotId}' ({stageName}) has Retest file(s) selected without any Original files.",
+                        LotId: lotGroup.LotId,
+                        TestStage: stageName));
+                }
+
+                var highestDiscoveredRound = stageGroup.RetestRounds
+                    .Where(r => r.RetestRound.HasValue)
+                    .Select(r => r.RetestRound!.Value)
+                    .DefaultIfEmpty()
+                    .Max();
+                var hasDiscoveredNumberedRetest = stageGroup.RetestRounds.Any(r => r.RetestRound.HasValue);
+
+                if (hasDiscoveredNumberedRetest && (!latestSelectedRound.HasValue || highestDiscoveredRound > latestSelectedRound.Value))
+                {
+                    warnings.Add(new FtImportDiagnostic(
+                        FtImportDiagnosticSeverity.Warning,
+                        FtImportDiagnosticCode.HigherRetestRoundsExcluded,
+                        latestSelectedRound.HasValue
+                            ? $"Lot '{lotGroup.LotId}' ({stageName}) excluded higher discovered Retest Round(s) above R{latestSelectedRound.Value} (highest discovered: R{highestDiscoveredRound})."
+                            : $"Lot '{lotGroup.LotId}' ({stageName}) excluded discovered Retest Round(s) (highest discovered: R{highestDiscoveredRound}).",
+                        LotId: lotGroup.LotId,
+                        TestStage: stageName));
+                }
+
+                var lotOrderedFiles = new List<FtPlannedSourceFile>(totalSelectedInStage);
+                lotOrderedFiles.AddRange(selectedOriginals);
+                foreach (var round in plannedRetestRounds)
+                {
+                    lotOrderedFiles.AddRange(round.Files);
+                }
+
+                lotOrderedFiles.AddRange(selectedForced);
+                allOrderedFiles.AddRange(lotOrderedFiles);
+
+                plannedLots.Add(new FtPlannedLot(
                     LotId: lotGroup.LotId,
-                    TestStage: targetStage));
-                continue;
+                    TestStage: stageName,
+                    HasOriginalFiles: selectedOriginals.Length > 0,
+                    HasRetestFiles: hasAnySelectedRetest,
+                    LatestRetestKind: latestRetestKind,
+                    SelectedRetestRounds: Array.AsReadOnly(selectedRetestRoundNumbers.ToArray()),
+                    LatestSelectedRetestRound: latestSelectedRound,
+                    OriginalFiles: Array.AsReadOnly(selectedOriginals),
+                    RetestRounds: Array.AsReadOnly(plannedRetestRounds.ToArray()),
+                    OrderedFiles: Array.AsReadOnly(lotOrderedFiles.ToArray()),
+                    ForcedFiles: Array.AsReadOnly(selectedForced)));
             }
-
-            selectedRetestRoundNumbers.Sort();
-            int? latestSelectedRound = selectedRetestRoundNumbers.Count > 0
-                ? selectedRetestRoundNumbers[^1]
-                : null;
-            var latestRetestKind = !hasAnySelectedRetest
-                ? FtLatestRetestKind.None
-                : hasSelectedUnnumberedRetest
-                    ? FtLatestRetestKind.UnnumberedGroup
-                    : FtLatestRetestKind.NumberedRound;
-
-            // Partial selection diagnostics for this Lot & Stage (informational/warning only; never invalidate).
-            var totalDiscoveredInStage = stageGroup.OriginalFiles.Count + stageGroup.RetestRounds.Sum(r => r.Files.Count);
-            var totalSelectedInStage = selectedOriginals.Length + plannedRetestRounds.Sum(r => r.Files.Count);
-
-            if (totalSelectedInStage < totalDiscoveredInStage)
-            {
-                warnings.Add(new FtImportDiagnostic(
-                    FtImportDiagnosticSeverity.Warning,
-                    FtImportDiagnosticCode.PartialLotSelection,
-                    $"Lot '{lotGroup.LotId}' ({targetStage}) is partially selected ({totalSelectedInStage} of {totalDiscoveredInStage} discovered files).",
-                    LotId: lotGroup.LotId,
-                    TestStage: targetStage));
-            }
-
-            if (stageGroup.OriginalFiles.Count > 0 && selectedOriginals.Length > 0 && selectedOriginals.Length < stageGroup.OriginalFiles.Count)
-            {
-                warnings.Add(new FtImportDiagnostic(
-                    FtImportDiagnosticSeverity.Warning,
-                    FtImportDiagnosticCode.PartialRoundSelection,
-                    $"Lot '{lotGroup.LotId}' ({targetStage}) Original: selected {selectedOriginals.Length} of {stageGroup.OriginalFiles.Count} discovered files.",
-                    LotId: lotGroup.LotId,
-                    TestStage: targetStage));
-            }
-
-            if (stageGroup.OriginalFiles.Count > 0 && selectedOriginals.Length == 0)
-            {
-                warnings.Add(new FtImportDiagnostic(
-                    FtImportDiagnosticSeverity.Warning,
-                    FtImportDiagnosticCode.OriginalFilesExcluded,
-                    $"Lot '{lotGroup.LotId}' ({targetStage}) has {stageGroup.OriginalFiles.Count} discovered Original file(s) excluded from selection.",
-                    LotId: lotGroup.LotId,
-                    TestStage: targetStage));
-            }
-
-            if (hasAnySelectedRetest && selectedOriginals.Length == 0)
-            {
-                warnings.Add(new FtImportDiagnostic(
-                    FtImportDiagnosticSeverity.Info,
-                    FtImportDiagnosticCode.RetestOnlySelection,
-                    $"Lot '{lotGroup.LotId}' ({targetStage}) has Retest file(s) selected without any Original files.",
-                    LotId: lotGroup.LotId,
-                    TestStage: targetStage));
-            }
-
-            var highestDiscoveredRound = stageGroup.RetestRounds
-                .Where(r => r.RetestRound.HasValue)
-                .Select(r => r.RetestRound!.Value)
-                .DefaultIfEmpty()
-                .Max();
-            var hasDiscoveredNumberedRetest = stageGroup.RetestRounds.Any(r => r.RetestRound.HasValue);
-
-            if (hasDiscoveredNumberedRetest && (!latestSelectedRound.HasValue || highestDiscoveredRound > latestSelectedRound.Value))
-            {
-                warnings.Add(new FtImportDiagnostic(
-                    FtImportDiagnosticSeverity.Warning,
-                    FtImportDiagnosticCode.HigherRetestRoundsExcluded,
-                    latestSelectedRound.HasValue
-                        ? $"Lot '{lotGroup.LotId}' ({targetStage}) excluded higher discovered Retest Round(s) above R{latestSelectedRound.Value} (highest discovered: R{highestDiscoveredRound})."
-                        : $"Lot '{lotGroup.LotId}' ({targetStage}) excluded discovered Retest Round(s) (highest discovered: R{highestDiscoveredRound}).",
-                    LotId: lotGroup.LotId,
-                    TestStage: targetStage));
-            }
-
-            var lotOrderedFiles = new List<FtPlannedSourceFile>(totalSelectedInStage);
-            lotOrderedFiles.AddRange(selectedOriginals);
-            foreach (var round in plannedRetestRounds)
-            {
-                lotOrderedFiles.AddRange(round.Files);
-            }
-
-            allOrderedFiles.AddRange(lotOrderedFiles);
-
-            plannedLots.Add(new FtPlannedLot(
-                LotId: lotGroup.LotId,
-                TestStage: targetStage,
-                HasOriginalFiles: selectedOriginals.Length > 0,
-                HasRetestFiles: hasAnySelectedRetest,
-                LatestRetestKind: latestRetestKind,
-                SelectedRetestRounds: Array.AsReadOnly(selectedRetestRoundNumbers.ToArray()),
-                LatestSelectedRetestRound: latestSelectedRound,
-                OriginalFiles: Array.AsReadOnly(selectedOriginals),
-                RetestRounds: Array.AsReadOnly(plannedRetestRounds.ToArray()),
-                OrderedFiles: Array.AsReadOnly(lotOrderedFiles.ToArray())));
         }
 
         if (errors.Count > 0)
@@ -450,7 +496,8 @@ public sealed class FtImportSelectionModel
             Lots: Array.AsReadOnly(plannedLots.ToArray()),
             OrderedFiles: Array.AsReadOnly(allOrderedFiles.ToArray()),
             Diagnostics: planDiagnostics,
-            IgnoreFilenameCase: Discovery.IgnoreFilenameCase);
+            IgnoreFilenameCase: Discovery.IgnoreFilenameCase,
+            ForceImport: forceImport);
 
         return new FtImportPlanResult(
             IsValid: true,

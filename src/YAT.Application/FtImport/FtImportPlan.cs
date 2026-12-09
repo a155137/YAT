@@ -42,7 +42,8 @@ public sealed record FtPlannedLot(
     int? LatestSelectedRetestRound,
     IReadOnlyList<FtPlannedSourceFile> OriginalFiles,
     IReadOnlyList<FtPlannedRetestRound> RetestRounds,
-    IReadOnlyList<FtPlannedSourceFile> OrderedFiles);
+    IReadOnlyList<FtPlannedSourceFile> OrderedFiles,
+    IReadOnlyList<FtPlannedSourceFile>? ForcedFiles = null);
 
 // Independent, immutable, validated snapshot of a selected FT datalog import plan for FT-03.2 / FT-03.3.
 // Holds no open streams, no parsed rows, and no reference to mutable UI selection state.
@@ -52,7 +53,8 @@ public sealed record FtImportPlan(
     IReadOnlyList<FtPlannedLot> Lots,
     IReadOnlyList<FtPlannedSourceFile> OrderedFiles,
     IReadOnlyList<FtImportDiagnostic> Diagnostics,
-    bool IgnoreFilenameCase = false);
+    bool IgnoreFilenameCase = false,
+    bool ForceImport = false);
 
 public sealed record FtImportPlanResult(
     bool IsValid,

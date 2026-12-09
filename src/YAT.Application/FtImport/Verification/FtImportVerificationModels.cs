@@ -75,7 +75,8 @@ public sealed record FtImportVerificationRequest(
     IReadOnlyList<FtImportVerificationSourceInput> Sources,
     bool IsEnabled = true,
     int MaxMismatchDetails = 20,
-    bool IgnoreFilenameCase = false);
+    bool IgnoreFilenameCase = false,
+    bool ForceImport = false);
 
 /// <summary>
 /// Immutable result of independent FT import data verification.

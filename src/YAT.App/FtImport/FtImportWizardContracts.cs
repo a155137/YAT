@@ -1,4 +1,5 @@
 using YAT.Application.Abstractions.ImportProfiles;
+using YAT.Application.Abstractions.Settings;
 using YAT.Application.FtImport;
 using YAT.app.Composition;
 using YAT.app.ViewModels;
@@ -33,6 +34,7 @@ public sealed class FtImportWizardController
     private readonly Func<MainWindowSession?> _sessionProvider;
     private readonly Func<MainWindowViewModel?> _projectProvider;
     private readonly Func<bool>? _canOpen;
+    private readonly IForceLotIdPatternStore? _forcePatternStore;
 
     public FtImportWizardController(
         IImportProfileStore profileStore,
@@ -40,7 +42,8 @@ public sealed class FtImportWizardController
         IFtImportWizardPresenter presenter,
         Func<MainWindowSession?> sessionProvider,
         Func<MainWindowViewModel?> projectProvider,
-        Func<bool>? canOpen = null)
+        Func<bool>? canOpen = null,
+        IForceLotIdPatternStore? forcePatternStore = null)
     {
         ArgumentNullException.ThrowIfNull(profileStore);
         ArgumentNullException.ThrowIfNull(dialogsFactory);
@@ -54,6 +57,7 @@ public sealed class FtImportWizardController
         _sessionProvider = sessionProvider;
         _projectProvider = projectProvider;
         _canOpen = canOpen;
+        _forcePatternStore = forcePatternStore;
     }
 
     public bool IsOpen { get; private set; }
@@ -86,7 +90,8 @@ public sealed class FtImportWizardController
                 _profileStore,
                 _dialogsFactory(),
                 session,
-                existingNames);
+                existingNames,
+                _forcePatternStore);
 
             var result = await _presenter.ShowAsync(viewModel);
             if (result is { IsSuccess: true, Worksheet: not null } && ReferenceEquals(_projectProvider(), project))

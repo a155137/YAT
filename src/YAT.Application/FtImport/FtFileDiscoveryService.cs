@@ -25,22 +25,26 @@ public sealed class FtFileDiscoveryService
         ImportProfile profile,
         IReadOnlyList<string> filePaths,
         CancellationToken cancellationToken = default,
-        bool ignoreFilenameCase = false)
+        bool ignoreFilenameCase = false,
+        bool forceImport = false,
+        string? forceLotIdPattern = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(filePaths);
-        return Discover(profile, explicitFilePaths: filePaths, folderPath: null, cancellationToken, ignoreFilenameCase);
+        return Discover(profile, explicitFilePaths: filePaths, folderPath: null, cancellationToken, ignoreFilenameCase, forceImport, forceLotIdPattern);
     }
 
     public FtFileDiscoveryResult DiscoverFolder(
         ImportProfile profile,
         string folderPath,
         CancellationToken cancellationToken = default,
-        bool ignoreFilenameCase = false)
+        bool ignoreFilenameCase = false,
+        bool forceImport = false,
+        string? forceLotIdPattern = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentException.ThrowIfNullOrWhiteSpace(folderPath);
-        return Discover(profile, explicitFilePaths: null, folderPath: folderPath, cancellationToken, ignoreFilenameCase);
+        return Discover(profile, explicitFilePaths: null, folderPath: folderPath, cancellationToken, ignoreFilenameCase, forceImport, forceLotIdPattern);
     }
 
     public FtFileDiscoveryResult Discover(
@@ -48,7 +52,9 @@ public sealed class FtFileDiscoveryService
         IReadOnlyList<string>? explicitFilePaths,
         string? folderPath,
         CancellationToken cancellationToken = default,
-        bool ignoreFilenameCase = false)
+        bool ignoreFilenameCase = false,
+        bool forceImport = false,
+        string? forceLotIdPattern = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
         cancellationToken.ThrowIfCancellationRequested();
@@ -75,7 +81,30 @@ public sealed class FtFileDiscoveryService
                 Array.AsReadOnly(diagnostics.ToArray()),
                 SkippedUnsupportedFolderFileCount: 0,
                 SkippedDuplicatePathCount: 0,
-                IgnoreFilenameCase: ignoreFilenameCase);
+                IgnoreFilenameCase: ignoreFilenameCase,
+                ForceImport: forceImport,
+                ForceLotIdPattern: forceLotIdPattern);
+        }
+
+        if (forceImport && !string.IsNullOrWhiteSpace(forceLotIdPattern)
+            && !FilenameRuleMatcher.ValidateForceLotIdPattern(forceLotIdPattern, out var forcePatternError))
+        {
+            diagnostics.Add(new FtImportDiagnostic(
+                FtImportDiagnosticSeverity.Error,
+                FtImportDiagnosticCode.InvalidProfile,
+                forcePatternError ?? "Invalid Force Lot ID regex pattern."));
+
+            return new FtFileDiscoveryResult(
+                snapshot,
+                [],
+                [],
+                [],
+                Array.AsReadOnly(diagnostics.ToArray()),
+                SkippedUnsupportedFolderFileCount: 0,
+                SkippedDuplicatePathCount: 0,
+                IgnoreFilenameCase: ignoreFilenameCase,
+                ForceImport: forceImport,
+                ForceLotIdPattern: forceLotIdPattern);
         }
 
         var acceptedExtensions = snapshot.FilenameRules.AcceptedExtensions
@@ -231,7 +260,10 @@ public sealed class FtFileDiscoveryService
 
         var provisionalFiles = new List<FtDiscoveredFile>(candidates.Count);
         var logicalBuckets = new Dictionary<FtLogicalFileKey, List<int>>();
-        var matchOptions = new FilenameMatchOptions(ignoreFilenameCase);
+        var normalizedForcePattern = forceImport && !string.IsNullOrWhiteSpace(forceLotIdPattern)
+            ? forceLotIdPattern.Trim()
+            : null;
+        var matchOptions = new FilenameMatchOptions(ignoreFilenameCase, forceImport, normalizedForcePattern);
         var canonicalLotByKey = ignoreFilenameCase ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) : null;
         var canonicalStageByKey = ignoreFilenameCase ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) : null;
 
@@ -362,7 +394,9 @@ public sealed class FtFileDiscoveryService
             Array.AsReadOnly(diagnostics.ToArray()),
             skippedUnsupportedFolderFiles,
             skippedDuplicatePaths,
-            IgnoreFilenameCase: ignoreFilenameCase);
+            IgnoreFilenameCase: ignoreFilenameCase,
+            ForceImport: forceImport,
+            ForceLotIdPattern: normalizedForcePattern);
     }
 
     private static IReadOnlyList<FtLotGroup> BuildLotGroups(
@@ -407,12 +441,18 @@ public sealed class FtFileDiscoveryService
                 var originals = new List<FtDiscoveredFile>();
                 var retestBuckets = new Dictionary<int, List<FtDiscoveredFile>>();
                 List<FtDiscoveredFile>? unnumberedRetests = null;
+                List<FtDiscoveredFile>? forcedFiles = null;
 
                 foreach (var f in stageFiles)
                 {
                     if (f.Match!.TestRole == FtTestRole.Original)
                     {
                         originals.Add(f);
+                    }
+                    else if (f.Match.TestRole == FtTestRole.Forced)
+                    {
+                        forcedFiles ??= [];
+                        forcedFiles.Add(f);
                     }
                     else if (f.Match.RetestRound is { } round)
                     {
@@ -432,6 +472,7 @@ public sealed class FtFileDiscoveryService
                 }
 
                 originals.Sort(CompareDiscoveredFiles);
+                forcedFiles?.Sort(CompareDiscoveredFiles);
 
                 var retestRounds = new List<FtRetestRoundGroup>(retestBuckets.Count + (unnumberedRetests is null ? 0 : 1));
                 foreach (var round in retestBuckets.Keys.OrderBy(r => r))
@@ -450,7 +491,8 @@ public sealed class FtFileDiscoveryService
                 stageGroups.Add(new FtStageGroup(
                     stage,
                     Array.AsReadOnly(originals.ToArray()),
-                    Array.AsReadOnly(retestRounds.ToArray())));
+                    Array.AsReadOnly(retestRounds.ToArray()),
+                    forcedFiles is null ? [] : Array.AsReadOnly(forcedFiles.ToArray())));
             }
 
             lotGroups.Add(new FtLotGroup(lotId, Array.AsReadOnly(stageGroups.ToArray())));

@@ -311,29 +311,157 @@ internal sealed class FtImportWizardWindow : Window
             Mode = BindingMode.TwoWay
         });
 
+        var forceImportCheck = new CheckBox
+        {
+            Name = "ForceImportCheckBox",
+            Content = "Force Import Mode",
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 0, 0)
+        };
+        forceImportCheck.Bind(Avalonia.Controls.Primitives.ToggleButton.IsCheckedProperty, new Binding(nameof(FtImportWizardViewModel.ForceImport))
+        {
+            Source = viewModel,
+            Mode = BindingMode.TwoWay
+        });
+
+        var optionsCheckStack = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            Children = { ignoreFilenameCaseCheck, forceImportCheck }
+        };
+
         var summaryAndOptionsBar = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,Auto"),
             Children = { discoverySummaryText }
         };
-        Grid.SetColumn(ignoreFilenameCaseCheck, 1);
-        summaryAndOptionsBar.Children.Add(ignoreFilenameCaseCheck);
+        Grid.SetColumn(optionsCheckStack, 1);
+        summaryAndOptionsBar.Children.Add(optionsCheckStack);
+
+        var forceImportSection = CreateForceImportStep1Section(viewModel);
 
         var grid = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto,Auto"),
+            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*,Auto,Auto"),
             RowSpacing = 10
         };
         grid.Children.Add(controlsBar);
         Grid.SetRow(summaryAndOptionsBar, 1);
         grid.Children.Add(summaryAndOptionsBar);
-        Grid.SetRow(filesHost, 2);
+        Grid.SetRow(forceImportSection, 2);
+        grid.Children.Add(forceImportSection);
+        Grid.SetRow(filesHost, 3);
         grid.Children.Add(filesHost);
-        Grid.SetRow(externalHeaderSection, 3);
+        Grid.SetRow(externalHeaderSection, 4);
         grid.Children.Add(externalHeaderSection);
-        Grid.SetRow(diagnosticsPanel, 4);
+        Grid.SetRow(diagnosticsPanel, 5);
         grid.Children.Add(diagnosticsPanel);
         return grid;
+    }
+
+    private Control CreateForceImportStep1Section(FtImportWizardViewModel viewModel)
+    {
+        var warningText = new TextBlock
+        {
+            Name = "ForceImportWarningText",
+            Text = "Warning: Force Import retains ALL records from ALL selected sources without retest filtering or deduplication. Duplicate test records may be included.",
+            FontSize = 11.5,
+            FontWeight = FontWeight.Medium,
+            Foreground = Brushes.DarkOrange,
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        var patternLabel = new TextBlock
+        {
+            Text = "Force Lot ID Regex (optional):",
+            FontWeight = FontWeight.Medium,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var patternBox = new TextBox
+        {
+            Name = "ForceLotIdPatternTextBox",
+            PlaceholderText = @"Optional regex searched on filename stem (e.g. LOT\d+ or (?<lot_id>LOT\d+))",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        patternBox.Bind(TextBox.TextProperty, new Binding(nameof(FtImportWizardViewModel.ForceLotIdPattern))
+        {
+            Source = viewModel,
+            Mode = BindingMode.TwoWay
+        });
+
+        var copyPromptBtn = new Button
+        {
+            Name = "CopyForceAiPromptButton",
+            Content = "Copy AI Prompt",
+            Command = viewModel.CopyForceLotIdAiPromptCommand
+        };
+
+        var pastePatternBtn = new Button
+        {
+            Name = "PasteForcePatternButton",
+            Content = "Paste Pattern",
+            Command = viewModel.PasteForceLotIdPatternCommand
+        };
+
+        var clearPatternBtn = new Button
+        {
+            Name = "ClearForcePatternButton",
+            Content = "Clear",
+            Command = viewModel.ClearForceLotIdPatternCommand
+        };
+
+        var patternRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto"),
+            ColumnSpacing = 8
+        };
+        patternRow.Children.Add(patternLabel);
+        Grid.SetColumn(patternBox, 1);
+        patternRow.Children.Add(patternBox);
+        Grid.SetColumn(copyPromptBtn, 2);
+        patternRow.Children.Add(copyPromptBtn);
+        Grid.SetColumn(pastePatternBtn, 3);
+        patternRow.Children.Add(pastePatternBtn);
+        Grid.SetColumn(clearPatternBtn, 4);
+        patternRow.Children.Add(clearPatternBtn);
+
+        var errorText = new TextBlock
+        {
+            Name = "ForceLotIdPatternErrorText",
+            FontSize = 11.5,
+            Foreground = Brushes.IndianRed,
+            TextWrapping = TextWrapping.Wrap
+        };
+        errorText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.ForceLotIdPatternError)) { Source = viewModel });
+        errorText.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.HasForceLotIdPatternError)) { Source = viewModel });
+
+        var statusText = new TextBlock
+        {
+            Name = "ForcePatternStatusText",
+            FontSize = 11.5,
+            Opacity = 0.85,
+            TextWrapping = TextWrapping.Wrap
+        };
+        statusText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.ForcePatternStatusMessage)) { Source = viewModel });
+        statusText.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.HasForcePatternStatusMessage)) { Source = viewModel });
+
+        var container = new Border
+        {
+            Name = "ForceImportSection",
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(10, 8),
+            Child = new StackPanel
+            {
+                Spacing = 6,
+                Children = { warningText, patternRow, errorText, statusText }
+            }
+        };
+        container.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
+        container.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.ForceImport)) { Source = viewModel });
+        return container;
     }
 
     private Control CreateExternalHeaderStep1Section(FtImportWizardViewModel viewModel)

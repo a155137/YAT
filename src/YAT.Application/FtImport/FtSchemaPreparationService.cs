@@ -457,24 +457,31 @@ public sealed class FtSchemaPreparationService
             }
 
             FtSourceBinRetentionPolicy retentionPolicy;
-            try
+            if (unionSchema.ImportPlan.ForceImport)
             {
-                retentionPolicy = FtBinRetentionPolicyResolver.ResolveForFile(
-                    lot,
-                    scanned.SourceFile,
-                    retainAllPolicy,
-                    filteredPolicy);
+                retentionPolicy = retainAllPolicy;
             }
-            catch (InvalidOperationException ex)
+            else
             {
-                errors.Add(new FtImportDiagnostic(
-                    FtImportDiagnosticSeverity.Error,
-                    FtImportDiagnosticCode.AmbiguousMixedRetestRounds,
-                    ex.Message,
-                    SourcePath: scanned.SourceFile.SourcePath,
-                    LotId: scanned.SourceFile.LotId,
-                    TestStage: scanned.SourceFile.TestStage));
-                continue;
+                try
+                {
+                    retentionPolicy = FtBinRetentionPolicyResolver.ResolveForFile(
+                        lot,
+                        scanned.SourceFile,
+                        retainAllPolicy,
+                        filteredPolicy);
+                }
+                catch (InvalidOperationException ex)
+                {
+                    errors.Add(new FtImportDiagnostic(
+                        FtImportDiagnosticSeverity.Error,
+                        FtImportDiagnosticCode.AmbiguousMixedRetestRounds,
+                        ex.Message,
+                        SourcePath: scanned.SourceFile.SourcePath,
+                        LotId: scanned.SourceFile.LotId,
+                        TestStage: scanned.SourceFile.TestStage));
+                    continue;
+                }
             }
 
             preparedSources.Add(new FtPreparedSourceFile(
@@ -576,6 +583,11 @@ public sealed class FtSchemaPreparationService
 
             var hasNumberedRetest = lot.OrderedFiles.Any(f => f.TestRole == FtTestRole.Retest && f.RetestRound.HasValue);
             var hasUnnumberedRetest = lot.OrderedFiles.Any(f => f.TestRole == FtTestRole.Retest && !f.RetestRound.HasValue);
+
+            if (plan.ForceImport)
+            {
+                continue;
+            }
 
             if (hasNumberedRetest && hasUnnumberedRetest)
             {
@@ -1061,7 +1073,8 @@ public sealed class FtSchemaPreparationService
                         Array.AsReadOnly(r.Files.Select(f => f with { }).ToArray()),
                         Array.AsReadOnly(r.FileParts.ToArray())))
                     .ToArray()),
-                OrderedFiles: Array.AsReadOnly(lot.OrderedFiles.Select(f => f with { }).ToArray())))
+                OrderedFiles: Array.AsReadOnly(lot.OrderedFiles.Select(f => f with { }).ToArray()),
+                ForcedFiles: lot.ForcedFiles is null ? null : Array.AsReadOnly(lot.ForcedFiles.Select(f => f with { }).ToArray())))
             .ToArray();
 
         return new FtImportPlan(
@@ -1069,7 +1082,9 @@ public sealed class FtSchemaPreparationService
             TestStage: plan.TestStage,
             Lots: Array.AsReadOnly(clonedLots),
             OrderedFiles: Array.AsReadOnly(plan.OrderedFiles.Select(f => f with { }).ToArray()),
-            Diagnostics: Array.AsReadOnly(plan.Diagnostics.Select(d => d with { }).ToArray()));
+            Diagnostics: Array.AsReadOnly(plan.Diagnostics.Select(d => d with { }).ToArray()),
+            IgnoreFilenameCase: plan.IgnoreFilenameCase,
+            ForceImport: plan.ForceImport);
     }
 
     private static FtSchemaScanResult BuildScanFailure(

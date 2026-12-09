@@ -91,17 +91,20 @@ public sealed record FtRetestRoundGroup(
 public sealed record FtStageGroup(
     string TestStage,
     IReadOnlyList<FtDiscoveredFile> OriginalFiles,
-    IReadOnlyList<FtRetestRoundGroup> RetestRounds)
+    IReadOnlyList<FtRetestRoundGroup> RetestRounds,
+    IReadOnlyList<FtDiscoveredFile>? ForcedFiles = null)
 {
     public IReadOnlyList<FtDiscoveredFile> GetAllFiles()
     {
-        var list = new List<FtDiscoveredFile>(OriginalFiles.Count + RetestRounds.Sum(r => r.Files.Count));
+        var forced = ForcedFiles ?? [];
+        var list = new List<FtDiscoveredFile>(OriginalFiles.Count + RetestRounds.Sum(r => r.Files.Count) + forced.Count);
         list.AddRange(OriginalFiles);
         foreach (var round in RetestRounds)
         {
             list.AddRange(round.Files);
         }
 
+        list.AddRange(forced);
         return list;
     }
 }
@@ -134,7 +137,9 @@ public sealed record FtFileDiscoveryResult(
     IReadOnlyList<FtImportDiagnostic> Diagnostics,
     int SkippedUnsupportedFolderFileCount,
     int SkippedDuplicatePathCount,
-    bool IgnoreFilenameCase = false);
+    bool IgnoreFilenameCase = false,
+    bool ForceImport = false,
+    string? ForceLotIdPattern = null);
 
 internal static class FtImportProfileCloner
 {
