@@ -87,7 +87,15 @@ public sealed class GraphAxesEditController
         _editing = true;
         try
         {
-            var edited = await _scaleDialog.EditAsync(Graph.Definition, axis, Graph.AxisRangeOptions, Graph.AxisTickOptions, Graph.BaseFrame);
+            var tickFontElement = axis == GraphAxisField.X ? GraphFontElement.XTickLabel : GraphFontElement.YTickLabel;
+            var currentTickFontSize = (Graph.AppearanceOptions.FontSizes ?? GraphFontSizes.Default).GetEffectiveSize(tickFontElement);
+            var edited = await _scaleDialog.EditWithFontAsync(
+                Graph.Definition,
+                axis,
+                Graph.AxisRangeOptions,
+                Graph.AxisTickOptions,
+                Graph.BaseFrame,
+                currentTickFontSize);
             if (edited is null)
             {
                 return false;
@@ -100,7 +108,20 @@ public sealed class GraphAxesEditController
                 return false;
             }
 
-            Graph = Graph.WithAxisScale(options, ticks).WithView(Unviewed(Graph.ViewOptions, Graph.AxisRangeOptions, options));
+            if (edited.TickFontSize is { } fontSize && !GraphFontSizes.IsValidSize(fontSize))
+            {
+                return false;
+            }
+
+            var updated = Graph.WithAxisScale(options, ticks).WithView(Unviewed(Graph.ViewOptions, Graph.AxisRangeOptions, options));
+            if (edited.TickFontSize is { } newFontSize)
+            {
+                var currentFonts = updated.AppearanceOptions.FontSizes ?? GraphFontSizes.Default;
+                var updatedFonts = currentFonts.WithElement(tickFontElement, newFontSize).NormalizedOrNull();
+                updated = updated.WithAppearance(updated.AppearanceOptions with { FontSizes = updatedFonts });
+            }
+
+            Graph = updated;
             GraphChanged?.Invoke(this, EventArgs.Empty);
             return true;
         }
@@ -140,8 +161,8 @@ public sealed class GraphAxesEditController
         && GraphAxisTickBuilder.Problems(Graph.BaseFrame, Graph.Definition, ranges, ticks).Count == 0;
 }
 
-// What the Edit Scale dialog confirms for its axis (Task #054): its range and its ticks.
-public sealed record GraphAxisScaleEdit(GraphAxisRangeOption Range, GraphAxisTickOption Ticks);
+// What the Edit Scale dialog confirms for its axis (Task #054): its range, ticks, and optional tick font size.
+public sealed record GraphAxisScaleEdit(GraphAxisRangeOption Range, GraphAxisTickOption Ticks, float? TickFontSize = null);
 
 // The Edit Axes dialog of a drawn graph. Returns the ranges the user confirmed - which the axis range rules accept, which
 // fit the graph's automatic ranges and over which the axes' ticks can be drawn - or null when the edit was cancelled.
@@ -168,4 +189,13 @@ public interface IGraphAxisScaleDialog
         GraphAxisRangeOptions currentRanges,
         GraphAxisTickOptions currentTicks,
         GraphRenderModel autoFrame);
+
+    Task<GraphAxisScaleEdit?> EditWithFontAsync(
+        GraphTypeDefinition definition,
+        GraphAxisField axis,
+        GraphAxisRangeOptions currentRanges,
+        GraphAxisTickOptions currentTicks,
+        GraphRenderModel autoFrame,
+        float? currentTickFontSize) =>
+        EditAsync(definition, axis, currentRanges, currentTicks, autoFrame);
 }

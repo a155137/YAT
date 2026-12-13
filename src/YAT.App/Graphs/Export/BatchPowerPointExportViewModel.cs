@@ -417,7 +417,16 @@ public sealed partial class BatchPowerPointExportViewModel : ObservableObject
         var resolvedTheme = targetBase with
         {
             SeriesPalette = snapshot.Theme.SeriesPalette,
-            ShowGrid = snapshot.Theme.ShowGrid
+            ShowGrid = snapshot.Theme.ShowGrid,
+            TitleFontSize = snapshot.Theme.TitleFontSize,
+            XAxisTitleFontSize = snapshot.Theme.XAxisTitleFontSize,
+            YAxisTitleFontSize = snapshot.Theme.YAxisTitleFontSize,
+            XTickLabelFontSize = snapshot.Theme.XTickLabelFontSize,
+            YTickLabelFontSize = snapshot.Theme.YTickLabelFontSize,
+            LegendFontSize = snapshot.Theme.LegendFontSize,
+            StatisticsFontSize = snapshot.Theme.StatisticsFontSize,
+            PanelTitleFontSize = snapshot.Theme.PanelTitleFontSize,
+            ReferenceLineLabelFontSize = snapshot.Theme.ReferenceLineLabelFontSize
         };
         return new GraphExportSnapshot(snapshot.Frame, snapshot.Plot, resolvedTheme) { Panels = snapshot.Panels };
     }

@@ -14,15 +14,20 @@ namespace YAT.app.Graphs;
 public sealed class GraphAppearanceEditController
 {
     private readonly IGraphAppearanceDialog _dialog;
+    private readonly IGraphFontSizeDialog? _fontDialog;
     private bool _editing;
 
-    public GraphAppearanceEditController(GraphPresentationState graph, IGraphAppearanceDialog dialog)
+    public GraphAppearanceEditController(
+        GraphPresentationState graph,
+        IGraphAppearanceDialog dialog,
+        IGraphFontSizeDialog? fontDialog = null)
     {
         ArgumentNullException.ThrowIfNull(graph);
         ArgumentNullException.ThrowIfNull(dialog);
 
         Graph = graph;
         _dialog = dialog;
+        _fontDialog = fontDialog;
     }
 
     // The graph as it is shown now.
@@ -62,6 +67,41 @@ public sealed class GraphAppearanceEditController
         }
     }
 
+    public async Task<bool> EditFontSizeAsync(GraphFontElement element)
+    {
+        if (_editing || !CanEdit || _fontDialog is null)
+        {
+            return false;
+        }
+
+        _editing = true;
+        try
+        {
+            var currentFonts = Graph.AppearanceOptions.FontSizes ?? GraphFontSizes.Default;
+            var currentSize = currentFonts.GetEffectiveSize(element);
+            var edited = await _fontDialog.EditAsync(Graph.Definition, element, currentSize);
+            if (edited is not { } size || !GraphFontSizes.IsValidSize(size))
+            {
+                return false;
+            }
+
+            var updatedFonts = currentFonts.WithElement(element, size).NormalizedOrNull();
+            var updatedAppearance = Graph.AppearanceOptions with { FontSizes = updatedFonts };
+            if (!updatedAppearance.IsValid)
+            {
+                return false;
+            }
+
+            Graph = Graph.WithAppearance(updatedAppearance);
+            GraphChanged?.Invoke(this, EventArgs.Empty);
+            return true;
+        }
+        finally
+        {
+            _editing = false;
+        }
+    }
+
     // The graph as it is shown now, after something else changed it (its labels, axis ranges, legend or statistics,
     // edited on their own).
     public void Show(GraphPresentationState graph)
@@ -76,4 +116,9 @@ public sealed class GraphAppearanceEditController
 public interface IGraphAppearanceDialog
 {
     Task<GraphAppearanceOptions?> EditAsync(GraphTypeDefinition definition, GraphAppearanceOptions current);
+}
+
+public interface IGraphFontSizeDialog
+{
+    Task<float?> EditAsync(GraphTypeDefinition definition, GraphFontElement element, float currentSize);
 }

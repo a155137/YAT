@@ -127,6 +127,47 @@ internal sealed class GraphCanvas : Control
         return GraphLabelHitTest.Find(labels, At(point));
     }
 
+    internal GraphFontElement? FontElementAt(Point point)
+    {
+        if (Model is not { } model)
+        {
+            return null;
+        }
+
+        var skPoint = At(point);
+        var theme = CurrentTheme;
+        var outerFrame = Panels is { Count: > 0 } ? GraphPanelLayout.OuterFrame(model) : model;
+        var sidebar = SkiaGraphRenderer.SidebarLayout(outerFrame, Whole, theme, SidebarState);
+        if ((sidebar.Legend?.ToggleBounds is { } legendToggle && legendToggle.Contains(skPoint))
+            || (sidebar.Statistics?.ToggleBounds is { } statsToggle && statsToggle.Contains(skPoint)))
+        {
+            return null;
+        }
+
+        if (Panels is { Count: > 0 })
+        {
+            if (PanelAt(point) is { } panel)
+            {
+                var panelTheme = GraphPanelLayout.PanelTheme(theme);
+                var panelHit = GraphTextElementHitTest.Find(
+                    SkiaGraphRenderer.TextElementGeometry(panel.Frame, panel.Bounds, panelTheme, isPanel: true),
+                    skPoint);
+                if (panelHit is not null)
+                {
+                    return panelHit;
+                }
+            }
+
+            return GraphTextElementHitTest.Find(
+                SkiaGraphRenderer.TextElementGeometry(outerFrame, Whole, theme, isPanel: false),
+                skPoint);
+        }
+
+        return GraphTextElementHitTest.Find(
+            SkiaGraphRenderer.TextElementGeometry(model, Whole, theme, isPanel: false),
+            skPoint);
+    }
+
     // The axis of the graph at a point of this control, or null (Task #052): laid out exactly as it is drawn at this
     // control's size in its theme (see GraphAxisHitTest) - in a graph in panels, the axis of the panel under the point.
     // Whether that axis can be edited is the graph type's business.

@@ -12,6 +12,8 @@ namespace YAT.app.ViewModels;
 // back loses nothing; a label left on Auto or Hidden goes into the options without text.
 public sealed partial class GraphLabelsEditorViewModel : ObservableObject
 {
+    private readonly GraphLabelField? _fontFocus;
+
     // Every label on Auto with nothing typed: how a new setup starts.
     public GraphLabelsEditorViewModel()
         : this(GraphLabelOptions.Default)
@@ -19,16 +21,25 @@ public sealed partial class GraphLabelsEditorViewModel : ObservableObject
     }
 
     // The labels as they are now, ready to be changed: a Custom label shows its text as it is drawn.
-    public GraphLabelsEditorViewModel(GraphLabelOptions options)
+    public GraphLabelsEditorViewModel(
+        GraphLabelOptions options,
+        GraphLabelField? fontFocus = null,
+        float? initialFontSize = null)
     {
         ArgumentNullException.ThrowIfNull(options);
 
+        _fontFocus = fontFocus;
         SelectedGraphTitleMode = Choice(options.Title.Mode);
         SelectedXAxisTitleMode = Choice(options.XAxisTitle.Mode);
         SelectedYAxisTitleMode = Choice(options.YAxisTitle.Mode);
         GraphTitleText = TextOf(options.Title);
         XAxisTitleText = TextOf(options.XAxisTitle);
         YAxisTitleText = TextOf(options.YAxisTitle);
+        if (fontFocus is { } field)
+        {
+            var defaultSize = GraphFontSizes.Default.GetEffectiveSize(ToFontElement(field));
+            FontSize = (decimal)(initialFontSize ?? defaultSize);
+        }
     }
 
     // Where each label can come from, in the order the editor offers them; the first is the default.
@@ -60,8 +71,24 @@ public sealed partial class GraphLabelsEditorViewModel : ObservableObject
     public partial string XAxisTitleText { get; set; }
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(Options), nameof(IsValid))]
+    [NotifyPropertyChangedFor(nameof(Options), nameof(IsValid), nameof(Errors))]
     public partial string YAxisTitleText { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsValid), nameof(Errors), nameof(FontSizeValue))]
+    public partial decimal? FontSize { get; set; }
+
+    public bool HasFontSize => _fontFocus is not null;
+
+    public string FontSizeLabel => _fontFocus switch
+    {
+        GraphLabelField.XAxisTitle => "X axis title font size (6–48)",
+        GraphLabelField.YAxisTitle => "Y axis title font size (6–48)",
+        _ => "Graph title font size (6–48)"
+    };
+
+    public float? FontSizeValue =>
+        HasFontSize && FontSize is { } v && GraphFontSizes.IsValidSize((float)v) ? (float)v : null;
 
     public bool IsGraphTitleTextEnabled => SelectedGraphTitleMode?.Value == GraphLabelMode.Custom;
 
@@ -77,9 +104,28 @@ public sealed partial class GraphLabelsEditorViewModel : ObservableObject
         Label(SelectedYAxisTitleMode, YAxisTitleText));
 
     // What is wrong with the labels, in field order; empty when they can be used.
-    public IReadOnlyList<GraphValidationError> Errors => GraphConfigurationValidator.LabelErrors(Options);
+    public IReadOnlyList<GraphValidationError> Errors
+    {
+        get
+        {
+            var errors = GraphConfigurationValidator.LabelErrors(Options).ToList();
+            if (HasFontSize && FontSizeValue is null)
+            {
+                errors.Add(new GraphValidationError(GraphValidationReason.AppearanceFontSizeInvalid));
+            }
+
+            return errors;
+        }
+    }
 
     public bool IsValid => Errors.Count == 0;
+
+    internal static GraphFontElement ToFontElement(GraphLabelField field) => field switch
+    {
+        GraphLabelField.XAxisTitle => GraphFontElement.XAxisTitle,
+        GraphLabelField.YAxisTitle => GraphFontElement.YAxisTitle,
+        _ => GraphFontElement.Title
+    };
 
     // Editing the title the user picked on the graph: a title on Auto becomes Custom with the text the graph shows, so
     // what is typed replaces it; a Custom title stays as it is. Only a title the graph shows can be picked, so a Hidden

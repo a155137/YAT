@@ -43,13 +43,29 @@ public sealed class GraphLabelEditController
         try
         {
             var shown = focus is { } field ? ShownText(Graph.Frame, field) : null;
-            var edited = await _dialog.EditAsync(Graph.Definition, Graph.LabelOptions, focus, shown);
-            if (edited is null || GraphConfigurationValidator.LabelErrors(edited).Count > 0)
+            var currentFontSize = focus is { } f
+                ? (Graph.AppearanceOptions.FontSizes ?? GraphFontSizes.Default).GetEffectiveSize(ToFontElement(f))
+                : (float?)null;
+            var edited = await _dialog.EditWithFontAsync(Graph.Definition, Graph.LabelOptions, focus, shown, currentFontSize);
+            if (edited is null || GraphConfigurationValidator.LabelErrors(edited.Labels).Count > 0)
             {
                 return false;
             }
 
-            Graph = Graph.WithLabels(edited);
+            if (edited.FontSize is { } fontSize && !GraphFontSizes.IsValidSize(fontSize))
+            {
+                return false;
+            }
+
+            var updated = Graph.WithLabels(edited.Labels);
+            if (focus is { } targetField && edited.FontSize is { } newFontSize)
+            {
+                var currentFonts = updated.AppearanceOptions.FontSizes ?? GraphFontSizes.Default;
+                var updatedFonts = currentFonts.WithElement(ToFontElement(targetField), newFontSize).NormalizedOrNull();
+                updated = updated.WithAppearance(updated.AppearanceOptions with { FontSizes = updatedFonts });
+            }
+
+            Graph = updated;
             GraphChanged?.Invoke(this, EventArgs.Empty);
             return true;
         }
@@ -78,7 +94,15 @@ public sealed class GraphLabelEditController
             _ => frame.Title
         };
     }
+    private static GraphFontElement ToFontElement(GraphLabelField field) => field switch
+    {
+        GraphLabelField.XAxisTitle => GraphFontElement.XAxisTitle,
+        GraphLabelField.YAxisTitle => GraphFontElement.YAxisTitle,
+        _ => GraphFontElement.Title
+    };
 }
+
+public sealed record GraphLabelsEdit(GraphLabelOptions Labels, float? FontSize = null);
 
 // The Edit Labels dialog of a drawn graph. Returns the labels the user confirmed - which the label rules accept - or
 // null when the edit was cancelled. focus is the title the user picked on the graph, and shownText the text it shows;
@@ -90,4 +114,15 @@ public interface IGraphLabelsDialog
         GraphLabelOptions current,
         GraphLabelField? focus,
         string? shownText);
+
+    async Task<GraphLabelsEdit?> EditWithFontAsync(
+        GraphTypeDefinition definition,
+        GraphLabelOptions current,
+        GraphLabelField? focus,
+        string? shownText,
+        float? currentFontSize)
+    {
+        var labels = await EditAsync(definition, current, focus, shownText);
+        return labels is null ? null : new GraphLabelsEdit(labels);
+    }
 }

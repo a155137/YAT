@@ -38,13 +38,15 @@ public sealed partial class GraphAxisScaleEditorViewModel : ObservableObject
     private readonly GraphTypeDefinition _definition;
     private readonly GraphAxisRangeOptions _current;
     private readonly GraphRenderModel _autoFrame;
+    private readonly bool _hasTickFontSize;
 
     public GraphAxisScaleEditorViewModel(
         GraphTypeDefinition definition,
         GraphAxisField axis,
         GraphAxisRangeOptions current,
         GraphRenderModel autoFrame,
-        GraphAxisTickOptions? currentTicks = null)
+        GraphAxisTickOptions? currentTicks = null,
+        float? initialTickFontSize = null)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(current);
@@ -58,6 +60,11 @@ public sealed partial class GraphAxisScaleEditorViewModel : ObservableObject
         _current = current;
         _autoFrame = autoFrame;
         Axis = axis;
+        _hasTickFontSize = initialTickFontSize is not null;
+        if (initialTickFontSize is { } fontSize)
+        {
+            TickFontSize = (decimal)fontSize;
+        }
 
         var (minimum, maximum) = GraphAxisViewportBuilder.AutoRange(axis == GraphAxisField.X ? autoFrame.XAxis : autoFrame.YAxis);
         AutoMinimumText = AnalysisNumberFormat.Statistic(minimum);
@@ -128,6 +135,15 @@ public sealed partial class GraphAxisScaleEditorViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(TickOption), nameof(Edit), nameof(ValidationMessage), nameof(IsValid), nameof(TickNotice))]
     public partial string ValuesText { get; set; }
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Edit), nameof(ValidationMessage), nameof(IsValid), nameof(TickFontSizeValue))]
+    public partial decimal? TickFontSize { get; set; }
+
+    public bool HasTickFontSize => _hasTickFontSize;
+
+    public float? TickFontSizeValue =>
+        _hasTickFontSize && TickFontSize is { } v && GraphFontSizes.IsValidSize((float)v) ? (float)v : null;
+
     // The three tick choices as the dialog's radio buttons set them.
     public bool TicksAreAuto
     {
@@ -163,7 +179,7 @@ public sealed partial class GraphAxisScaleEditorViewModel : ObservableObject
     };
 
     // What OK confirms: the axis's range and its ticks. Null while either cannot be used.
-    public GraphAxisScaleEdit? Edit => IsValid && TickOption is { } ticks ? new GraphAxisScaleEdit(Option, ticks) : null;
+    public GraphAxisScaleEdit? Edit => IsValid && TickOption is { } ticks ? new GraphAxisScaleEdit(Option, ticks, TickFontSizeValue) : null;
 
     // A field that is not Auto must hold a number; then the rules of #043 for the range.
     public IReadOnlyList<GraphValidationError> Errors
@@ -198,6 +214,13 @@ public sealed partial class GraphAxisScaleEditorViewModel : ObservableObject
             if (TickParseError() is { } parseError)
             {
                 return parseError;
+            }
+
+            if (_hasTickFontSize && TickFontSizeValue is null)
+            {
+                return GraphValidationMessages.For(
+                    new GraphValidationError(GraphValidationReason.AppearanceFontSizeInvalid),
+                    _definition);
             }
 
             return TickOption is { } ticks && ShownAxis(Options) is { } axis

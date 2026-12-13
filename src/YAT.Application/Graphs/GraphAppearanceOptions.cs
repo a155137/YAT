@@ -77,6 +77,19 @@ public enum GraphGridMode
 }
 
 // How a graph looks (Task #046): the colours of its series, whether and in which colour its grid is drawn, and the
+public enum GraphFontElement
+{
+    Title,
+    XAxisTitle,
+    YAxisTitle,
+    XTickLabel,
+    YTickLabel,
+    Legend,
+    Statistics,
+    PanelTitle,
+    ReferenceLineLabel
+}
+
 // Independent font sizes for a graph's text elements. Null properties fall back to the theme's factory defaults.
 public sealed record GraphFontSizes(
     float? Title = null,
@@ -152,6 +165,34 @@ public sealed record GraphFontSizes(
 
     private static float? NormalizeOne(float? value, float factoryDefault) =>
         value is { } v && MathF.Abs(v - factoryDefault) < 1e-4f ? null : value;
+
+    public float GetEffectiveSize(GraphFontElement element) => element switch
+    {
+        GraphFontElement.Title => Title ?? DefaultTitle,
+        GraphFontElement.XAxisTitle => XAxisTitle ?? DefaultXAxisTitle,
+        GraphFontElement.YAxisTitle => YAxisTitle ?? DefaultYAxisTitle,
+        GraphFontElement.XTickLabel => XTickLabel ?? DefaultXTickLabel,
+        GraphFontElement.YTickLabel => YTickLabel ?? DefaultYTickLabel,
+        GraphFontElement.Legend => Legend ?? DefaultLegend,
+        GraphFontElement.Statistics => Statistics ?? DefaultStatistics,
+        GraphFontElement.PanelTitle => PanelTitle ?? DefaultPanelTitle,
+        GraphFontElement.ReferenceLineLabel => ReferenceLineLabel ?? DefaultReferenceLineLabel,
+        _ => throw new ArgumentOutOfRangeException(nameof(element))
+    };
+
+    public GraphFontSizes WithElement(GraphFontElement element, float? size) => element switch
+    {
+        GraphFontElement.Title => this with { Title = size },
+        GraphFontElement.XAxisTitle => this with { XAxisTitle = size },
+        GraphFontElement.YAxisTitle => this with { YAxisTitle = size },
+        GraphFontElement.XTickLabel => this with { XTickLabel = size },
+        GraphFontElement.YTickLabel => this with { YTickLabel = size },
+        GraphFontElement.Legend => this with { Legend = size },
+        GraphFontElement.Statistics => this with { Statistics = size },
+        GraphFontElement.PanelTitle => this with { PanelTitle = size },
+        GraphFontElement.ReferenceLineLabel => this with { ReferenceLineLabel = size },
+        _ => throw new ArgumentOutOfRangeException(nameof(element))
+    };
 }
 
 // colours behind its plot and around it. Part of the graph's configuration, and a setting of the graph itself, which a

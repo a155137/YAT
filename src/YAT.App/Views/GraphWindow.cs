@@ -117,7 +117,10 @@ internal sealed class GraphWindow : Window
         _legend.GraphChanged += (_, _) => Show(_legend.Graph);
         _statistics = new GraphStatisticsEditController(graph, new AvaloniaGraphStatisticsDialog(this));
         _statistics.GraphChanged += (_, _) => Show(_statistics.Graph);
-        _appearance = new GraphAppearanceEditController(graph, new AvaloniaGraphAppearanceDialog(this, palettes));
+        _appearance = new GraphAppearanceEditController(
+            graph,
+            new AvaloniaGraphAppearanceDialog(this, palettes),
+            new AvaloniaGraphFontSizeDialog(this));
         _appearance.GraphChanged += (_, _) => Show(_appearance.Graph);
 
         // A box plot's own options change the plot it is drawn by, not the presented graph (Task #047).
@@ -283,12 +286,6 @@ internal sealed class GraphWindow : Window
     {
         EndPan();
         var point = e.GetPosition(_canvas);
-        if (_canvas.InSidebar(point))
-        {
-            e.Handled = true;
-            return;
-        }
-
         var label = _canvas.LabelAt(point);
         var axis = label is null ? _canvas.AxisAt(point) : null;
         switch (DoubleClickTarget(label, axis, _axes.Graph.Definition))
@@ -302,7 +299,12 @@ internal sealed class GraphWindow : Window
                 await _axes.EditScaleAsync(picked);
                 break;
             default:
-                if (_canvas.InPlot(point))
+                if (_canvas.FontElementAt(point) is { } fontElement)
+                {
+                    e.Handled = true;
+                    await _appearance.EditFontSizeAsync(fontElement);
+                }
+                else if (_canvas.InPlot(point))
                 {
                     e.Handled = true;
                     _view.Reset();

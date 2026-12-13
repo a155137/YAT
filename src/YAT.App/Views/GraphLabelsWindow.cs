@@ -45,7 +45,7 @@ internal sealed class GraphLabelsWindow : Window
         {
             if (labels.IsValid)
             {
-                Close(labels.Options);
+                Close(new GraphLabelsEdit(labels.Options, labels.FontSizeValue));
             }
         };
 
@@ -75,23 +75,54 @@ internal sealed class GraphLabelsWindow : Window
         ShowValidity();
 
         var editor = GraphLabelsEditor.Create(labels);
+        var contentChildren = new Controls
+        {
+            editor
+        };
+
+        if (labels.HasFontSize)
+        {
+            var fontBox = new NumericUpDown
+            {
+                Name = "LabelFontSizeInput",
+                Minimum = (decimal)GraphFontSizes.MinimumSize,
+                Maximum = (decimal)GraphFontSizes.MaximumSize,
+                Increment = (decimal)GraphFontSizes.Step,
+                FormatString = "0.#",
+                Width = 120
+            };
+            fontBox.Bind(
+                NumericUpDown.ValueProperty,
+                new Avalonia.Data.Binding(nameof(GraphLabelsEditorViewModel.FontSize)) { Source = labels, Mode = Avalonia.Data.BindingMode.TwoWay });
+            contentChildren.Add(new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    new TextBlock { Text = labels.FontSizeLabel, VerticalAlignment = VerticalAlignment.Center },
+                    fontBox
+                }
+            });
+        }
+
+        contentChildren.Add(validation);
+        contentChildren.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Children = { confirm, cancel }
+        });
+
         Content = new StackPanel
         {
             Margin = new Thickness(20, 18),
             Spacing = 14,
-            Children =
-            {
-                editor,
-                validation,
-                new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 8,
-                    HorizontalAlignment = HorizontalAlignment.Right,
-                    Children = { confirm, cancel }
-                }
-            }
+            Children = { }
         };
+        ((StackPanel)Content).Children.AddRange(contentChildren);
 
         // Once the dialog is on screen and laid out: into the picked title's text, all of it selected, or onto the
         // first row's mode when no title was picked.
@@ -114,12 +145,19 @@ internal sealed class GraphLabelsWindow : Window
     }
 
     // Shows the dialog over its graph window and returns the confirmed labels, or null when it was cancelled.
-    public static Task<GraphLabelOptions?> ShowAsync(
+    public static async Task<GraphLabelOptions?> ShowAsync(
         Window owner,
         GraphLabelsEditorViewModel labels,
         GraphTypeDefinition definition,
         GraphLabelField? focus) =>
-        new GraphLabelsWindow(labels, definition, focus).ShowDialog<GraphLabelOptions?>(owner);
+        (await ShowWithFontAsync(owner, labels, definition, focus))?.Labels;
+
+    public static Task<GraphLabelsEdit?> ShowWithFontAsync(
+        Window owner,
+        GraphLabelsEditorViewModel labels,
+        GraphTypeDefinition definition,
+        GraphLabelField? focus) =>
+        new GraphLabelsWindow(labels, definition, focus).ShowDialog<GraphLabelsEdit?>(owner);
 }
 
 // The Edit Labels dialog of one graph window, owned by it.
@@ -133,18 +171,26 @@ internal sealed class AvaloniaGraphLabelsDialog : IGraphLabelsDialog
         _owner = owner;
     }
 
-    public Task<GraphLabelOptions?> EditAsync(
+    public async Task<GraphLabelOptions?> EditAsync(
         GraphTypeDefinition definition,
         GraphLabelOptions current,
         GraphLabelField? focus,
-        string? shownText)
+        string? shownText) =>
+        (await EditWithFontAsync(definition, current, focus, shownText, null))?.Labels;
+
+    public Task<GraphLabelsEdit?> EditWithFontAsync(
+        GraphTypeDefinition definition,
+        GraphLabelOptions current,
+        GraphLabelField? focus,
+        string? shownText,
+        float? currentFontSize)
     {
-        var labels = new GraphLabelsEditorViewModel(current);
+        var labels = new GraphLabelsEditorViewModel(current, focus, currentFontSize);
         if (focus is { } field)
         {
             labels.BeginEditing(field, shownText);
         }
 
-        return GraphLabelsWindow.ShowAsync(_owner, labels, definition, focus);
+        return GraphLabelsWindow.ShowWithFontAsync(_owner, labels, definition, focus);
     }
 }

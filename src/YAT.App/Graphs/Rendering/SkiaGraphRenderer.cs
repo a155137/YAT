@@ -514,6 +514,133 @@ public sealed class SkiaGraphRenderer
         return labels;
     }
 
+    internal static IReadOnlyList<GraphTextElementGeometry> TextElementGeometry(
+        GraphRenderModel model,
+        SKRect bounds,
+        GraphTheme theme,
+        bool isPanel = false)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(theme);
+
+        if (!IsFinite(bounds) || bounds.Width <= 0 || bounds.Height <= 0)
+        {
+            return [];
+        }
+
+        using var fonts = new RenderFonts(theme);
+        var layout = Arrange(bounds, model, fonts, out var metrics);
+        if (!layout.HasPlotArea)
+        {
+            return [];
+        }
+
+        var transform = new GraphCoordinateTransform(model.XAxis.Range, model.YAxis.Range, layout.PlotArea);
+        var elements = new List<GraphTextElementGeometry>();
+
+        if (!string.IsNullOrWhiteSpace(model.Title))
+        {
+            var width = GraphTextFallback.MeasureText(fonts.Title, model.Title);
+            var box = Box(TitleCenter(layout), width, LineHeight(fonts.Title));
+            elements.Add(new GraphTextElementGeometry(isPanel ? GraphFontElement.PanelTitle : GraphFontElement.Title, box));
+        }
+
+        if (!string.IsNullOrWhiteSpace(model.XAxis.Title))
+        {
+            var width = GraphTextFallback.MeasureText(fonts.XAxisTitle, model.XAxis.Title);
+            var box = Box(XAxisTitleCenter(layout, fonts.XAxisTitle), width, LineHeight(fonts.XAxisTitle));
+            elements.Add(new GraphTextElementGeometry(GraphFontElement.XAxisTitle, box));
+        }
+
+        if (!string.IsNullOrWhiteSpace(model.YAxis.Title))
+        {
+            var width = GraphTextFallback.MeasureText(fonts.YAxisTitle, model.YAxis.Title);
+            var box = Box(YAxisTitleCenter(layout, fonts.YAxisTitle), LineHeight(fonts.YAxisTitle), width);
+            elements.Add(new GraphTextElementGeometry(GraphFontElement.YAxisTitle, box));
+        }
+
+        var xTicks = GraphCategoryLabels.Shown(
+            model.XAxis,
+            value => (float)transform.ToScreenX(value),
+            label => GraphTextFallback.MeasureText(fonts.XTick, CategoryLabel(label, fonts.XTick, metrics)),
+            theme.EffectiveXTickLabelFontSize / 2);
+        var xTickTop = layout.PlotArea.Bottom + metrics.TickLength + metrics.Gap;
+        var xTickHeight = LineHeight(fonts.XTick);
+        foreach (var tick in xTicks)
+        {
+            var x = (float)transform.ToScreenX(tick.Value);
+            if (!IsVisible(x, layout.PlotArea.Left, layout.PlotArea.Right))
+            {
+                continue;
+            }
+
+            var w = GraphTextFallback.MeasureText(fonts.XTick, CategoryLabel(tick.Label, fonts.XTick, metrics));
+            elements.Add(new GraphTextElementGeometry(
+                GraphFontElement.XTickLabel,
+                new SKRect(x - (w / 2f), xTickTop, x + (w / 2f), xTickTop + xTickHeight)));
+        }
+
+        var yTicks = ShownYTicks(model.YAxis, layout, transform, fonts.YTick);
+        var yTickRight = layout.PlotArea.Left - metrics.TickLength - metrics.Gap;
+        var yTickHeight = LineHeight(fonts.YTick);
+        foreach (var tick in yTicks)
+        {
+            var y = (float)transform.ToScreenY(tick.Value);
+            if (!IsVisible(y, layout.PlotArea.Top, layout.PlotArea.Bottom))
+            {
+                continue;
+            }
+
+            var w = GraphTextFallback.MeasureText(fonts.YTick, tick.Label);
+            elements.Add(new GraphTextElementGeometry(
+                GraphFontElement.YTickLabel,
+                new SKRect(yTickRight - w, y - (yTickHeight / 2f), yTickRight, y + (yTickHeight / 2f))));
+        }
+
+        if (model.ReferenceLines.Count > 0)
+        {
+            var refLineHeight = LineHeight(fonts.ReferenceLabel);
+            var band = layout.ReferenceLabelArea;
+            if (!band.IsEmpty)
+            {
+                foreach (var label in PlaceReferenceLabels(model, layout.PlotArea, fonts.ReferenceLabel))
+                {
+                    var bottom = band.Bottom - ReferenceLabelBottomGap - (label.Row * (refLineHeight + ReferenceLabelRowSpacing));
+                    elements.Add(new GraphTextElementGeometry(
+                        GraphFontElement.ReferenceLineLabel,
+                        new SKRect(label.Left, bottom - refLineHeight, label.Left + label.Width, bottom)));
+                }
+            }
+
+            var plotArea = layout.PlotArea;
+            foreach (var line in model.ReferenceLines.Where(line => line.Axis == GraphReferenceAxis.Y && !string.IsNullOrEmpty(line.Label)))
+            {
+                var y = (float)transform.ToScreenY(line.Value);
+                if (IsVisible(y, plotArea.Top, plotArea.Bottom))
+                {
+                    var w = GraphTextFallback.MeasureText(fonts.ReferenceLabel, line.Label);
+                    var right = plotArea.Right - ReferenceLabelGap;
+                    var bottom = y - ReferenceLabelBottomGap;
+                    elements.Add(new GraphTextElementGeometry(
+                        GraphFontElement.ReferenceLineLabel,
+                        new SKRect(right - w, bottom - refLineHeight, right, bottom)));
+                }
+            }
+        }
+
+        if (model.Legend is not null && !layout.LegendArea.IsEmpty)
+        {
+            elements.Add(new GraphTextElementGeometry(GraphFontElement.Legend, layout.LegendArea));
+        }
+
+        if (model.StatisticsPanel is not null && !layout.StatisticsPanelArea.IsEmpty)
+        {
+            elements.Add(new GraphTextElementGeometry(GraphFontElement.Statistics, layout.StatisticsPanelArea));
+        }
+
+        return elements;
+    }
+
     // The axes this model shows on a canvas this size as they can be picked (Task #052), from the very layout Render
     // draws them with: each axis's area of the layout and the plot edge its line is drawn on, X's area reaching on to
     // the right by the half tick label the last X tick overhangs the plot with - but never into the legend or the

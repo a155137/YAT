@@ -101,32 +101,63 @@ internal sealed class GraphAxisScaleWindow : Window
         AddTickRow(ticks, 1, scale, "Interval", nameof(GraphAxisScaleEditorViewModel.TicksAreInterval), nameof(GraphAxisScaleEditorViewModel.IntervalText), 130);
         AddTickRow(ticks, 2, scale, "Custom", nameof(GraphAxisScaleEditorViewModel.TicksAreCustom), nameof(GraphAxisScaleEditorViewModel.ValuesText), 260);
 
-        Content = new StackPanel
+        var children = new Controls
         {
-            Margin = new Thickness(20, 18),
-            Spacing = 14,
+            new TextBlock { Name = "AxisLabel", Text = scale.AxisLabel, FontWeight = FontWeight.SemiBold },
+            Section("Range"),
+            grid,
+            Section("Ticks"),
+            ticks
+        };
+
+        if (scale.HasTickFontSize)
+        {
+            var fontBox = new NumericUpDown
+            {
+                Name = "TickFontSizeInput",
+                Minimum = (decimal)GraphFontSizes.MinimumSize,
+                Maximum = (decimal)GraphFontSizes.MaximumSize,
+                Increment = (decimal)GraphFontSizes.Step,
+                FormatString = "0.#",
+                Width = 120
+            };
+            fontBox.Bind(
+                NumericUpDown.ValueProperty,
+                new Binding(nameof(GraphAxisScaleEditorViewModel.TickFontSize)) { Source = scale, Mode = BindingMode.TwoWay });
+            children.Add(new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    new TextBlock { Text = $"Tick font size ({GraphFontSizes.MinimumSize}–{GraphFontSizes.MaximumSize})", VerticalAlignment = VerticalAlignment.Center },
+                    fontBox
+                }
+            });
+        }
+
+        children.Add(notice);
+        children.Add(validation);
+        children.Add(new DockPanel
+        {
+            LastChildFill = false,
             Children =
             {
-                new TextBlock { Name = "AxisLabel", Text = scale.AxisLabel, FontWeight = FontWeight.SemiBold },
-                Section("Range"),
-                grid,
-                Section("Ticks"),
-                ticks,
-                notice,
-                validation,
-                new DockPanel
-                {
-                    LastChildFill = false,
-                    Children =
-                    {
-                        Docked(reset, Dock.Left),
-                        Docked(
-                            new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(24, 0, 0, 0), Children = { cancel, confirm } },
-                            Dock.Right)
-                    }
-                }
+                Docked(reset, Dock.Left),
+                Docked(
+                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(24, 0, 0, 0), Children = { cancel, confirm } },
+                    Dock.Right)
             }
+        });
+
+        var rootPanel = new StackPanel
+        {
+            Margin = new Thickness(20, 18),
+            Spacing = 14
         };
+        rootPanel.Children.AddRange(children);
+        Content = rootPanel;
 
         Opened += (_, _) => Dispatcher.UIThread.Post(() => confirm.Focus(), DispatcherPriority.Loaded);
     }
@@ -235,5 +266,14 @@ internal sealed class AvaloniaGraphAxisScaleDialog : IGraphAxisScaleDialog
         GraphAxisRangeOptions currentRanges,
         GraphAxisTickOptions currentTicks,
         GraphRenderModel autoFrame) =>
-        GraphAxisScaleWindow.ShowAsync(_owner, new GraphAxisScaleEditorViewModel(definition, axis, currentRanges, autoFrame, currentTicks));
+        EditWithFontAsync(definition, axis, currentRanges, currentTicks, autoFrame, null);
+
+    public Task<GraphAxisScaleEdit?> EditWithFontAsync(
+        GraphTypeDefinition definition,
+        GraphAxisField axis,
+        GraphAxisRangeOptions currentRanges,
+        GraphAxisTickOptions currentTicks,
+        GraphRenderModel autoFrame,
+        float? currentTickFontSize) =>
+        GraphAxisScaleWindow.ShowAsync(_owner, new GraphAxisScaleEditorViewModel(definition, axis, currentRanges, autoFrame, currentTicks, currentTickFontSize));
 }
