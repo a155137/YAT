@@ -46,16 +46,14 @@ public sealed class SkiaGraphRenderer
             return;
         }
 
-        using var titleFont = Font(theme.TitleFontSize);
-        using var axisTitleFont = Font(theme.AxisTitleFontSize);
-        using var tickFont = Font(theme.TickLabelFontSize);
+        using var fonts = new RenderFonts(theme);
         using var fill = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill };
         using var stroke = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke };
 
         fill.Color = theme.Background;
         canvas.DrawRect(bounds, fill);
 
-        var layout = Arrange(bounds, model, titleFont, axisTitleFont, tickFont, out var metrics);
+        var layout = Arrange(bounds, model, fonts, out var metrics);
         if (!layout.HasPlotArea)
         {
             // Too small for a usable plot: the background alone, rather than axes drawn over each other.
@@ -71,27 +69,27 @@ public sealed class SkiaGraphRenderer
         var xTicks = GraphCategoryLabels.Shown(
             model.XAxis,
             value => (float)transform.ToScreenX(value),
-            label => GraphTextFallback.MeasureText(tickFont, CategoryLabel(label, tickFont, metrics)),
-            theme.TickLabelFontSize / 2);
-        var yTicks = ShownYTicks(model.YAxis, layout, transform, tickFont);
+            label => GraphTextFallback.MeasureText(fonts.XTick, CategoryLabel(label, fonts.XTick, metrics)),
+            theme.EffectiveXTickLabelFontSize / 2);
+        var yTicks = ShownYTicks(model.YAxis, layout, transform, fonts.YTick);
 
         DrawGrid(canvas, xTicks, yTicks, layout, transform, theme, stroke);
         DrawPlot(canvas, layout, transform, theme, plot);
         DrawReferenceLines(canvas, model, layout, transform, theme);
         DrawAxisLines(canvas, layout, theme, stroke);
-        DrawTicks(canvas, xTicks, yTicks, layout, metrics, transform, theme, stroke, fill, tickFont);
-        DrawAxisTitles(canvas, model, layout, theme, fill, axisTitleFont);
-        DrawTitle(canvas, model, layout, theme, fill, titleFont);
-        DrawReferenceLabels(canvas, model, layout, transform, theme, fill, tickFont);
-        var legendMetrics = DrawLegend(canvas, model, layout, theme, fill, stroke, tickFont, sidebarState);
-        var statsMetrics = DrawStatisticsPanel(canvas, model, layout, theme, fill, stroke, tickFont, sidebarState);
+        DrawTicks(canvas, xTicks, yTicks, layout, metrics, transform, theme, stroke, fill, fonts.XTick, fonts.YTick);
+        DrawAxisTitles(canvas, model, layout, theme, fill, fonts.XAxisTitle, fonts.YAxisTitle);
+        DrawTitle(canvas, model, layout, theme, fill, fonts.Title);
+        DrawReferenceLabels(canvas, model, layout, transform, theme, fill, fonts.ReferenceLabel);
+        var legendMetrics = DrawLegend(canvas, model, layout, theme, fill, stroke, fonts.Legend, sidebarState);
+        var statsMetrics = DrawStatisticsPanel(canvas, model, layout, theme, fill, stroke, fonts.Statistics, sidebarState);
         sidebarInfo = new GraphSidebarLayoutInfo(legendMetrics, statsMetrics);
     }
 
     // How wide a tick label is drawn in this theme.
-    internal static float TickLabelWidth(string label, GraphTheme theme)
+    internal static float TickLabelWidth(string label, GraphTheme theme, float? fontSize = null)
     {
-        using var tickFont = Font(theme.TickLabelFontSize);
+        using var tickFont = Font(fontSize ?? theme.EffectiveXTickLabelFontSize);
         return GraphTextFallback.MeasureText(tickFont, label);
     }
 
@@ -99,10 +97,8 @@ public sealed class SkiaGraphRenderer
     // statistics panel end up, for tests that look at what was drawn there.
     internal static GraphLayout Layout(GraphRenderModel model, SKRect bounds, GraphTheme theme)
     {
-        using var titleFont = Font(theme.TitleFontSize);
-        using var axisTitleFont = Font(theme.AxisTitleFontSize);
-        using var tickFont = Font(theme.TickLabelFontSize);
-        return Arrange(bounds, model, titleFont, axisTitleFont, tickFont, out _);
+        using var fonts = new RenderFonts(theme);
+        return Arrange(bounds, model, fonts, out _);
     }
 
     internal static GraphSidebarLayoutInfo SidebarLayout(
@@ -116,17 +112,15 @@ public sealed class SkiaGraphRenderer
             return GraphSidebarLayoutInfo.Empty;
         }
 
-        using var titleFont = Font(theme.TitleFontSize);
-        using var axisTitleFont = Font(theme.AxisTitleFontSize);
-        using var tickFont = Font(theme.TickLabelFontSize);
-        var layout = Arrange(bounds, model, titleFont, axisTitleFont, tickFont, out _);
+        using var fonts = new RenderFonts(theme);
+        var layout = Arrange(bounds, model, fonts, out _);
         if (!layout.HasPlotArea)
         {
             return GraphSidebarLayoutInfo.Empty;
         }
 
-        var legend = ComputeLegendMetrics(model, layout, tickFont, sidebarState);
-        var stats = ComputeStatisticsMetrics(model, layout, tickFont, sidebarState);
+        var legend = ComputeLegendMetrics(model, layout, fonts.Legend, sidebarState);
+        var stats = ComputeStatisticsMetrics(model, layout, fonts.Statistics, sidebarState);
         return new GraphSidebarLayoutInfo(legend, stats);
     }
 
@@ -137,68 +131,73 @@ public sealed class SkiaGraphRenderer
     private static GraphLayout Arrange(
         SKRect bounds,
         GraphRenderModel model,
-        SKFont titleFont,
-        SKFont axisTitleFont,
-        SKFont tickFont,
+        RenderFonts fonts,
         out GraphLayoutMetrics metrics)
     {
-        metrics = Measure(model, bounds, titleFont, axisTitleFont, tickFont);
+        metrics = Measure(model, bounds, fonts);
         var layout = GraphLayoutCalculator.Calculate(bounds, model, metrics);
         if (!layout.HasPlotArea || !model.ReferenceLines.Any(line => line.Axis == GraphReferenceAxis.X))
         {
             return layout;
         }
 
-        var rows = PlaceReferenceLabels(model, layout.PlotArea, tickFont).Select(label => label.Row + 1).DefaultIfEmpty(0).Max();
+        var rows = PlaceReferenceLabels(model, layout.PlotArea, fonts.ReferenceLabel).Select(label => label.Row + 1).DefaultIfEmpty(0).Max();
         if (rows == 0)
         {
             return layout;
         }
 
-        metrics = metrics with { ReferenceLabelHeight = ReferenceLabelBandHeight(rows, tickFont) };
+        metrics = metrics with { ReferenceLabelHeight = ReferenceLabelBandHeight(rows, fonts.ReferenceLabel) };
         return GraphLayoutCalculator.Calculate(bounds, model, metrics);
     }
 
     // The height of one line of the statistics panel in this theme.
     internal static float StatisticsRowHeight(GraphTheme theme)
     {
-        using var tickFont = Font(theme.TickLabelFontSize);
-        return Math.Max(LineHeight(tickFont), LegendSwatchSize);
+        using var statsFont = Font(theme.EffectiveStatisticsFontSize);
+        return Math.Max(LineHeight(statsFont), LegendSwatchSize);
     }
 
     // The renderer measures the text it is about to draw and hands the sizes to the layout, so the layout needs no font
     // of its own and the labels get the space they actually take.
-    private static GraphLayoutMetrics Measure(GraphRenderModel model, SKRect bounds, SKFont titleFont, SKFont axisTitleFont, SKFont tickFont)
+    private static GraphLayoutMetrics Measure(GraphRenderModel model, SKRect bounds, RenderFonts fonts)
     {
         var categoryLabelWidth = CategoryLabelWidth(model, bounds);
-        var hasAxisTitle = !string.IsNullOrWhiteSpace(model.XAxis.Title) || !string.IsNullOrWhiteSpace(model.YAxis.Title);
+        var xAxisTitleHeight = !string.IsNullOrWhiteSpace(model.XAxis.Title) ? LineHeight(fonts.XAxisTitle) : 0f;
+        var yAxisTitleHeight = !string.IsNullOrWhiteSpace(model.YAxis.Title) ? LineHeight(fonts.YAxisTitle) : 0f;
+        var xTickHeight = LineHeight(fonts.XTick);
+        var yTickHeight = LineHeight(fonts.YTick);
 
         // The legend's text is measured once here, for the width it has always been given and for arranging it.
         var legend = model.Legend;
         var legendLabels = legend is null
             ? []
-            : legend.Entries.Select(entry => GraphTextFallback.MeasureText(tickFont, entry.Label)).ToArray();
+            : legend.Entries.Select(entry => GraphTextFallback.MeasureText(fonts.Legend, entry.Label)).ToArray();
         var legendTitle = legend is null || string.IsNullOrWhiteSpace(legend.Title)
             ? 0f
-            : GraphTextFallback.MeasureText(tickFont, legend.Title);
+            : GraphTextFallback.MeasureText(fonts.Legend, legend.Title);
 
         return new GraphLayoutMetrics
         {
-            TitleHeight = string.IsNullOrWhiteSpace(model.Title) ? 0f : LineHeight(titleFont),
-            AxisTitleHeight = hasAxisTitle ? LineHeight(axisTitleFont) : 0f,
-            TickLabelHeight = LineHeight(tickFont),
-            YTickLabelWidth = WidestLabel(model.YAxis, tickFont),
-            XTickLabelOverflow = Math.Min(WidestLabel(model.XAxis, tickFont), categoryLabelWidth) / 2f,
+            TitleHeight = string.IsNullOrWhiteSpace(model.Title) ? 0f : LineHeight(fonts.Title),
+            AxisTitleHeight = Math.Max(xAxisTitleHeight, yAxisTitleHeight),
+            TickLabelHeight = Math.Max(xTickHeight, yTickHeight),
+            XAxisTitleHeight = xAxisTitleHeight,
+            YAxisTitleHeight = yAxisTitleHeight,
+            XTickLabelHeight = xTickHeight,
+            YTickLabelHeight = yTickHeight,
+            YTickLabelWidth = WidestLabel(model.YAxis, fonts.YTick),
+            XTickLabelOverflow = Math.Min(WidestLabel(model.XAxis, fonts.XTick), categoryLabelWidth) / 2f,
             CategoryLabelWidth = categoryLabelWidth,
             LegendWidth = LegendWidth(legend, legendTitle, legendLabels),
-            LegendHeight = legend is null ? 0f : LegendBoxHeight(legend, tickFont),
+            LegendHeight = legend is null ? 0f : LegendBoxHeight(legend, fonts.Legend),
             LegendLabelWidths = legendLabels,
             LegendTitleWidth = legendTitle,
-            LegendRowHeight = legend is null ? 0f : Math.Max(LineHeight(tickFont), LegendSwatchSize),
+            LegendRowHeight = legend is null ? 0f : Math.Max(LineHeight(fonts.Legend), LegendSwatchSize),
             LegendMoreWidth = legend is null
                 ? 0f
-                : GraphTextFallback.MeasureText(tickFont, MoreText(legend.Entries.Count, digitsOnly: true)),
-            StatisticsPanelWidth = model.StatisticsPanel is null ? 0f : StatisticsPanelWidth(model.StatisticsPanel, tickFont)
+                : GraphTextFallback.MeasureText(fonts.Legend, MoreText(legend.Entries.Count, digitsOnly: true)),
+            StatisticsPanelWidth = model.StatisticsPanel is null ? 0f : StatisticsPanelWidth(model.StatisticsPanel, fonts.Statistics)
         };
     }
 
@@ -352,14 +351,16 @@ public sealed class SkiaGraphRenderer
         GraphTheme theme,
         SKPaint stroke,
         SKPaint fill,
-        SKFont tickFont)
+        SKFont xTickFont,
+        SKFont yTickFont)
     {
         stroke.Color = theme.Axis;
         stroke.StrokeWidth = theme.AxisThickness;
         fill.Color = theme.SecondaryText;
 
-        var fontMetrics = tickFont.Metrics;
-        var labelBaseline = layout.PlotArea.Bottom + metrics.TickLength + metrics.Gap - fontMetrics.Ascent;
+        var xFontMetrics = xTickFont.Metrics;
+        var yFontMetrics = yTickFont.Metrics;
+        var labelBaseline = layout.PlotArea.Bottom + metrics.TickLength + metrics.Gap - xFontMetrics.Ascent;
         var labelRight = layout.PlotArea.Left - metrics.TickLength - metrics.Gap;
 
         foreach (var tick in xTicks)
@@ -371,7 +372,7 @@ public sealed class SkiaGraphRenderer
             }
 
             canvas.DrawLine(x, layout.PlotArea.Bottom, x, layout.PlotArea.Bottom + metrics.TickLength, stroke);
-            GraphTextFallback.DrawText(canvas, CategoryLabel(tick.Label, tickFont, metrics), x, labelBaseline, SKTextAlign.Center, tickFont, fill);
+            GraphTextFallback.DrawText(canvas, CategoryLabel(tick.Label, xTickFont, metrics), x, labelBaseline, SKTextAlign.Center, xTickFont, fill);
         }
 
         foreach (var tick in yTicks)
@@ -387,9 +388,9 @@ public sealed class SkiaGraphRenderer
                 canvas,
                 tick.Label,
                 labelRight,
-                CenteredBaseline(y, fontMetrics),
+                CenteredBaseline(y, yFontMetrics),
                 SKTextAlign.Right,
-                tickFont,
+                yTickFont,
                 fill);
         }
     }
@@ -400,21 +401,21 @@ public sealed class SkiaGraphRenderer
         GraphLayout layout,
         GraphTheme theme,
         SKPaint fill,
-        SKFont axisTitleFont)
+        SKFont xAxisTitleFont,
+        SKFont yAxisTitleFont)
     {
         fill.Color = theme.Text;
-        var fontMetrics = axisTitleFont.Metrics;
 
         if (!string.IsNullOrWhiteSpace(model.XAxis.Title))
         {
-            var center = XAxisTitleCenter(layout, axisTitleFont);
+            var center = XAxisTitleCenter(layout, xAxisTitleFont);
             GraphTextFallback.DrawText(
                 canvas,
                 model.XAxis.Title,
                 center.X,
-                CenteredBaseline(center.Y, fontMetrics),
+                CenteredBaseline(center.Y, xAxisTitleFont.Metrics),
                 SKTextAlign.Center,
-                axisTitleFont,
+                xAxisTitleFont,
                 fill);
         }
 
@@ -422,11 +423,12 @@ public sealed class SkiaGraphRenderer
         {
             // Turned a quarter turn anticlockwise: the glyphs then grow to the left of the baseline, so the baseline is
             // offset by half the text band to centre the title on the left edge of the Y axis area.
-            var center = YAxisTitleCenter(layout, axisTitleFont);
+            var center = YAxisTitleCenter(layout, yAxisTitleFont);
+            var fontMetrics = yAxisTitleFont.Metrics;
             var restore = canvas.Save();
             canvas.Translate(center.X - ((fontMetrics.Ascent + fontMetrics.Descent) / 2f), center.Y);
             canvas.RotateDegrees(-90);
-            GraphTextFallback.DrawText(canvas, model.YAxis.Title, 0, 0, SKTextAlign.Center, axisTitleFont, fill);
+            GraphTextFallback.DrawText(canvas, model.YAxis.Title, 0, 0, SKTextAlign.Center, yAxisTitleFont, fill);
             canvas.RestoreToCount(restore);
         }
     }
@@ -480,10 +482,8 @@ public sealed class SkiaGraphRenderer
             return [];
         }
 
-        using var titleFont = Font(theme.TitleFontSize);
-        using var axisTitleFont = Font(theme.AxisTitleFontSize);
-        using var tickFont = Font(theme.TickLabelFontSize);
-        var layout = Arrange(bounds, model, titleFont, axisTitleFont, tickFont, out _);
+        using var fonts = new RenderFonts(theme);
+        var layout = Arrange(bounds, model, fonts, out _);
         if (!layout.HasPlotArea)
         {
             return [];
@@ -492,22 +492,22 @@ public sealed class SkiaGraphRenderer
         var labels = new List<GraphLabelGeometry>(3);
         if (!string.IsNullOrWhiteSpace(model.Title))
         {
-            var width = GraphTextFallback.MeasureText(titleFont, model.Title);
-            var box = Box(TitleCenter(layout), width, LineHeight(titleFont));
+            var width = GraphTextFallback.MeasureText(fonts.Title, model.Title);
+            var box = Box(TitleCenter(layout), width, LineHeight(fonts.Title));
             labels.Add(new GraphLabelGeometry(GraphLabelField.Title, box, layout.TitleArea));
         }
 
         if (!string.IsNullOrWhiteSpace(model.XAxis.Title))
         {
-            var width = GraphTextFallback.MeasureText(axisTitleFont, model.XAxis.Title);
-            var box = Box(XAxisTitleCenter(layout, axisTitleFont), width, LineHeight(axisTitleFont));
+            var width = GraphTextFallback.MeasureText(fonts.XAxisTitle, model.XAxis.Title);
+            var box = Box(XAxisTitleCenter(layout, fonts.XAxisTitle), width, LineHeight(fonts.XAxisTitle));
             labels.Add(new GraphLabelGeometry(GraphLabelField.XAxisTitle, box, layout.XAxisArea));
         }
 
         if (!string.IsNullOrWhiteSpace(model.YAxis.Title))
         {
-            var width = GraphTextFallback.MeasureText(axisTitleFont, model.YAxis.Title);
-            var box = Box(YAxisTitleCenter(layout, axisTitleFont), LineHeight(axisTitleFont), width);
+            var width = GraphTextFallback.MeasureText(fonts.YAxisTitle, model.YAxis.Title);
+            var box = Box(YAxisTitleCenter(layout, fonts.YAxisTitle), LineHeight(fonts.YAxisTitle), width);
             labels.Add(new GraphLabelGeometry(GraphLabelField.YAxisTitle, box, layout.YAxisArea));
         }
 
@@ -529,10 +529,8 @@ public sealed class SkiaGraphRenderer
             return GraphAxesGeometry.None;
         }
 
-        using var titleFont = Font(theme.TitleFontSize);
-        using var axisTitleFont = Font(theme.AxisTitleFontSize);
-        using var tickFont = Font(theme.TickLabelFontSize);
-        var layout = Arrange(bounds, model, titleFont, axisTitleFont, tickFont, out var metrics);
+        using var fonts = new RenderFonts(theme);
+        var layout = Arrange(bounds, model, fonts, out var metrics);
         if (!layout.HasPlotArea)
         {
             return GraphAxesGeometry.None;
@@ -1701,6 +1699,30 @@ public sealed class SkiaGraphRenderer
         float.IsFinite(position) && position >= lower - EdgeTolerance && position <= upper + EdgeTolerance;
 
     private static SKFont Font(float size) => new() { Size = size, Edging = SKFontEdging.Antialias, Subpixel = true };
+
+    private sealed class RenderFonts(GraphTheme theme) : IDisposable
+    {
+        public SKFont Title { get; } = Font(theme.TitleFontSize);
+        public SKFont XAxisTitle { get; } = Font(theme.EffectiveXAxisTitleFontSize);
+        public SKFont YAxisTitle { get; } = Font(theme.EffectiveYAxisTitleFontSize);
+        public SKFont XTick { get; } = Font(theme.EffectiveXTickLabelFontSize);
+        public SKFont YTick { get; } = Font(theme.EffectiveYTickLabelFontSize);
+        public SKFont Legend { get; } = Font(theme.EffectiveLegendFontSize);
+        public SKFont Statistics { get; } = Font(theme.EffectiveStatisticsFontSize);
+        public SKFont ReferenceLabel { get; } = Font(theme.EffectiveReferenceLineLabelFontSize);
+
+        public void Dispose()
+        {
+            Title.Dispose();
+            XAxisTitle.Dispose();
+            YAxisTitle.Dispose();
+            XTick.Dispose();
+            YTick.Dispose();
+            Legend.Dispose();
+            Statistics.Dispose();
+            ReferenceLabel.Dispose();
+        }
+    }
 
     private static float LineHeight(SKFont font)
     {

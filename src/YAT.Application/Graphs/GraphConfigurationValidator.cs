@@ -94,6 +94,9 @@ public enum GraphValidationReason
     // A colour typed for the appearance is not "#RRGGBB".
     AppearanceColorInvalid,
 
+    // A font size is outside 6-48, not in steps of 0.5, or not finite.
+    AppearanceFontSizeInvalid,
+
     // A box plot's box width is not a whole number from BoxPlotOptions.MinimumBoxWidthPercent to
     // BoxPlotOptions.MaximumBoxWidthPercent.
     BoxPlotWidthInvalid,
@@ -298,6 +301,11 @@ public sealed class GraphConfigurationValidator
         if (options.Palette is { IsValid: false })
         {
             errors.Add(new GraphValidationError(GraphValidationReason.AppearancePaletteInvalid));
+        }
+
+        if (options.FontSizes is { IsValid: false })
+        {
+            errors.Add(new GraphValidationError(GraphValidationReason.AppearanceFontSizeInvalid));
         }
 
         return errors;

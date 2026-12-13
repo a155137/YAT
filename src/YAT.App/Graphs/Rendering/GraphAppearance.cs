@@ -30,13 +30,23 @@ public static class GraphAppearance
                 "The appearance is not valid; validate the configuration first.", nameof(options));
         }
 
+        var fonts = options.FontSizes;
         return theme with
         {
             SeriesPalette = options.Palette is { } palette ? [.. palette.Colors.Select(ToSkia)] : theme.SeriesPalette,
             ShowGrid = options.GridMode != GraphGridMode.Hide && theme.ShowGrid,
             Grid = options.GridColor is { } grid ? ToSkia(grid) : theme.Grid,
             PlotBackground = options.PlotBackground is { } plot ? ToSkia(plot) : theme.PlotBackground,
-            Background = options.GraphBackground is { } background ? ToSkia(background) : theme.Background
+            Background = options.GraphBackground is { } background ? ToSkia(background) : theme.Background,
+            TitleFontSize = fonts?.Title ?? theme.TitleFontSize,
+            XAxisTitleFontSize = fonts?.XAxisTitle ?? theme.XAxisTitleFontSize,
+            YAxisTitleFontSize = fonts?.YAxisTitle ?? theme.YAxisTitleFontSize,
+            XTickLabelFontSize = fonts?.XTickLabel ?? theme.XTickLabelFontSize,
+            YTickLabelFontSize = fonts?.YTickLabel ?? theme.YTickLabelFontSize,
+            LegendFontSize = fonts?.Legend ?? theme.LegendFontSize,
+            StatisticsFontSize = fonts?.Statistics ?? theme.StatisticsFontSize,
+            PanelTitleFontSize = fonts?.PanelTitle ?? theme.PanelTitleFontSize,
+            ReferenceLineLabelFontSize = fonts?.ReferenceLineLabel ?? theme.ReferenceLineLabelFontSize
         };
     }
 

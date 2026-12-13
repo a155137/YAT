@@ -61,6 +61,8 @@ public static class GraphValidationMessages
             GraphValidationReason.AppearancePaletteInvalid =>
                 $"A custom palette has {GraphPalette.MinimumColors} to {GraphPalette.MaximumColors} colors.",
             GraphValidationReason.AppearanceColorInvalid => "Enter each color as #RRGGBB, for example #1F77B4.",
+            GraphValidationReason.AppearanceFontSizeInvalid =>
+                $"Enter font sizes from {GraphFontSizes.MinimumSize} to {GraphFontSizes.MaximumSize} in steps of {GraphFontSizes.Step}.",
             GraphValidationReason.BoxPlotWidthInvalid =>
                 $"Box width must be a whole number from {BoxPlotOptions.MinimumBoxWidthPercent} to {BoxPlotOptions.MaximumBoxWidthPercent}.",
             GraphValidationReason.FilterColumnNotFound => "The filter column is no longer available. Edit the filter.",

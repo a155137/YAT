@@ -41,6 +41,7 @@ public sealed class CompositionRoot
     private readonly TimeProvider _timeProvider;
     private readonly DuckDbProjectStorage _projectStorage;
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<GraphPaletteLibraryService, GraphPaletteLibraryAccess> _paletteAccess = new();
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<GraphPaletteLibraryService, IGraphAppearanceDefaultsStore> _appearanceDefaults = new();
 
     // temporaryProjectsDirectory: where temporary projects and project working folders are kept
     // (default %TEMP%\YAT\projects).
@@ -197,16 +198,27 @@ public sealed class CompositionRoot
     public GraphPaletteLibraryAccess GraphPaletteAccess(GraphPaletteLibraryService palettes)
     {
         ArgumentNullException.ThrowIfNull(palettes);
-        return _paletteAccess.GetValue(palettes, library => new GraphPaletteLibraryAccess(library));
+        return _paletteAccess.GetValue(palettes, library => new GraphPaletteLibraryAccess(
+            library,
+            _appearanceDefaults.TryGetValue(library, out var store)
+                ? store
+                : new JsonGraphAppearanceDefaultsStore(JsonGraphAppearanceDefaultsStore.DefaultFilePath, _timeProvider)));
     }
 
     // The user's graph palettes (Task #050), loaded now from filePath - by default graph-palettes.json in YAT's folder of
     // the user's roaming application data. Loading never fails and never writes: what cannot be read is left out, and
     // the worst case is YAT Default alone. Only the application passes no path; tests give a folder of their own.
-    public GraphPaletteLibraryService CreateGraphPaletteLibrary(string? filePath = null) =>
-        new(
+    public GraphPaletteLibraryService CreateGraphPaletteLibrary(string? filePath = null)
+    {
+        var library = new GraphPaletteLibraryService(
             new JsonGraphPaletteLibraryStore(filePath ?? JsonGraphPaletteLibraryStore.DefaultFilePath, _timeProvider),
             new GraphPalette([.. GraphThemes.Light.SeriesPalette.Select(GraphAppearance.FromSkia)]));
+        var defaultsPath = filePath is null
+            ? JsonGraphAppearanceDefaultsStore.DefaultFilePath
+            : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(filePath)) ?? ".", JsonGraphAppearanceDefaultsStore.FileName);
+        _appearanceDefaults.AddOrUpdate(library, new JsonGraphAppearanceDefaultsStore(defaultsPath, _timeProvider));
+        return library;
+    }
 
     // The Statistics menu's analyses. The setup dialogs and the result window belong to the UI, which supplies them;
     // the statistics themselves are the builder's, which is why it is built here and not in a window.

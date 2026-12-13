@@ -74,18 +74,20 @@ public static class GraphPanelLayout
     public static GraphRenderModel PanelFrame(GraphRenderModel frame, string title, SKRect cell, GraphTheme theme)
     {
         ArgumentNullException.ThrowIfNull(theme);
+        var panelTheme = PanelTheme(theme);
         var panel = PanelFrame(frame, title);
-        var layout = SkiaGraphRenderer.Layout(panel, cell, theme);
+        var layout = SkiaGraphRenderer.Layout(panel, cell, panelTheme);
         if (!layout.HasPlotArea)
         {
             return panel;
         }
 
         // Up the Y axis labels stack, a line apart; along the X axis they sit side by side, half a letter apart.
-        var yRoom = theme.TickLabelFontSize * 1.2;
+        var yRoom = panelTheme.EffectiveYTickLabelFontSize * 1.2;
+        var xTickSize = panelTheme.EffectiveXTickLabelFontSize;
         var xRoom = panel.XAxis.Ticks.Count == 0
             ? 0
-            : panel.XAxis.Ticks.Max(tick => SkiaGraphRenderer.TickLabelWidth(tick.Label, theme)) + (theme.TickLabelFontSize / 2);
+            : panel.XAxis.Ticks.Max(tick => SkiaGraphRenderer.TickLabelWidth(tick.Label, panelTheme, xTickSize)) + (xTickSize / 2);
         var x = Readable(panel.XAxis, layout.PlotArea.Width, xRoom);
         var y = Readable(panel.YAxis, layout.PlotArea.Height, yRoom);
         return ReferenceEquals(x, panel.XAxis) && ReferenceEquals(y, panel.YAxis) ? panel : panel.WithXAxis(x).WithYAxis(y);
@@ -183,6 +185,9 @@ public static class GraphPanelLayout
         return null;
     }
 
+    internal static GraphTheme PanelTheme(GraphTheme theme) =>
+        theme with { TitleFontSize = theme.EffectivePanelTitleFontSize };
+
     private static GraphAxisModel Untick(GraphAxisModel axis) =>
         new GraphAxisModel(axis.Range, [], axis.Title) { Scale = axis.Scale };
 }
@@ -238,10 +243,11 @@ public static class GraphDrawing
             canvas.DrawRect(new SKRect(area.Left - reach, area.Top - reach, area.Right + reach, area.Bottom + reach), page);
         }
 
+        var panelTheme = GraphPanelLayout.PanelTheme(theme);
         var cells = GraphPanelLayout.Cells(area, panels.Count);
         for (var index = 0; index < panels.Count; index++)
         {
-            renderer.Render(canvas, GraphPanelLayout.PanelFrame(frame, panels[index].Title, cells[index], theme), cells[index], theme, panels[index].Plot);
+            renderer.Render(canvas, GraphPanelLayout.PanelFrame(frame, panels[index].Title, cells[index], panelTheme), cells[index], panelTheme, panels[index].Plot);
         }
     }
 }

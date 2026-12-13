@@ -40,6 +40,38 @@ public sealed record GraphTheme
 
     public float TickLabelFontSize { get; init; } = 11f;
 
+    public float? XAxisTitleFontSize { get; init; }
+
+    public float? YAxisTitleFontSize { get; init; }
+
+    public float? XTickLabelFontSize { get; init; }
+
+    public float? YTickLabelFontSize { get; init; }
+
+    public float? LegendFontSize { get; init; }
+
+    public float? StatisticsFontSize { get; init; }
+
+    public float? PanelTitleFontSize { get; init; }
+
+    public float? ReferenceLineLabelFontSize { get; init; }
+
+    public float EffectiveXAxisTitleFontSize => XAxisTitleFontSize ?? AxisTitleFontSize;
+
+    public float EffectiveYAxisTitleFontSize => YAxisTitleFontSize ?? AxisTitleFontSize;
+
+    public float EffectiveXTickLabelFontSize => XTickLabelFontSize ?? TickLabelFontSize;
+
+    public float EffectiveYTickLabelFontSize => YTickLabelFontSize ?? TickLabelFontSize;
+
+    public float EffectiveLegendFontSize => LegendFontSize ?? TickLabelFontSize;
+
+    public float EffectiveStatisticsFontSize => StatisticsFontSize ?? TickLabelFontSize;
+
+    public float EffectivePanelTitleFontSize => PanelTitleFontSize ?? TitleFontSize;
+
+    public float EffectiveReferenceLineLabelFontSize => ReferenceLineLabelFontSize ?? TickLabelFontSize;
+
     public float AxisThickness { get; init; } = 1.25f;
 
     public float GridThickness { get; init; } = 1f;

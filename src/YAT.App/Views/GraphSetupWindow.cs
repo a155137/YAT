@@ -83,7 +83,7 @@ internal sealed class GraphSetupWindow : Window
             // appearance is only what this dialog confirms.
             var edited = await GraphAppearanceWindow.ShowAsync(
                 this,
-                new GraphAppearanceEditorViewModel(GraphTypeDefinitions.For(setup.GraphType), setup.Appearance, setup.Palettes?.Choices),
+                new GraphAppearanceEditorViewModel(GraphTypeDefinitions.For(setup.GraphType), setup.Appearance, setup.Palettes?.Choices, setup.Palettes),
                 setup.Palettes);
             if (edited is not null)
             {

@@ -77,6 +77,83 @@ public enum GraphGridMode
 }
 
 // How a graph looks (Task #046): the colours of its series, whether and in which colour its grid is drawn, and the
+// Independent font sizes for a graph's text elements. Null properties fall back to the theme's factory defaults.
+public sealed record GraphFontSizes(
+    float? Title = null,
+    float? XAxisTitle = null,
+    float? YAxisTitle = null,
+    float? XTickLabel = null,
+    float? YTickLabel = null,
+    float? Legend = null,
+    float? Statistics = null,
+    float? PanelTitle = null,
+    float? ReferenceLineLabel = null)
+{
+    public const float MinimumSize = 6f;
+    public const float MaximumSize = 48f;
+    public const float Step = 0.5f;
+
+    public const float DefaultTitle = 16f;
+    public const float DefaultXAxisTitle = 12f;
+    public const float DefaultYAxisTitle = 12f;
+    public const float DefaultXTickLabel = 11f;
+    public const float DefaultYTickLabel = 11f;
+    public const float DefaultLegend = 11f;
+    public const float DefaultStatistics = 11f;
+    public const float DefaultPanelTitle = 16f;
+    public const float DefaultReferenceLineLabel = 11f;
+
+    public static GraphFontSizes Default { get; } = new();
+
+    public bool IsDefault => Equals(Default);
+
+    public bool IsValid =>
+        IsValidSize(Title)
+        && IsValidSize(XAxisTitle)
+        && IsValidSize(YAxisTitle)
+        && IsValidSize(XTickLabel)
+        && IsValidSize(YTickLabel)
+        && IsValidSize(Legend)
+        && IsValidSize(Statistics)
+        && IsValidSize(PanelTitle)
+        && IsValidSize(ReferenceLineLabel);
+
+    public static bool IsValidSize(float? size)
+    {
+        if (size is not { } value)
+        {
+            return true;
+        }
+
+        if (!float.IsFinite(value) || value < MinimumSize || value > MaximumSize)
+        {
+            return false;
+        }
+
+        var scaled = value * 2f;
+        return MathF.Abs(scaled - MathF.Round(scaled)) < 1e-4f;
+    }
+
+    public GraphFontSizes? NormalizedOrNull()
+    {
+        var normalized = new GraphFontSizes(
+            NormalizeOne(Title, DefaultTitle),
+            NormalizeOne(XAxisTitle, DefaultXAxisTitle),
+            NormalizeOne(YAxisTitle, DefaultYAxisTitle),
+            NormalizeOne(XTickLabel, DefaultXTickLabel),
+            NormalizeOne(YTickLabel, DefaultYTickLabel),
+            NormalizeOne(Legend, DefaultLegend),
+            NormalizeOne(Statistics, DefaultStatistics),
+            NormalizeOne(PanelTitle, DefaultPanelTitle),
+            NormalizeOne(ReferenceLineLabel, DefaultReferenceLineLabel));
+
+        return normalized.IsDefault ? null : normalized;
+    }
+
+    private static float? NormalizeOne(float? value, float factoryDefault) =>
+        value is { } v && MathF.Abs(v - factoryDefault) < 1e-4f ? null : value;
+}
+
 // colours behind its plot and around it. Part of the graph's configuration, and a setting of the graph itself, which a
 // graph window can change afterwards. It changes only how the graph is drawn - never its data, its statistics, its axes
 // or its series - so nothing is read or worked out again for it. Whatever is not chosen (null) is the graph theme's, in
@@ -86,7 +163,8 @@ public sealed record GraphAppearanceOptions(
     GraphGridMode GridMode = GraphGridMode.Auto,
     GraphColor? GridColor = null,
     GraphColor? PlotBackground = null,
-    GraphColor? GraphBackground = null)
+    GraphColor? GraphBackground = null,
+    GraphFontSizes? FontSizes = null)
 {
     // The graph as the theme draws it: nothing chosen.
     public static GraphAppearanceOptions Default { get; } = new();
@@ -94,6 +172,9 @@ public sealed record GraphAppearanceOptions(
     // Nothing chosen: the theme alone decides how the graph looks.
     public bool IsDefault => Equals(Default);
 
-    // A defined grid mode, and a palette - when there is one - of one to sixteen colours.
-    public bool IsValid => Enum.IsDefined(GridMode) && (Palette is null || Palette.IsValid);
+    // A defined grid mode, a valid palette (when there is one), and valid font sizes (when there are any).
+    public bool IsValid =>
+        Enum.IsDefined(GridMode)
+        && (Palette is null || Palette.IsValid)
+        && (FontSizes is null || FontSizes.IsValid);
 }

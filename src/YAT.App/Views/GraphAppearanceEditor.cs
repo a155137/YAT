@@ -43,7 +43,140 @@ internal static class GraphAppearanceEditor
         Add(grid, 4, "Grid color", GraphColorEditor.Choice(appearance.GridColor, "GridColor"));
         Add(grid, 5, "Plot background", GraphColorEditor.Choice(appearance.PlotBackground, "PlotBackground"));
         Add(grid, 6, "Graph background", GraphColorEditor.Choice(appearance.GraphBackground, "GraphBackground"));
-        return grid;
+
+        return new StackPanel
+        {
+            Spacing = 12,
+            Children =
+            {
+                grid,
+                FontSizesSection(appearance)
+            }
+        };
+    }
+
+    private static Control FontSizesSection(GraphAppearanceEditorViewModel appearance)
+    {
+        var fontsGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,16,Auto,Auto"),
+            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto")
+        };
+
+        AddFont(fontsGrid, 0, 0, "Graph title", appearance, nameof(GraphAppearanceEditorViewModel.TitleFontSize));
+        AddFont(fontsGrid, 0, 3, "Panel title", appearance, nameof(GraphAppearanceEditorViewModel.PanelTitleFontSize));
+        AddFont(fontsGrid, 1, 0, "X axis title", appearance, nameof(GraphAppearanceEditorViewModel.XAxisTitleFontSize));
+        AddFont(fontsGrid, 1, 3, "Y axis title", appearance, nameof(GraphAppearanceEditorViewModel.YAxisTitleFontSize));
+        AddFont(fontsGrid, 2, 0, "X tick labels", appearance, nameof(GraphAppearanceEditorViewModel.XTickLabelFontSize));
+        AddFont(fontsGrid, 2, 3, "Y tick labels", appearance, nameof(GraphAppearanceEditorViewModel.YTickLabelFontSize));
+        AddFont(fontsGrid, 3, 0, "Legend", appearance, nameof(GraphAppearanceEditorViewModel.LegendFontSize));
+        AddFont(fontsGrid, 3, 3, "Statistics", appearance, nameof(GraphAppearanceEditorViewModel.StatisticsFontSize));
+        AddFont(fontsGrid, 4, 0, "Reference labels", appearance, nameof(GraphAppearanceEditorViewModel.ReferenceLineLabelFontSize));
+
+        var setAsDefault = new Button
+        {
+            Name = "SetFontDefaults",
+            Content = "Set as Default",
+            Command = appearance.SetAsDefaultCommand,
+            IsVisible = appearance.CanPersistFontDefaults
+        };
+        var resetToDefault = new Button
+        {
+            Name = "ResetFontDefaults",
+            Content = "Reset to Default",
+            Command = appearance.ResetToDefaultCommand
+        };
+        var restoreFactory = new Button
+        {
+            Name = "RestoreFactoryFontDefaults",
+            Content = "Restore Factory Defaults",
+            Command = appearance.RestoreFactoryDefaultsCommand
+        };
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            Children = { setAsDefault, resetToDefault, restoreFactory }
+        };
+
+        var status = new TextBlock
+        {
+            Name = "FontDefaultsNotice",
+            Opacity = 0.8,
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap,
+            MaxWidth = 420
+        };
+        void ShowStatus()
+        {
+            status.Text = appearance.FontDefaultsNotice;
+            status.IsVisible = appearance.FontDefaultsNotice is not null;
+        }
+        appearance.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(GraphAppearanceEditorViewModel.FontDefaultsNotice))
+            {
+                ShowStatus();
+            }
+            else if (e.PropertyName == nameof(GraphAppearanceEditorViewModel.IsValid))
+            {
+                setAsDefault.IsEnabled = appearance.IsValid;
+            }
+        };
+        setAsDefault.IsEnabled = appearance.IsValid;
+        ShowStatus();
+
+        return new StackPanel
+        {
+            Spacing = 6,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = "Font Sizes (6–48)",
+                    FontWeight = Avalonia.Media.FontWeight.SemiBold
+                },
+                fontsGrid,
+                actions,
+                status
+            }
+        };
+    }
+
+    private static void AddFont(
+        Grid grid,
+        int row,
+        int column,
+        string label,
+        GraphAppearanceEditorViewModel appearance,
+        string property)
+    {
+        var text = new TextBlock
+        {
+            Text = label,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 3, 10, 3)
+        };
+        Grid.SetRow(text, row);
+        Grid.SetColumn(text, column);
+        grid.Children.Add(text);
+
+        var box = new NumericUpDown
+        {
+            Name = property,
+            Minimum = (decimal)YAT.Application.Graphs.GraphFontSizes.MinimumSize,
+            Maximum = (decimal)YAT.Application.Graphs.GraphFontSizes.MaximumSize,
+            Increment = (decimal)YAT.Application.Graphs.GraphFontSizes.Step,
+            FormatString = "0.#",
+            Width = 100,
+            Margin = new Thickness(0, 3)
+        };
+        box.Bind(
+            NumericUpDown.ValueProperty,
+            new Binding(property) { Source = appearance, Mode = BindingMode.TwoWay });
+        Grid.SetRow(box, row);
+        Grid.SetColumn(box, column + 1);
+        grid.Children.Add(box);
     }
 
     // The palette's colours, shown only while the series are drawn in a palette (a library palette's copied colours, or

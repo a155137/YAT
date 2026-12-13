@@ -28,7 +28,7 @@ internal sealed class GraphAppearanceWindow : Window
         {
             Foreground = new SolidColorBrush(Color.FromRgb(0xD1, 0x34, 0x38)),
             TextWrapping = TextWrapping.Wrap,
-            MaxWidth = 420
+            MaxWidth = 480
         };
 
         var confirm = new Button
@@ -143,6 +143,6 @@ internal sealed class AvaloniaGraphAppearanceDialog : IGraphAppearanceDialog
     public Task<GraphAppearanceOptions?> EditAsync(GraphTypeDefinition definition, GraphAppearanceOptions current) =>
         GraphAppearanceWindow.ShowAsync(
             _owner,
-            new GraphAppearanceEditorViewModel(definition, current, _palettes?.Choices),
+            new GraphAppearanceEditorViewModel(definition, current, _palettes?.Choices, _palettes),
             _palettes);
 }

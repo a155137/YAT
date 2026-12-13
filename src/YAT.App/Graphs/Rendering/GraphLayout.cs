@@ -20,6 +20,22 @@ public sealed record GraphLayoutMetrics
 
     public float TickLabelHeight { get; init; }
 
+    public float? XAxisTitleHeight { get; init; }
+
+    public float? YAxisTitleHeight { get; init; }
+
+    public float? XTickLabelHeight { get; init; }
+
+    public float? YTickLabelHeight { get; init; }
+
+    internal float EffectiveXAxisTitleHeight => XAxisTitleHeight ?? AxisTitleHeight;
+
+    internal float EffectiveYAxisTitleHeight => YAxisTitleHeight ?? AxisTitleHeight;
+
+    internal float EffectiveXTickLabelHeight => XTickLabelHeight ?? TickLabelHeight;
+
+    internal float EffectiveYTickLabelHeight => YTickLabelHeight ?? TickLabelHeight;
+
     // Width of the widest Y tick label; the Y labels are drawn to the left of the plot area.
     public float YTickLabelWidth { get; init; }
 
@@ -65,6 +81,10 @@ public sealed record GraphLayoutMetrics
         Require(TitleHeight, nameof(TitleHeight));
         Require(AxisTitleHeight, nameof(AxisTitleHeight));
         Require(TickLabelHeight, nameof(TickLabelHeight));
+        if (XAxisTitleHeight is { } xAxisTitleHeight) Require(xAxisTitleHeight, nameof(XAxisTitleHeight));
+        if (YAxisTitleHeight is { } yAxisTitleHeight) Require(yAxisTitleHeight, nameof(YAxisTitleHeight));
+        if (XTickLabelHeight is { } xTickLabelHeight) Require(xTickLabelHeight, nameof(XTickLabelHeight));
+        if (YTickLabelHeight is { } yTickLabelHeight) Require(yTickLabelHeight, nameof(YTickLabelHeight));
         Require(YTickLabelWidth, nameof(YTickLabelWidth));
         Require(XTickLabelOverflow, nameof(XTickLabelOverflow));
         Require(LegendWidth, nameof(LegendWidth));

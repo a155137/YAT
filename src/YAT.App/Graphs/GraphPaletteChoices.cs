@@ -41,4 +41,8 @@ public interface IGraphPaletteLibraryAccess
 
     // A Palette Manager over a working copy of the library: nothing changes until it is saved.
     GraphPaletteManagerViewModel CreateManager();
+
+    GraphFontSizes DefaultFontSizes => GraphFontSizes.Default;
+
+    bool SaveDefaultFontSizes(GraphFontSizes fontSizes) => false;
 }

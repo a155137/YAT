@@ -47,6 +47,7 @@ public sealed record GraphPaletteOption(GraphPaletteOptionKind Kind, string Name
 public sealed partial class GraphAppearanceEditorViewModel : ObservableObject
 {
     private readonly GraphTypeDefinition _definition;
+    private readonly IGraphPaletteLibraryAccess? _paletteLibraryAccess;
     private GraphPaletteChoices _choices;
     private bool _syncing;
 
@@ -60,13 +61,15 @@ public sealed partial class GraphAppearanceEditorViewModel : ObservableObject
     public GraphAppearanceEditorViewModel(
         GraphTypeDefinition definition,
         GraphAppearanceOptions options,
-        GraphPaletteChoices? choices = null)
+        GraphPaletteChoices? choices = null,
+        IGraphPaletteLibraryAccess? paletteLibraryAccess = null)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(options);
 
         _definition = definition;
-        _choices = choices ?? GraphPaletteChoices.None;
+        _paletteLibraryAccess = paletteLibraryAccess;
+        _choices = choices ?? paletteLibraryAccess?.Choices ?? GraphPaletteChoices.None;
         var light = GraphThemes.Light;
         var start = options.Palette?.Colors ?? [.. light.SeriesPalette.Select(GraphAppearance.FromSkia)];
         PaletteEditor = new GraphPaletteColorsViewModel(start, isEditable: false);
@@ -97,6 +100,7 @@ public sealed partial class GraphAppearanceEditorViewModel : ObservableObject
         GridColor = Choice(options.GridColor, light.Grid);
         PlotBackground = Choice(options.PlotBackground, light.PlotBackground);
         GraphBackground = Choice(options.GraphBackground, light.Background);
+        ApplyFontSizes(options.FontSizes ?? GraphFontSizes.Default);
     }
 
     // YAT Default, the library's palettes in order, and Custom (this graph).
@@ -147,17 +151,50 @@ public sealed partial class GraphAppearanceEditorViewModel : ObservableObject
 
     public GraphColorChoiceViewModel GraphBackground { get; }
 
+    public bool CanPersistFontDefaults => _paletteLibraryAccess is not null;
+
+    [ObservableProperty]
+    public partial decimal? TitleFontSize { get; set; }
+
+    [ObservableProperty]
+    public partial decimal? XAxisTitleFontSize { get; set; }
+
+    [ObservableProperty]
+    public partial decimal? YAxisTitleFontSize { get; set; }
+
+    [ObservableProperty]
+    public partial decimal? XTickLabelFontSize { get; set; }
+
+    [ObservableProperty]
+    public partial decimal? YTickLabelFontSize { get; set; }
+
+    [ObservableProperty]
+    public partial decimal? LegendFontSize { get; set; }
+
+    [ObservableProperty]
+    public partial decimal? StatisticsFontSize { get; set; }
+
+    [ObservableProperty]
+    public partial decimal? PanelTitleFontSize { get; set; }
+
+    [ObservableProperty]
+    public partial decimal? ReferenceLineLabelFontSize { get; set; }
+
+    [ObservableProperty]
+    public partial string? FontDefaultsNotice { get; private set; }
+
     // Colours are the graph's own and are drawn so in the light and the dark theme alike.
     public static string Note =>
         "YAT Default follows the light or dark theme; any other palette or color stays the same in both. Series take the " +
         "palette's colors in order, starting again after the last. A library palette's colors are copied into the graph.";
 
-    // The appearance the editor describes, or null while a colour is not "#RRGGBB" (ValidationMessage says so).
+    // The appearance the editor describes, or null while a colour is not "#RRGGBB" or a font size is invalid.
     public GraphAppearanceOptions? Options
     {
         get
         {
-            if (!ColorsAreValid)
+            var fonts = CurrentFontSizes();
+            if (!ColorsAreValid || !fonts.IsValid)
             {
                 return null;
             }
@@ -167,7 +204,8 @@ public sealed partial class GraphAppearanceEditorViewModel : ObservableObject
                 SelectedGridMode.Value,
                 GridColor.Value,
                 PlotBackground.Value,
-                GraphBackground.Value);
+                GraphBackground.Value,
+                fonts.NormalizedOrNull());
         }
     }
 
@@ -177,14 +215,45 @@ public sealed partial class GraphAppearanceEditorViewModel : ObservableObject
     {
         get
         {
+            var fonts = CurrentFontSizes();
             var error = !ColorsAreValid
                 ? new GraphValidationError(GraphValidationReason.AppearanceColorInvalid)
-                : GraphConfigurationValidator.AppearanceErrors(Options!).FirstOrDefault();
+                : !fonts.IsValid
+                    ? new GraphValidationError(GraphValidationReason.AppearanceFontSizeInvalid)
+                    : GraphConfigurationValidator.AppearanceErrors(Options!).FirstOrDefault();
             return error is null ? null : GraphValidationMessages.For(error, _definition);
         }
     }
 
     public bool IsValid => ValidationMessage is null;
+
+    [RelayCommand]
+    public void SetAsDefault()
+    {
+        var fonts = CurrentFontSizes();
+        if (!fonts.IsValid || _paletteLibraryAccess is null)
+        {
+            return;
+        }
+
+        FontDefaultsNotice = _paletteLibraryAccess.SaveDefaultFontSizes(fonts)
+            ? "Saved as default font sizes for new graphs."
+            : "Could not save default font sizes.";
+    }
+
+    [RelayCommand]
+    public void ResetToDefault()
+    {
+        ApplyFontSizes(_paletteLibraryAccess?.DefaultFontSizes ?? GraphFontSizes.Default);
+        FontDefaultsNotice = null;
+    }
+
+    [RelayCommand]
+    public void RestoreFactoryDefaults()
+    {
+        ApplyFontSizes(GraphFontSizes.Default);
+        FontDefaultsNotice = null;
+    }
 
     private bool ColorsAreValid =>
         (!IsCustomPalette || PaletteEditor.AllValid)
@@ -294,4 +363,50 @@ public sealed partial class GraphAppearanceEditorViewModel : ObservableObject
         OnPropertyChanged(nameof(ValidationMessage));
         OnPropertyChanged(nameof(IsValid));
     }
+
+    private void ApplyFontSizes(GraphFontSizes fonts)
+    {
+        _syncing = true;
+        try
+        {
+            TitleFontSize = (decimal)(fonts.Title ?? GraphFontSizes.DefaultTitle);
+            XAxisTitleFontSize = (decimal)(fonts.XAxisTitle ?? GraphFontSizes.DefaultXAxisTitle);
+            YAxisTitleFontSize = (decimal)(fonts.YAxisTitle ?? GraphFontSizes.DefaultYAxisTitle);
+            XTickLabelFontSize = (decimal)(fonts.XTickLabel ?? GraphFontSizes.DefaultXTickLabel);
+            YTickLabelFontSize = (decimal)(fonts.YTickLabel ?? GraphFontSizes.DefaultYTickLabel);
+            LegendFontSize = (decimal)(fonts.Legend ?? GraphFontSizes.DefaultLegend);
+            StatisticsFontSize = (decimal)(fonts.Statistics ?? GraphFontSizes.DefaultStatistics);
+            PanelTitleFontSize = (decimal)(fonts.PanelTitle ?? GraphFontSizes.DefaultPanelTitle);
+            ReferenceLineLabelFontSize = (decimal)(fonts.ReferenceLineLabel ?? GraphFontSizes.DefaultReferenceLineLabel);
+        }
+        finally
+        {
+            _syncing = false;
+        }
+
+        Changed();
+    }
+
+    private GraphFontSizes CurrentFontSizes() => new(
+        ToFloat(TitleFontSize),
+        ToFloat(XAxisTitleFontSize),
+        ToFloat(YAxisTitleFontSize),
+        ToFloat(XTickLabelFontSize),
+        ToFloat(YTickLabelFontSize),
+        ToFloat(LegendFontSize),
+        ToFloat(StatisticsFontSize),
+        ToFloat(PanelTitleFontSize),
+        ToFloat(ReferenceLineLabelFontSize));
+
+    private static float ToFloat(decimal? value) => value is { } v ? (float)v : float.NaN;
+
+    partial void OnTitleFontSizeChanged(decimal? value) { if (!_syncing) Changed(); }
+    partial void OnXAxisTitleFontSizeChanged(decimal? value) { if (!_syncing) Changed(); }
+    partial void OnYAxisTitleFontSizeChanged(decimal? value) { if (!_syncing) Changed(); }
+    partial void OnXTickLabelFontSizeChanged(decimal? value) { if (!_syncing) Changed(); }
+    partial void OnYTickLabelFontSizeChanged(decimal? value) { if (!_syncing) Changed(); }
+    partial void OnLegendFontSizeChanged(decimal? value) { if (!_syncing) Changed(); }
+    partial void OnStatisticsFontSizeChanged(decimal? value) { if (!_syncing) Changed(); }
+    partial void OnPanelTitleFontSizeChanged(decimal? value) { if (!_syncing) Changed(); }
+    partial void OnReferenceLineLabelFontSizeChanged(decimal? value) { if (!_syncing) Changed(); }
 }

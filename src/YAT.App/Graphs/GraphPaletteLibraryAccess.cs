@@ -11,16 +11,35 @@ namespace YAT.app.Graphs;
 public sealed class GraphPaletteLibraryAccess : IGraphPaletteLibraryAccess
 {
     private readonly GraphPaletteLibraryService _service;
+    private readonly IGraphAppearanceDefaultsStore? _defaultsStore;
     private bool _managerOpened;
 
-    public GraphPaletteLibraryAccess(GraphPaletteLibraryService service)
+    public GraphPaletteLibraryAccess(GraphPaletteLibraryService service, IGraphAppearanceDefaultsStore? defaultsStore = null)
     {
         ArgumentNullException.ThrowIfNull(service);
         _service = service;
+        _defaultsStore = defaultsStore;
     }
 
-    // How a new graph setup's appearance begins: a copy of the default palette's colours as they are now, or YAT Default.
-    public GraphAppearanceOptions DefaultAppearance => _service.DefaultAppearance;
+    // How a new graph setup's appearance begins: a copy of the default palette's colours as they are now, or YAT Default,
+    // plus any saved user default font sizes.
+    public GraphAppearanceOptions DefaultAppearance
+    {
+        get
+        {
+            var appearance = _service.DefaultAppearance;
+            var fonts = DefaultFontSizes.NormalizedOrNull();
+            return fonts is null ? appearance : appearance with { FontSizes = fonts };
+        }
+    }
+
+    public GraphFontSizes DefaultFontSizes => _defaultsStore?.Load() ?? GraphFontSizes.Default;
+
+    public bool SaveDefaultFontSizes(GraphFontSizes fontSizes)
+    {
+        ArgumentNullException.ThrowIfNull(fontSizes);
+        return _defaultsStore?.Save(fontSizes) ?? false;
+    }
 
     public GraphPaletteChoices Choices
     {
