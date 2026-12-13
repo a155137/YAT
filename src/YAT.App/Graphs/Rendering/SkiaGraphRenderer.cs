@@ -73,12 +73,13 @@ public sealed class SkiaGraphRenderer
             value => (float)transform.ToScreenX(value),
             label => GraphTextFallback.MeasureText(tickFont, CategoryLabel(label, tickFont, metrics)),
             theme.TickLabelFontSize / 2);
+        var yTicks = ShownYTicks(model.YAxis, layout, transform, tickFont);
 
-        DrawGrid(canvas, model, xTicks, layout, transform, theme, stroke);
+        DrawGrid(canvas, xTicks, yTicks, layout, transform, theme, stroke);
         DrawPlot(canvas, layout, transform, theme, plot);
         DrawReferenceLines(canvas, model, layout, transform, theme);
         DrawAxisLines(canvas, layout, theme, stroke);
-        DrawTicks(canvas, model, xTicks, layout, metrics, transform, theme, stroke, fill, tickFont);
+        DrawTicks(canvas, xTicks, yTicks, layout, metrics, transform, theme, stroke, fill, tickFont);
         DrawAxisTitles(canvas, model, layout, theme, fill, axisTitleFont);
         DrawTitle(canvas, model, layout, theme, fill, titleFont);
         DrawReferenceLabels(canvas, model, layout, transform, theme, fill, tickFont);
@@ -201,10 +202,78 @@ public sealed class SkiaGraphRenderer
         };
     }
 
+    private static IReadOnlyList<GraphAxisTick> ShownYTicks(
+        GraphAxisModel yAxis,
+        GraphLayout layout,
+        GraphCoordinateTransform transform,
+        SKFont tickFont)
+    {
+        if (yAxis.Scale != GraphAxisScale.Probability || yAxis.Ticks.Count < 2)
+        {
+            return yAxis.Ticks;
+        }
+
+        var visible = new List<(GraphAxisTick Tick, float Y)>(yAxis.Ticks.Count);
+        foreach (var tick in yAxis.Ticks)
+        {
+            var y = (float)transform.ToScreenY(tick.Value);
+            if (IsVisible(y, layout.PlotArea.Top, layout.PlotArea.Bottom))
+            {
+                visible.Add((tick, y));
+            }
+        }
+
+        if (visible.Count < 2)
+        {
+            return yAxis.Ticks;
+        }
+
+        var minimumSpacing = LineHeight(tickFont) + 2f;
+        var anchor = 0;
+        for (var i = 1; i < visible.Count; i++)
+        {
+            if (Math.Abs(visible[i].Tick.Value) < Math.Abs(visible[anchor].Tick.Value))
+            {
+                anchor = i;
+            }
+        }
+
+        for (var step = 1; step < visible.Count; step++)
+        {
+            var kept = new List<GraphAxisTick>();
+            float? previousY = null;
+            var fits = true;
+            for (var i = 0; i < visible.Count; i++)
+            {
+                if ((i - anchor) % step != 0)
+                {
+                    continue;
+                }
+
+                var (tick, y) = visible[i];
+                if (previousY is { } prev && Math.Abs(prev - y) < minimumSpacing)
+                {
+                    fits = false;
+                    break;
+                }
+
+                kept.Add(tick);
+                previousY = y;
+            }
+
+            if (fits)
+            {
+                return step == 1 ? yAxis.Ticks : kept;
+            }
+        }
+
+        return [visible[anchor].Tick];
+    }
+
     private static void DrawGrid(
         SKCanvas canvas,
-        GraphRenderModel model,
         IReadOnlyList<GraphAxisTick> xTicks,
+        IReadOnlyList<GraphAxisTick> yTicks,
         GraphLayout layout,
         GraphCoordinateTransform transform,
         GraphTheme theme,
@@ -231,7 +300,7 @@ public sealed class SkiaGraphRenderer
             }
         }
 
-        foreach (var tick in model.YAxis.Ticks)
+        foreach (var tick in yTicks)
         {
             var y = (float)transform.ToScreenY(tick.Value);
             if (IsVisible(y, layout.PlotArea.Top, layout.PlotArea.Bottom))
@@ -275,8 +344,8 @@ public sealed class SkiaGraphRenderer
 
     private static void DrawTicks(
         SKCanvas canvas,
-        GraphRenderModel model,
         IReadOnlyList<GraphAxisTick> xTicks,
+        IReadOnlyList<GraphAxisTick> yTicks,
         GraphLayout layout,
         GraphLayoutMetrics metrics,
         GraphCoordinateTransform transform,
@@ -305,7 +374,7 @@ public sealed class SkiaGraphRenderer
             GraphTextFallback.DrawText(canvas, CategoryLabel(tick.Label, tickFont, metrics), x, labelBaseline, SKTextAlign.Center, tickFont, fill);
         }
 
-        foreach (var tick in model.YAxis.Ticks)
+        foreach (var tick in yTicks)
         {
             var y = (float)transform.ToScreenY(tick.Value);
             if (!IsVisible(y, layout.PlotArea.Top, layout.PlotArea.Bottom))

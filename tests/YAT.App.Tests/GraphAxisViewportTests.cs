@@ -309,7 +309,7 @@ public class GraphAxisViewportTests
         Assert.Equal(GraphAxisScale.Probability, axis.Scale);
         Assert.Equal(ProbabilityAxis.Score(1), axis.Range.Minimum);
         Assert.Equal(ProbabilityAxis.Score(99), axis.Range.Maximum);
-        Assert.Equal(["1", "2", "5", "10", "20", "30", "50", "70", "80", "90", "95", "98", "99"], axis.Ticks.Select(tick => tick.Label));
+        Assert.Equal(["1", "5", "20", "50", "80", "95", "99"], axis.Ticks.Select(tick => tick.Label));
         Assert.All(axis.Ticks, tick => Assert.Equal(ProbabilityAxis.Score(double.Parse(tick.Label, CultureInfo.InvariantCulture)), tick.Value));
 
         // And back: the automatic ends read in percent.
@@ -428,7 +428,11 @@ public class GraphAxisViewportTests
 
         // A probability axis says its automatic end in percent.
         var probability = Build(GraphType.ProbabilityPlot);
-        var percent = Assert.Single(GraphAxisViewportBuilder.Conflicts(probability.Frame, GraphTypeDefinitions.For(GraphType.ProbabilityPlot), Y(99.9999, null)));
+        var narrowFrame = probability.Frame.WithYAxis(new GraphAxisModel(
+            new GraphAxisRange(ProbabilityAxis.Score(0.1), ProbabilityAxis.Score(99.9)),
+            ProbabilityAxis.Ticks(new GraphAxisRange(ProbabilityAxis.Score(0.1), ProbabilityAxis.Score(99.9))),
+            ProbabilityAxis.Title) { Scale = GraphAxisScale.Probability });
+        var percent = Assert.Single(GraphAxisViewportBuilder.Conflicts(narrowFrame, GraphTypeDefinitions.For(GraphType.ProbabilityPlot), Y(99.9999, null)));
         Assert.Contains("(99.9999)", percent);
         Assert.Contains("automatic Y-axis maximum (99.9", percent);
     }

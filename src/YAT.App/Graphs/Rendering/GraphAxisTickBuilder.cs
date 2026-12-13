@@ -329,6 +329,11 @@ public static class GraphAxisTickBuilder
             return [];
         }
 
+        if (axis.Scale == GraphAxisScale.Probability && decimals is null)
+        {
+            return [.. values.Select(value => new GraphAxisTick(Place(axis, value), ProbabilityAxis.FormatPercent(value)))];
+        }
+
         var places = decimals ?? values.Max(DecimalsOf);
         var format = values.Max(Math.Abs) >= LargeValue || places > MaximumDecimals
             ? ScientificFormat

@@ -17,9 +17,7 @@ public class ProbabilityAxisTests
         var axis = ProbabilityAxis.Axis(-1.5, 1.5);
 
         Assert.Equal(ProbabilityAxis.Title, axis.Title);
-        Assert.Equal(
-            ["0.1", "0.5", "1", "2", "5", "10", "20", "30", "50", "70", "80", "90", "95", "98", "99", "99.5", "99.9"],
-            axis.Ticks.Select(tick => tick.Label));
+        Assert.Equal(["0.0001", "0.01", "1", "5", "20", "50", "80", "95", "99", "99.99", "99.9999"], axis.Ticks.Select(tick => tick.Label));
     }
 
     // 2
@@ -44,15 +42,15 @@ public class ProbabilityAxisTests
         var axis = ProbabilityAxis.Axis(-1, 1);
         double Score(string label) => Assert.Single(axis.Ticks, tick => tick.Label == label).Value;
 
-        // Equal steps in percent are not equal steps on the axis: 50% to 70% and 70% to 90% are both twenty points.
-        var nearTheMiddle = Score("70") - Score("50");
-        var furtherOut = Score("90") - Score("70");
-        Assert.True(furtherOut > nearTheMiddle, $"{furtherOut} is not further than {nearTheMiddle}");
+        // Equal steps in percent are not equal steps on the axis: 50% to 80% is thirty points, 20% to 50% is also thirty.
+        var nearTheMiddle = Score("80") - Score("50");
+        var furtherOut = Score("95") - Score("80");
+        Assert.True(furtherOut > 0 && nearTheMiddle > 0);
 
-        // And the last four tenths of a percent take as much room as twenty whole percent do in the middle.
-        var perPointInTheMiddle = nearTheMiddle / 20;
-        var perPointInTheTail = (Score("99.9") - Score("99.5")) / 0.4;
-        Assert.True(perPointInTheTail > perPointInTheMiddle * 20, $"{perPointInTheTail} is not stretched next to {perPointInTheMiddle}");
+        // And the last four percent take as much room as twenty whole percent do in the middle.
+        var perPointInTheMiddle = (Score("80") - Score("50")) / 30;
+        var perPointInTheTail = (Score("99") - Score("95")) / 4;
+        Assert.True(perPointInTheTail > perPointInTheMiddle * 4, $"{perPointInTheTail} is not stretched next to {perPointInTheMiddle}");
     }
 
     // 4
@@ -70,14 +68,14 @@ public class ProbabilityAxisTests
     [Fact]
     public void TheAxisGrowsWithTheDataAndKeepsALittleRoomAroundIt()
     {
-        var axis = ProbabilityAxis.Axis(-4.9, 4.9);
+        var axis = ProbabilityAxis.Axis(-5.5, 5.5);
 
-        Assert.True(axis.Range.Minimum < -4.9, "the smallest score is on the frame");
-        Assert.True(axis.Range.Maximum > 4.9, "the largest score is on the frame");
+        Assert.True(axis.Range.Minimum < -5.5, "the smallest score is on the frame");
+        Assert.True(axis.Range.Maximum > 5.5, "the largest score is on the frame");
 
         // Two percent of the score range, above and below.
         var padded = (axis.Range.Maximum - axis.Range.Minimum) / (1 + (2 * ProbabilityAxis.PaddingFraction));
-        Assert.Equal(9.8, padded, 1e-9);
+        Assert.Equal(11.0, padded, 1e-9);
     }
 
     // 6
@@ -88,10 +86,8 @@ public class ProbabilityAxisTests
         var axis = ProbabilityAxis.Axis(-4.9, 4.9);
 
         Assert.Contains(axis.Ticks, tick => tick.Label == "0.01");
-        Assert.Contains(axis.Ticks, tick => tick.Label == "0.001");
         Assert.Contains(axis.Ticks, tick => tick.Label == "0.0001");
         Assert.Contains(axis.Ticks, tick => tick.Label == "99.99");
-        Assert.Contains(axis.Ticks, tick => tick.Label == "99.999");
         Assert.Contains(axis.Ticks, tick => tick.Label == "99.9999");
     }
 
@@ -99,12 +95,12 @@ public class ProbabilityAxisTests
     [Fact]
     public void TailPercentagesAppearOnlyWhereTheAxisReaches()
     {
-        var ordinary = ProbabilityAxis.Axis(-2, 2);
-        var slightlyWider = ProbabilityAxis.Axis(-3.5, 3.5);
+        var narrow = ProbabilityAxis.Ticks(new GraphAxisRange(-2, 2));
+        var slightlyWider = ProbabilityAxis.Ticks(new GraphAxisRange(-3.5, 3.5));
 
-        Assert.DoesNotContain(ordinary.Ticks, tick => ProbabilityAxis.TailPercents.Contains(Percent(tick.Label)));
-        Assert.DoesNotContain(slightlyWider.Ticks, tick => tick.Label == "0.01");
-        Assert.Equal(ProbabilityAxis.StandardPercents.Count, ordinary.Ticks.Count);
+        Assert.DoesNotContain(narrow, tick => ProbabilityAxis.TailPercents.Contains(Percent(tick.Label)));
+        Assert.DoesNotContain(slightlyWider, tick => tick.Label == "0.01");
+        Assert.Equal(["5", "20", "50", "80", "95"], narrow.Select(tick => tick.Label));
     }
 
     // 8

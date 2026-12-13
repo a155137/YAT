@@ -16,7 +16,12 @@ public static class ProbabilityAxis
     // are not drawn on the frame.
     public const double PaddingFraction = 0.02;
 
-    // The percentages a probability plot is always read at.
+    // The default sparse major percentages for Auto Scale: evenly spaced in normal-score space and readable without
+    // crowding, expanding into the far tails only when the data reaches them.
+    public static readonly IReadOnlyList<double> MajorPercents =
+        [0.0001, 0.01, 1, 5, 20, 50, 80, 95, 99, 99.99, 99.9999];
+
+    // The standard percentages used when a restricted manual range needs finer detail than MajorPercents provides.
     public static readonly IReadOnlyList<double> StandardPercents =
         [0.1, 0.5, 1, 2, 5, 10, 20, 30, 50, 70, 80, 90, 95, 98, 99, 99.5, 99.9];
 
@@ -27,6 +32,9 @@ public static class ProbabilityAxis
         [0.0001, 0.001, 0.01, 99.99, 99.999, 99.9999];
 
     private const string PercentFormat = "0.######";
+
+    public static string FormatPercent(double percent) =>
+        percent.ToString(PercentFormat, CultureInfo.InvariantCulture);
 
     // The normal score a percentage sits at.
     public static double Score(double percent) => NormalDistribution.InverseCdf(percent / 100);
@@ -45,16 +53,27 @@ public static class ProbabilityAxis
             throw new ArgumentException("The axis range must be finite and non-empty.", nameof(scoreRange));
         }
 
-        var percents = StandardPercents.Concat(TailPercents)
+        var major = MajorPercents
             .Where(percent => Score(percent) is var score && score >= scoreRange.Minimum && score <= scoreRange.Maximum)
             .Order()
             .ToList();
-        if (percents.Count >= 2)
+        if (major.Count >= 3)
         {
             return
             [
-                .. percents.Select(percent =>
-                    new GraphAxisTick(Score(percent), percent.ToString(PercentFormat, CultureInfo.InvariantCulture)))
+                .. major.Select(percent => new GraphAxisTick(Score(percent), FormatPercent(percent)))
+            ];
+        }
+
+        var detailed = StandardPercents.Concat(TailPercents)
+            .Where(percent => Score(percent) is var score && score >= scoreRange.Minimum && score <= scoreRange.Maximum)
+            .Order()
+            .ToList();
+        if (detailed.Count >= 3)
+        {
+            return
+            [
+                .. detailed.Select(percent => new GraphAxisTick(Score(percent), FormatPercent(percent)))
             ];
         }
 
@@ -76,12 +95,12 @@ public static class ProbabilityAxis
             .. GraphAxisTicks.Nice(new GraphAxisRange(lowest, highest))
                 .Where(tick => tick.Value is > 0 and < 100 && Score(tick.Value) is var score
                     && double.IsFinite(score) && score >= scoreRange.Minimum && score <= scoreRange.Maximum)
-                .Select(tick => new GraphAxisTick(Score(tick.Value), tick.Label))
+                .Select(tick => new GraphAxisTick(Score(tick.Value), FormatPercent(tick.Value)))
         ];
     }
 
-    // The axis for scores between minimumScore and maximumScore: at least the standard range of 0.1% to 99.9%, wider
-    // when the data is, with the tail percentages that the result reaches.
+    // The axis for scores between minimumScore and maximumScore: at least the default range of 0.0001% to 99.9999%,
+    // wider when the data is, with the preferred major percentages.
     public static GraphAxisModel Axis(double minimumScore, double maximumScore)
     {
         if (!double.IsFinite(minimumScore) || !double.IsFinite(maximumScore))
@@ -95,29 +114,10 @@ public static class ProbabilityAxis
                 $"The largest score ({maximumScore}) must not be smaller than the smallest ({minimumScore}).", nameof(maximumScore));
         }
 
-        var lower = Math.Min(Score(StandardPercents[0]), minimumScore);
-        var upper = Math.Max(Score(StandardPercents[^1]), maximumScore);
+        var lower = Math.Min(Score(MajorPercents[0]), minimumScore);
+        var upper = Math.Max(Score(MajorPercents[^1]), maximumScore);
         var padding = (upper - lower) * PaddingFraction;
         var range = new GraphAxisRange(lower - padding, upper + padding);
-
-        var percents = new List<double>(StandardPercents);
-        foreach (var percent in TailPercents)
-        {
-            var score = Score(percent);
-            if (score >= range.Minimum && score <= range.Maximum)
-            {
-                percents.Add(percent);
-            }
-        }
-
-        percents.Sort();
-
-        var ticks = new List<GraphAxisTick>(percents.Count);
-        foreach (var percent in percents)
-        {
-            ticks.Add(new GraphAxisTick(Score(percent), percent.ToString(PercentFormat, CultureInfo.InvariantCulture)));
-        }
-
-        return new GraphAxisModel(range, ticks, Title) { Scale = GraphAxisScale.Probability };
+        return new GraphAxisModel(range, Ticks(range), Title) { Scale = GraphAxisScale.Probability };
     }
 }

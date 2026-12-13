@@ -79,7 +79,10 @@ public class GraphAppearanceTests
 
             case GraphType.ProbabilityPlot:
             {
-                var univariate = new UnivariateGraphData(type, Guid.Empty, Column("Reg1"), Reg1, group);
+                var values = groups > 1
+                    ? [.. Reg1.Select((value, index) => value + ((index % groups) * 0.02))]
+                    : Reg1;
+                var univariate = new UnivariateGraphData(type, Guid.Empty, Column("Reg1"), values, group);
                 var model = new ProbabilityPlotRenderModelBuilder().Build(univariate, new ProbabilityPlotLabels("Reg1", group?.Column.Name), Token)!;
                 (data, built) = (univariate, (model.Frame, new ProbabilityPlotRenderer(model), model));
                 break;

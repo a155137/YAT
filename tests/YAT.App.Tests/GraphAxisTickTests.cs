@@ -229,7 +229,7 @@ public class GraphAxisTickTests
         Assert.Equal(["1", "50", "99"], Labels(custom));
         Assert.Equal([ProbabilityAxis.Score(1), 0, ProbabilityAxis.Score(99)], custom.Ticks.Select(tick => tick.Value));
 
-        Assert.Equal(["0.1", "50.0"], Labels(graph.WithAxisScale(GraphAxisRangeOptions.Default, YTicks(Values(0.1, 50))).Frame.YAxis));
+        Assert.Equal(["0.1", "50"], Labels(graph.WithAxisScale(GraphAxisRangeOptions.Default, YTicks(Values(0.1, 50))).Frame.YAxis));
     }
 
     [Fact]
@@ -577,7 +577,7 @@ public class GraphAxisTickTests
         var dialog = Dialog(GraphType.ProbabilityPlot, GraphAxisField.Y);
 
         Assert.Equal(string.Empty, dialog.IntervalText);
-        Assert.StartsWith("0.1, 0.5, 1, 2, 5, 10", dialog.ValuesText);
+        Assert.StartsWith("0.0001, 0.01, 1, 5, 20, 50, 80, 95, 99, 99.99, 99.9999", dialog.ValuesText);
         Assert.Equal("%", dialog.Unit);
     }
 
