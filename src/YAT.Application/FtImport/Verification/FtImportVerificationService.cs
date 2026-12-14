@@ -229,7 +229,8 @@ public sealed class FtImportVerificationService
                         err);
                 }
 
-                if (!unionIdentities.Contains(identity))
+                if (!request.PreserveSelectedMeasurementOrderForRecoveredImport &&
+                    !unionIdentities.Contains(identity))
                 {
                     var err = $"Selected measurement identity '{identity}' was not found in any selected source file.";
                     parsingErrors.Add(err);
@@ -241,15 +242,28 @@ public sealed class FtImportVerificationService
                 }
             }
 
-            // Independently derive deterministic union first-seen measurement order from raw user selection intent.
-            var orderedSelectedIdentities = new string[seenSelected.Count];
-            var ordIdx = 0;
-            for (var i = 0; i < unionIdentityOrder.Count; i++)
+            // Independently derive deterministic union first-seen measurement order from raw user selection intent,
+            // or preserve the pre-streaming selected column order when late Lot exclusion removed earlier/exclusive columns.
+            string[] orderedSelectedIdentities;
+            if (request.PreserveSelectedMeasurementOrderForRecoveredImport)
             {
-                var candidate = unionIdentityOrder[i];
-                if (seenSelected.Contains(candidate))
+                orderedSelectedIdentities = new string[request.SelectedMeasurementIdentities.Count];
+                for (var i = 0; i < request.SelectedMeasurementIdentities.Count; i++)
                 {
-                    orderedSelectedIdentities[ordIdx++] = candidate;
+                    orderedSelectedIdentities[i] = request.SelectedMeasurementIdentities[i];
+                }
+            }
+            else
+            {
+                orderedSelectedIdentities = new string[seenSelected.Count];
+                var ordIdx = 0;
+                for (var i = 0; i < unionIdentityOrder.Count; i++)
+                {
+                    var candidate = unionIdentityOrder[i];
+                    if (seenSelected.Contains(candidate))
+                    {
+                        orderedSelectedIdentities[ordIdx++] = candidate;
+                    }
                 }
             }
 

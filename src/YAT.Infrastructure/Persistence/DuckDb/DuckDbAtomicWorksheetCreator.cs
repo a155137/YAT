@@ -279,22 +279,38 @@ public sealed class DuckDbAtomicWorksheetCreator : IAtomicWorksheetCreator
         try
         {
             appender = connection.CreateAppender(tableName);
-            writer = new DuckDbRawRowWriter(appender, columns, cancellationToken);
+            writer = new DuckDbRawRowWriter(appender, columns, cancellationToken, connection, tableName, _database);
             writeRows(writer);
+            appender = writer.CurrentAppender;
+            appenderClosed = writer.HasClosedCurrentAppender;
             if (writer.IsRowOpen)
             {
                 throw new InvalidOperationException("The streaming write left an open row.");
             }
 
+            if (writer.IsInLot)
+            {
+                throw new InvalidOperationException("The streaming write left an active lot uncommitted.");
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
             PhaseHook?.Invoke(DuckDbAtomicWorksheetPhase.BeforeAppenderClose);
-            appender.Close();
-            appenderClosed = true;
+            if (appender is not null && !appenderClosed)
+            {
+                appender.Close();
+                appenderClosed = true;
+            }
             PhaseHook?.Invoke(DuckDbAtomicWorksheetPhase.AfterAppenderClose);
             return writer.RowCount;
         }
         catch (Exception exception)
         {
+            if (writer is not null && !appenderClosed)
+            {
+                appender = writer.CurrentAppender;
+                appenderClosed = writer.HasClosedCurrentAppender;
+            }
+
             primaryException = exception;
             throw;
         }

@@ -23,3 +23,15 @@ public interface IRawDataRowWriter
 
     void EndRow();
 }
+
+/// <summary>
+/// Optional extension implemented by transactional writers that support atomic per-Lot discard within a single transaction.
+/// </summary>
+public interface ILotScopedRawDataRowWriter : IRawDataRowWriter
+{
+    void BeginLot();
+
+    void CommitLot();
+
+    void DiscardLot();
+}

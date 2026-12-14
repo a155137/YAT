@@ -13,13 +13,16 @@ namespace YAT.Infrastructure.Persistence.DuckDb;
 // Protocol violations throw InvalidOperationException; a non-finite number throws ArgumentException. Cancellation is
 // checked every CancellationCheckInterval written values (row starts included), so a single very wide row is still
 // checked at bounded intervals. Detach ends the writer's lifetime: any later call throws ObjectDisposedException.
-internal sealed class DuckDbRawRowWriter : IRawDataRowWriter
+internal sealed class DuckDbRawRowWriter : ILotScopedRawDataRowWriter
 {
     internal const int CancellationCheckInterval = 16_384;
 
     private const int InitialScratchBytes = 4096;
 
-    private readonly DuckDBAppender _appender;
+    private DuckDBAppender? _appender;
+    private readonly DuckDBConnection? _connection;
+    private readonly string? _tableName;
+    private readonly DuckDbProjectDatabase? _database;
     private readonly WorksheetDataType[] _types;
     private readonly CancellationToken _cancellationToken;
     private IDuckDBAppenderRow? _row;
@@ -27,13 +30,32 @@ internal sealed class DuckDbRawRowWriter : IRawDataRowWriter
     private int _workSinceCheck;
     private byte[]? _scratch;
     private bool _detached;
+    private bool _inLot;
+    private long _lotStartRowCount;
 
-    public DuckDbRawRowWriter(DuckDBAppender appender, IReadOnlyList<RawColumnSchema> columns, CancellationToken cancellationToken)
+    public DuckDbRawRowWriter(
+        DuckDBAppender appender,
+        IReadOnlyList<RawColumnSchema> columns,
+        CancellationToken cancellationToken,
+        DuckDBConnection? connection = null,
+        string? tableName = null,
+        DuckDbProjectDatabase? database = null)
     {
         _appender = appender;
+        _connection = connection;
+        _tableName = tableName;
+        _database = database;
         _types = columns.Select(column => column.DataType).ToArray();
         _cancellationToken = cancellationToken;
     }
+
+    internal DuckDBAppender? CurrentAppender => _appender;
+
+    internal bool HasClosedCurrentAppender { get; private set; }
+
+    internal Action? BeforeDeleteHook { get; set; }
+
+    internal Action? BeforeReopenAppenderHook { get; set; }
 
     // Rows begun and ended so far.
     public long RowCount { get; private set; }
@@ -45,12 +67,119 @@ internal sealed class DuckDbRawRowWriter : IRawDataRowWriter
 
     public bool IsRowOpen => _row is not null;
 
+    public bool IsInLot => _inLot;
+
+    public void BeginLot()
+    {
+        ThrowIfDetached();
+        if (_row is not null)
+        {
+            throw new InvalidOperationException("Cannot begin a lot while a row is open.");
+        }
+
+        if (_inLot)
+        {
+            throw new InvalidOperationException("A lot is already active.");
+        }
+
+        if (_connection is null || string.IsNullOrEmpty(_tableName))
+        {
+            throw new NotSupportedException("Lot-scoped recovery is not supported by this writer.");
+        }
+
+        _lotStartRowCount = RowCount;
+        _inLot = true;
+    }
+
+    public void CommitLot()
+    {
+        ThrowIfDetached();
+        if (_row is not null)
+        {
+            throw new InvalidOperationException("Cannot commit a lot while a row is open.");
+        }
+
+        if (!_inLot)
+        {
+            throw new InvalidOperationException("No active lot to commit.");
+        }
+
+        _inLot = false;
+    }
+
+    public void DiscardLot()
+    {
+        ThrowIfDetached();
+        if (_row is not null)
+        {
+            throw new InvalidOperationException("Cannot discard a lot while a row is open.");
+        }
+
+        if (!_inLot)
+        {
+            throw new InvalidOperationException("No active lot to discard.");
+        }
+
+        if (_connection is null || string.IsNullOrEmpty(_tableName))
+        {
+            throw new NotSupportedException("Lot-scoped recovery is not supported by this writer.");
+        }
+
+        var previousAppender = _appender ?? throw new InvalidOperationException("No active DuckDB appender is available.");
+        _nextColumn = 0;
+
+        // Flush/close current appender so rows written so far become visible to DELETE within the same transaction.
+        // Only mark HasClosedCurrentAppender after Close() succeeds so CleanupOnExit can still Clear() on Close failure.
+        previousAppender.Close();
+        HasClosedCurrentAppender = true;
+
+        try
+        {
+            previousAppender.Dispose();
+        }
+        catch (Exception disposeException)
+        {
+            _appender = null;
+            _database?.MarkFaulted(
+                $"The project database connection is unavailable because DuckDB appender cleanup failed during lot discard: {disposeException.Message}");
+            throw;
+        }
+
+        // Ownership of previousAppender is now cleanly released; if DELETE or CreateAppender throws,
+        // CleanupOnExit sees CurrentAppender == null and does not double-dispose.
+        _appender = null;
+
+        BeforeDeleteHook?.Invoke();
+
+        // Remove all rows written since _lotStartRowCount inside the active transaction.
+        using (var cmd = _connection.CreateCommand())
+        {
+            cmd.CommandText = $"DELETE FROM {DuckDbIdentifiers.Quote(_tableName)} WHERE \"row_index\" >= $startRow";
+            cmd.Parameters.Add(new DuckDBParameter("startRow", _lotStartRowCount));
+            cmd.ExecuteNonQuery();
+        }
+
+        RowCount = _lotStartRowCount;
+        _inLot = false;
+
+        BeforeReopenAppenderHook?.Invoke();
+
+        // Reopen appender for subsequent Lots in the same transaction.
+        _appender = _connection.CreateAppender(_tableName);
+        HasClosedCurrentAppender = false;
+    }
+
     public void BeginRow()
     {
         ThrowIfDetached();
         if (_row is not null)
         {
             throw new InvalidOperationException("The previous row has not been ended.");
+        }
+
+        if (_appender is null)
+        {
+            throw new InvalidOperationException("No active DuckDB appender is available.");
         }
 
         CountWork();

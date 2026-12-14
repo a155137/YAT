@@ -44,4 +44,13 @@ public sealed record FtStreamingImportResult(
     IReadOnlyList<FtImportDiagnostic> Errors,
     IReadOnlyList<FtImportDiagnostic> Warnings,
     IReadOnlyList<FtImportDiagnostic> AllDiagnostics,
-    FtImportVerificationResult? VerificationResult = null);
+    FtImportVerificationResult? VerificationResult = null,
+    FtImportOutcomeStatus? OutcomeStatus = null,
+    IReadOnlyList<FtExcludedLotSummary>? ExcludedLots = null,
+    IReadOnlyList<string>? ColumnsExclusiveToExcludedLots = null)
+{
+    public FtImportOutcomeStatus EffectiveOutcomeStatus =>
+        OutcomeStatus ?? (IsSuccess
+            ? (ExcludedLots is { Count: > 0 } ? FtImportOutcomeStatus.SucceededWithExcludedLots : FtImportOutcomeStatus.Succeeded)
+            : FtImportOutcomeStatus.Failed);
+}

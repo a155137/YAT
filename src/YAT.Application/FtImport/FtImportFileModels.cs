@@ -52,7 +52,11 @@ public enum FtImportDiagnosticCode
     ExternalHeaderUnused,
     VerificationMismatch,
     VerificationFailed,
-    VerificationSourceIntegrityFailed
+    VerificationSourceIntegrityFailed,
+    RecordTooLarge,
+    LotExcludedDuringRecovery,
+    AllLotsExcluded,
+    ColumnsExclusiveToExcludedLots
 }
 
 public sealed record FtImportDiagnostic(

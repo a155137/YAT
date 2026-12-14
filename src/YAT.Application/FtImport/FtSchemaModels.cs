@@ -61,7 +61,8 @@ public sealed record FtSchemaScanResult(
     FtUnionSchema? UnionSchema,
     IReadOnlyList<FtImportDiagnostic> Errors,
     IReadOnlyList<FtImportDiagnostic> Warnings,
-    IReadOnlyList<FtImportDiagnostic> AllDiagnostics);
+    IReadOnlyList<FtImportDiagnostic> AllDiagnostics,
+    IReadOnlyList<FtExcludedLotSummary>? ExcludedLots = null);
 
 // Explicit classification of whether a selected output measurement column exists in a specific source file's schema.
 // Distinguishes schema-level absence (FT-03.3 writes Numeric 0) from cell-level Missing values or Parse Errors.

@@ -76,7 +76,8 @@ public sealed record FtImportVerificationRequest(
     bool IsEnabled = true,
     int MaxMismatchDetails = 20,
     bool IgnoreFilenameCase = false,
-    bool ForceImport = false);
+    bool ForceImport = false,
+    bool PreserveSelectedMeasurementOrderForRecoveredImport = false);
 
 /// <summary>
 /// Immutable result of independent FT import data verification.

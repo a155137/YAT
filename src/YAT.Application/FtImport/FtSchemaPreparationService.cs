@@ -25,6 +25,12 @@ public sealed class FtSchemaPreparationService
 
     public FtSchemaScanResult ScanUnionSchema(
         FtImportPlan importPlan,
+        CancellationToken cancellationToken = default) =>
+        ScanUnionSchema(importPlan, FtImportRecoveryMode.Strict, cancellationToken);
+
+    public FtSchemaScanResult ScanUnionSchema(
+        FtImportPlan importPlan,
+        FtImportRecoveryMode recoveryMode,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(importPlan);
@@ -32,6 +38,7 @@ public sealed class FtSchemaPreparationService
 
         var errors = new List<FtImportDiagnostic>();
         var warnings = new List<FtImportDiagnostic>();
+        var excludedLots = new List<FtExcludedLotSummary>();
 
         var planSnapshot = CloneImportPlan(importPlan);
         var profileSnapshot = planSnapshot.ProfileSnapshot;
@@ -62,120 +69,310 @@ public sealed class FtSchemaPreparationService
         var scannedFiles = new List<FtScannedSourceFile>(planSnapshot.OrderedFiles.Count);
         var unionHeaders = new List<string>();
         var unionHeaderSet = new HashSet<string>(StringComparer.Ordinal);
+        var survivingLots = new List<FtPlannedLot>(planSnapshot.Lots.Count);
 
-        foreach (var file in planSnapshot.OrderedFiles)
+        if (recoveryMode == FtImportRecoveryMode.ExcludeAffectedLot)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var stampBefore = TryCaptureFileStamp(file.SourcePath);
-            try
+            foreach (var lot in planSnapshot.Lots)
             {
-                DatalogStructureScanResult scanResult;
-                string? archiveEntryName;
-                using (var opened = _opener.Open(file.SourcePath, cancellationToken))
+                cancellationToken.ThrowIfCancellationRequested();
+                var lotScanned = new List<FtScannedSourceFile>(lot.OrderedFiles.Count);
+                var lotWarnings = new List<FtImportDiagnostic>();
+                FtExcludedLotSummary? lotFailure = null;
+
+                foreach (var file in lot.OrderedFiles)
                 {
-                    archiveEntryName = opened.ArchiveEntryName;
-                    scanResult = _scanner.Scan(profileSnapshot, opened.Reader, cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var stampBefore = TryCaptureFileStamp(file.SourcePath);
+                    try
+                    {
+                        DatalogStructureScanResult scanResult;
+                        string? archiveEntryName;
+                        using (var opened = _opener.Open(file.SourcePath, cancellationToken))
+                        {
+                            archiveEntryName = opened.ArchiveEntryName;
+                            scanResult = _scanner.Scan(profileSnapshot, opened.Reader, cancellationToken);
+                        }
+
+                        var stampAfter = TryCaptureFileStamp(file.SourcePath);
+                        if (stampBefore is null || stampAfter is null || stampBefore != stampAfter)
+                        {
+                            var reason = $"Source '{file.FileName}' changed or became inaccessible while scanning its structure.";
+                            lotFailure = new FtExcludedLotSummary(
+                                lot.LotId,
+                                lot.TestStage,
+                                FtImportFailurePhase.StructureScan,
+                                file.FileName,
+                                Array.AsReadOnly(lot.OrderedFiles.Select(f => f.FileName).ToArray()),
+                                SourceRowNumber: null,
+                                ColumnHeader: null,
+                                FtImportDiagnosticCode.SourceFileChangedDuringScan,
+                                FtImportDiagnosticSanitizer.SanitizeReason(reason, file.SourcePath, file.FileName));
+                            break;
+                        }
+
+                        if (!scanResult.IsSuccess)
+                        {
+                            var firstDiag = scanResult.Diagnostics.Count > 0 ? scanResult.Diagnostics[0] : null;
+                            if (!TryClassifyRecoverableScanFailure(firstDiag, out var code))
+                            {
+                                var fatalMsg = firstDiag?.Message ?? "Datalog structure scan failed due to a non-recoverable error.";
+                                errors.Add(new FtImportDiagnostic(
+                                    FtImportDiagnosticSeverity.Error,
+                                    firstDiag?.Code == DatalogScanErrorCode.InvalidProfile
+                                        ? FtImportDiagnosticCode.InvalidProfile
+                                        : FtImportDiagnosticCode.StructureScanFailed,
+                                    fatalMsg,
+                                    SourcePath: file.SourcePath,
+                                    LotId: file.LotId,
+                                    TestStage: file.TestStage));
+                                return BuildScanFailure(errors, warnings, excludedLots);
+                            }
+
+                            var reason = FtImportDiagnosticSanitizer.SanitizeReason(
+                                firstDiag?.Message ?? "Datalog structure scan failed.",
+                                file.SourcePath,
+                                file.FileName);
+                            lotFailure = new FtExcludedLotSummary(
+                                lot.LotId,
+                                lot.TestStage,
+                                FtImportFailurePhase.StructureScan,
+                                file.FileName,
+                                Array.AsReadOnly(lot.OrderedFiles.Select(f => f.FileName).ToArray()),
+                                SourceRowNumber: firstDiag?.SourceRowNumber,
+                                ColumnHeader: null,
+                                code,
+                                reason);
+                            break;
+                        }
+
+                        var frozenStructure = FreezeStructure(scanResult);
+                        if (frozenStructure.ReservedIgnoredColumns.Count > 0)
+                        {
+                            lotWarnings.Add(new FtImportDiagnostic(
+                                FtImportDiagnosticSeverity.Warning,
+                                FtImportDiagnosticCode.ReservedHeadersIgnored,
+                                BuildReservedHeadersIgnoredWarning(file.FileName, frozenStructure.ReservedIgnoredColumns),
+                                SourcePath: file.SourcePath,
+                                LotId: file.LotId,
+                                TestStage: file.TestStage));
+                        }
+
+                        if (frozenStructure.NormalizedMeasurementHeaders.Count > 0)
+                        {
+                            lotWarnings.Add(new FtImportDiagnostic(
+                                FtImportDiagnosticSeverity.Warning,
+                                FtImportDiagnosticCode.MeasurementHeadersNormalized,
+                                BuildMeasurementHeadersNormalizedWarning(file.FileName, frozenStructure.NormalizedMeasurementHeaders),
+                                SourcePath: file.SourcePath,
+                                LotId: file.LotId,
+                                TestStage: file.TestStage));
+                        }
+
+                        if (frozenStructure.RenamedDuplicateMeasurementHeaders.Count > 0)
+                        {
+                            lotWarnings.Add(new FtImportDiagnostic(
+                                FtImportDiagnosticSeverity.Warning,
+                                FtImportDiagnosticCode.DuplicateMeasurementHeadersRenamed,
+                                BuildDuplicateMeasurementHeadersRenamedWarning(file.FileName, frozenStructure.RenamedDuplicateMeasurementHeaders),
+                                SourcePath: file.SourcePath,
+                                LotId: file.LotId,
+                                TestStage: file.TestStage));
+                        }
+
+                        var availableHeaders = new string[frozenStructure.AvailableTestHeaders.Count];
+                        for (var i = 0; i < frozenStructure.AvailableTestHeaders.Count; i++)
+                        {
+                            availableHeaders[i] = frozenStructure.AvailableTestHeaders[i].Name;
+                        }
+
+                        lotScanned.Add(new FtScannedSourceFile(
+                            SourceFile: file,
+                            Structure: frozenStructure,
+                            ArchiveEntryName: archiveEntryName,
+                            FileStamp: stampAfter,
+                            AvailableMeasurementHeaders: Array.AsReadOnly(availableHeaders)));
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (DatalogOpenException ex) when (IsRecoverableOpenError(ex.ErrorCode))
+                    {
+                        lotFailure = new FtExcludedLotSummary(
+                            lot.LotId,
+                            lot.TestStage,
+                            FtImportFailurePhase.StructureScan,
+                            file.FileName,
+                            Array.AsReadOnly(lot.OrderedFiles.Select(f => f.FileName).ToArray()),
+                            SourceRowNumber: null,
+                            ColumnHeader: null,
+                            FtImportDiagnosticCode.SourceOpenFailed,
+                            FtImportDiagnosticSanitizer.SanitizeReason(ex.Message, file.SourcePath, file.FileName));
+                        break;
+                    }
                 }
 
-                var stampAfter = TryCaptureFileStamp(file.SourcePath);
-                if (stampBefore is null || stampAfter is null || stampBefore != stampAfter)
+                if (lotFailure is not null)
                 {
-                    errors.Add(new FtImportDiagnostic(
-                        FtImportDiagnosticSeverity.Error,
-                        FtImportDiagnosticCode.SourceFileChangedDuringScan,
-                        $"Source '{file.FileName}' changed or became inaccessible while scanning its structure.",
-                        SourcePath: file.SourcePath,
-                        LotId: file.LotId,
-                        TestStage: file.TestStage));
+                    excludedLots.Add(lotFailure);
+                    var rowPart = lotFailure.SourceRowNumber is { } r ? $" (row {r})" : string.Empty;
+                    warnings.Add(new FtImportDiagnostic(
+                        FtImportDiagnosticSeverity.Warning,
+                        FtImportDiagnosticCode.LotExcludedDuringRecovery,
+                        $"Excluded Lot '{lotFailure.LotId}' ({lotFailure.AffectedFileNames.Count} file(s)) during structure scan because '{lotFailure.TriggerFileName}'{rowPart} failed: {lotFailure.Reason}",
+                        SourcePath: null,
+                        LotId: lotFailure.LotId,
+                        TestStage: lotFailure.TestStage));
                     continue;
                 }
 
-                if (!scanResult.IsSuccess)
+                survivingLots.Add(lot);
+                warnings.AddRange(lotWarnings);
+                foreach (var scanned in lotScanned)
                 {
-                    foreach (var diag in scanResult.Diagnostics)
+                    scannedFiles.Add(scanned);
+                    foreach (var header in scanned.AvailableMeasurementHeaders)
                     {
-                        var code = diag.Code == DatalogScanErrorCode.DuplicateHeader
-                            ? FtImportDiagnosticCode.DuplicateMeasurementHeader
-                            : FtImportDiagnosticCode.StructureScanFailed;
-                        var rowContext = diag.SourceRowNumber is { } row ? $" (row {row})" : string.Empty;
+                        if (unionHeaderSet.Add(header))
+                        {
+                            unionHeaders.Add(header);
+                        }
+                    }
+                }
+            }
+
+            if (survivingLots.Count == 0)
+            {
+                errors.Add(new FtImportDiagnostic(
+                    FtImportDiagnosticSeverity.Error,
+                    FtImportDiagnosticCode.AllLotsExcluded,
+                    $"All {excludedLots.Count} selected Lot(s) were excluded due to source errors during structure scan."));
+                return BuildScanFailure(errors, warnings, excludedLots);
+            }
+
+            planSnapshot = planSnapshot with
+            {
+                Lots = Array.AsReadOnly(survivingLots.ToArray()),
+                OrderedFiles = Array.AsReadOnly(survivingLots.SelectMany(l => l.OrderedFiles).ToArray())
+            };
+        }
+        else
+        {
+            foreach (var file in planSnapshot.OrderedFiles)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var stampBefore = TryCaptureFileStamp(file.SourcePath);
+                try
+                {
+                    DatalogStructureScanResult scanResult;
+                    string? archiveEntryName;
+                    using (var opened = _opener.Open(file.SourcePath, cancellationToken))
+                    {
+                        archiveEntryName = opened.ArchiveEntryName;
+                        scanResult = _scanner.Scan(profileSnapshot, opened.Reader, cancellationToken);
+                    }
+
+                    var stampAfter = TryCaptureFileStamp(file.SourcePath);
+                    if (stampBefore is null || stampAfter is null || stampBefore != stampAfter)
+                    {
                         errors.Add(new FtImportDiagnostic(
                             FtImportDiagnosticSeverity.Error,
-                            code,
-                            $"Source '{file.FileName}'{rowContext}: {diag.Message}",
+                            FtImportDiagnosticCode.SourceFileChangedDuringScan,
+                            $"Source '{file.FileName}' changed or became inaccessible while scanning its structure.",
+                            SourcePath: file.SourcePath,
+                            LotId: file.LotId,
+                            TestStage: file.TestStage));
+                        continue;
+                    }
+
+                    if (!scanResult.IsSuccess)
+                    {
+                        foreach (var diag in scanResult.Diagnostics)
+                        {
+                            var code = diag.Code == DatalogScanErrorCode.DuplicateHeader
+                                ? FtImportDiagnosticCode.DuplicateMeasurementHeader
+                                : FtImportDiagnosticCode.StructureScanFailed;
+                            var rowContext = diag.SourceRowNumber is { } row ? $" (row {row})" : string.Empty;
+                            errors.Add(new FtImportDiagnostic(
+                                FtImportDiagnosticSeverity.Error,
+                                code,
+                                $"Source '{file.FileName}'{rowContext}: {diag.Message}",
+                                SourcePath: file.SourcePath,
+                                LotId: file.LotId,
+                                TestStage: file.TestStage));
+                        }
+
+                        continue;
+                    }
+
+                    var frozenStructure = FreezeStructure(scanResult);
+                    if (frozenStructure.ReservedIgnoredColumns.Count > 0)
+                    {
+                        warnings.Add(new FtImportDiagnostic(
+                            FtImportDiagnosticSeverity.Warning,
+                            FtImportDiagnosticCode.ReservedHeadersIgnored,
+                            BuildReservedHeadersIgnoredWarning(file.FileName, frozenStructure.ReservedIgnoredColumns),
                             SourcePath: file.SourcePath,
                             LotId: file.LotId,
                             TestStage: file.TestStage));
                     }
 
-                    continue;
-                }
-
-                var frozenStructure = FreezeStructure(scanResult);
-                if (frozenStructure.ReservedIgnoredColumns.Count > 0)
-                {
-                    warnings.Add(new FtImportDiagnostic(
-                        FtImportDiagnosticSeverity.Warning,
-                        FtImportDiagnosticCode.ReservedHeadersIgnored,
-                        BuildReservedHeadersIgnoredWarning(file.FileName, frozenStructure.ReservedIgnoredColumns),
-                        SourcePath: file.SourcePath,
-                        LotId: file.LotId,
-                        TestStage: file.TestStage));
-                }
-
-                if (frozenStructure.NormalizedMeasurementHeaders.Count > 0)
-                {
-                    warnings.Add(new FtImportDiagnostic(
-                        FtImportDiagnosticSeverity.Warning,
-                        FtImportDiagnosticCode.MeasurementHeadersNormalized,
-                        BuildMeasurementHeadersNormalizedWarning(file.FileName, frozenStructure.NormalizedMeasurementHeaders),
-                        SourcePath: file.SourcePath,
-                        LotId: file.LotId,
-                        TestStage: file.TestStage));
-                }
-
-                if (frozenStructure.RenamedDuplicateMeasurementHeaders.Count > 0)
-                {
-                    warnings.Add(new FtImportDiagnostic(
-                        FtImportDiagnosticSeverity.Warning,
-                        FtImportDiagnosticCode.DuplicateMeasurementHeadersRenamed,
-                        BuildDuplicateMeasurementHeadersRenamedWarning(file.FileName, frozenStructure.RenamedDuplicateMeasurementHeaders),
-                        SourcePath: file.SourcePath,
-                        LotId: file.LotId,
-                        TestStage: file.TestStage));
-                }
-
-                var availableHeaders = new string[frozenStructure.AvailableTestHeaders.Count];
-                for (var i = 0; i < frozenStructure.AvailableTestHeaders.Count; i++)
-                {
-                    var header = frozenStructure.AvailableTestHeaders[i].Name;
-                    availableHeaders[i] = header;
-                    if (unionHeaderSet.Add(header))
+                    if (frozenStructure.NormalizedMeasurementHeaders.Count > 0)
                     {
-                        unionHeaders.Add(header);
+                        warnings.Add(new FtImportDiagnostic(
+                            FtImportDiagnosticSeverity.Warning,
+                            FtImportDiagnosticCode.MeasurementHeadersNormalized,
+                            BuildMeasurementHeadersNormalizedWarning(file.FileName, frozenStructure.NormalizedMeasurementHeaders),
+                            SourcePath: file.SourcePath,
+                            LotId: file.LotId,
+                            TestStage: file.TestStage));
                     }
-                }
 
-                scannedFiles.Add(new FtScannedSourceFile(
-                    SourceFile: file,
-                    Structure: frozenStructure,
-                    ArchiveEntryName: archiveEntryName,
-                    FileStamp: stampAfter,
-                    AvailableMeasurementHeaders: Array.AsReadOnly(availableHeaders)));
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (DatalogOpenException ex)
-            {
-                errors.Add(new FtImportDiagnostic(
-                    FtImportDiagnosticSeverity.Error,
-                    FtImportDiagnosticCode.SourceOpenFailed,
-                    $"Source '{file.FileName}': {ex.Message}",
-                    SourcePath: file.SourcePath,
-                    LotId: file.LotId,
-                    TestStage: file.TestStage));
+                    if (frozenStructure.RenamedDuplicateMeasurementHeaders.Count > 0)
+                    {
+                        warnings.Add(new FtImportDiagnostic(
+                            FtImportDiagnosticSeverity.Warning,
+                            FtImportDiagnosticCode.DuplicateMeasurementHeadersRenamed,
+                            BuildDuplicateMeasurementHeadersRenamedWarning(file.FileName, frozenStructure.RenamedDuplicateMeasurementHeaders),
+                            SourcePath: file.SourcePath,
+                            LotId: file.LotId,
+                            TestStage: file.TestStage));
+                    }
+
+                    var availableHeaders = new string[frozenStructure.AvailableTestHeaders.Count];
+                    for (var i = 0; i < frozenStructure.AvailableTestHeaders.Count; i++)
+                    {
+                        var header = frozenStructure.AvailableTestHeaders[i].Name;
+                        availableHeaders[i] = header;
+                        if (unionHeaderSet.Add(header))
+                        {
+                            unionHeaders.Add(header);
+                        }
+                    }
+
+                    scannedFiles.Add(new FtScannedSourceFile(
+                        SourceFile: file,
+                        Structure: frozenStructure,
+                        ArchiveEntryName: archiveEntryName,
+                        FileStamp: stampAfter,
+                        AvailableMeasurementHeaders: Array.AsReadOnly(availableHeaders)));
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (DatalogOpenException ex)
+                {
+                    errors.Add(new FtImportDiagnostic(
+                        FtImportDiagnosticSeverity.Error,
+                        FtImportDiagnosticCode.SourceOpenFailed,
+                        $"Source '{file.FileName}': {ex.Message}",
+                        SourcePath: file.SourcePath,
+                        LotId: file.LotId,
+                        TestStage: file.TestStage));
+                }
             }
         }
 
@@ -218,7 +415,8 @@ public sealed class FtSchemaPreparationService
             UnionSchema: unionSchema,
             Errors: Array.AsReadOnly(Array.Empty<FtImportDiagnostic>()),
             Warnings: warningSnapshot,
-            AllDiagnostics: warningSnapshot);
+            AllDiagnostics: warningSnapshot,
+            ExcludedLots: Array.AsReadOnly(excludedLots.ToArray()));
     }
 
     public FtPreparedImportPlanResult PrepareImportPlan(
@@ -1089,7 +1287,8 @@ public sealed class FtSchemaPreparationService
 
     private static FtSchemaScanResult BuildScanFailure(
         List<FtImportDiagnostic> errors,
-        List<FtImportDiagnostic> warnings)
+        List<FtImportDiagnostic> warnings,
+        List<FtExcludedLotSummary>? excludedLots = null)
     {
         var errArr = Array.AsReadOnly(errors.ToArray());
         var warnArr = Array.AsReadOnly(warnings.ToArray());
@@ -1101,8 +1300,58 @@ public sealed class FtSchemaPreparationService
             UnionSchema: null,
             Errors: errArr,
             Warnings: warnArr,
-            AllDiagnostics: Array.AsReadOnly(all.ToArray()));
+            AllDiagnostics: Array.AsReadOnly(all.ToArray()),
+            ExcludedLots: excludedLots is null ? null : Array.AsReadOnly(excludedLots.ToArray()));
     }
+
+    private static bool TryClassifyRecoverableScanFailure(
+        DatalogDiagnostic? firstDiag,
+        out FtImportDiagnosticCode diagnosticCode)
+    {
+        if (firstDiag is null)
+        {
+            diagnosticCode = FtImportDiagnosticCode.StructureScanFailed;
+            return false;
+        }
+
+        switch (firstDiag.Code)
+        {
+            case DatalogScanErrorCode.RecordTooLarge:
+                diagnosticCode = FtImportDiagnosticCode.RecordTooLarge;
+                return true;
+            case DatalogScanErrorCode.DuplicateHeader:
+                diagnosticCode = FtImportDiagnosticCode.DuplicateMeasurementHeader;
+                return true;
+            case DatalogScanErrorCode.InvalidEncoding:
+            case DatalogScanErrorCode.ScanLimitExceeded:
+            case DatalogScanErrorCode.MissingRequiredRow:
+            case DatalogScanErrorCode.AmbiguousRowMatch:
+            case DatalogScanErrorCode.InvalidRowOrdering:
+            case DatalogScanErrorCode.MissingBinColumn:
+            case DatalogScanErrorCode.MissingSiteColumn:
+            case DatalogScanErrorCode.MissingIgnoredColumn:
+            case DatalogScanErrorCode.AmbiguousColumnReference:
+            case DatalogScanErrorCode.InvalidCompositeField:
+            case DatalogScanErrorCode.UnsupportedQuotedField:
+                diagnosticCode = FtImportDiagnosticCode.StructureScanFailed;
+                return true;
+            case DatalogScanErrorCode.InvalidProfile:
+            default:
+                diagnosticCode = FtImportDiagnosticCode.StructureScanFailed;
+                return false;
+        }
+    }
+
+    private static bool IsRecoverableOpenError(DatalogOpenErrorCode errorCode) => errorCode switch
+    {
+        DatalogOpenErrorCode.FileNotFound => true,
+        DatalogOpenErrorCode.Unreadable => true,
+        DatalogOpenErrorCode.CorruptArchive => true,
+        DatalogOpenErrorCode.EmptyArchive => true,
+        DatalogOpenErrorCode.AmbiguousArchive => true,
+        DatalogOpenErrorCode.InvalidEncoding => true,
+        _ => false
+    };
 
     private static FtPreparedImportPlanResult BuildPrepareFailure(
         List<FtImportDiagnostic> errors,
