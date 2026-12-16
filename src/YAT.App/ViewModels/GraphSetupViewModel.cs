@@ -197,6 +197,14 @@ public sealed partial class GraphSetupViewModel : ViewModelBase
 
         // The legend starts as the graph type gives it, on the right.
         Legend = new GraphLegendEditorViewModel();
+        Legend.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(GraphLegendEditorViewModel.Options))
+            {
+                OnPropertyChanged(nameof(LegendAndStatisticsSummary));
+                OnPropertyChanged(nameof(IsLegendOrStatisticsCustomized));
+            }
+        };
 
         // The appearance starts as the graph theme draws it, or with the palette it was given; it is chosen in a dialog of
         // its own (Appearance...).
@@ -414,6 +422,153 @@ public sealed partial class GraphSetupViewModel : ViewModelBase
 
     public string WorksheetName { get; }
 
+    // True for multi-variable graph types (Histogram, Box Plot, Probability Plot, Empirical CDF); false for Scatter Plot.
+    public bool SupportsAvailableVariablesSidebar => Roles.Any(role => role.AllowsMultiple);
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(FilteredAvailableColumns))]
+    public partial string VariableSearchText { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string? BulkSelectionMessage { get; private set; }
+
+    public IReadOnlyList<GraphColumnOption> FilteredAvailableColumns =>
+        string.IsNullOrWhiteSpace(VariableSearchText)
+            ? AvailableColumns
+            : [.. AvailableColumns.Where(column => column.Name.Contains(VariableSearchText.Trim(), StringComparison.OrdinalIgnoreCase))];
+
+    public bool IsLabelsCustomized => SupportsLabels && Labels.Options != GraphLabelOptions.Default;
+
+    public string LabelsSummary => IsLabelsCustomized ? "Custom" : "Auto";
+
+    public bool IsAxesCustomized => SupportsAxisRanges && (Axes.Options != GraphAxisRangeOptions.Default || Axes.ParseErrors.Count > 0);
+
+    public string AxesSummary => IsAxesCustomized ? "Custom" : "Auto";
+
+    public bool IsLegendOrStatisticsCustomized
+    {
+        get
+        {
+            var legendChanged = SupportsLegend && Legend.Options != GraphLegendOptions.Default;
+            var statsChanged = SupportsStatisticsPanel && Statistics.Options != GraphStatisticsOptions.Default;
+            return legendChanged || statsChanged;
+        }
+    }
+
+    public string LegendAndStatisticsSummary
+    {
+        get
+        {
+            var parts = new List<string>(2);
+            if (SupportsLegend && Legend.Options != GraphLegendOptions.Default)
+            {
+                parts.Add($"Legend: {Legend.SelectedMode.Name}");
+            }
+
+            if (SupportsStatisticsPanel && Statistics.Options != GraphStatisticsOptions.Default)
+            {
+                parts.Add("Stats: Custom");
+            }
+
+            return parts.Count == 0 ? "Auto" : string.Join(" · ", parts);
+        }
+    }
+
+    /// <summary>
+    /// Selects all eligible variables matching the current search text without exceeding the 50-variable limit,
+    /// without silent truncation, and without adding duplicates.
+    /// </summary>
+    public bool TrySelectAllMatchingVariables()
+    {
+        var role = Roles.FirstOrDefault(candidate => candidate.AllowsMultiple);
+        if (role is null)
+        {
+            return false;
+        }
+
+        var eligibleIds = role.Options
+            .Where(option => !option.IsNone)
+            .Select(option => option.WorksheetColumnId!.Value)
+            .ToHashSet();
+
+        var toAdd = FilteredAvailableColumns
+            .Where(option => option.WorksheetColumnId is { } id && eligibleIds.Contains(id))
+            .Select(option => role.Options.First(candidate => candidate.WorksheetColumnId == option.WorksheetColumnId))
+            .Where(option => !role.SelectedOptions.Contains(option))
+            .ToArray();
+
+        if (role.SelectedOptions.Count + toAdd.Length > GraphRoleDefinition.MaximumColumns)
+        {
+            BulkSelectionMessage = string.Create(
+                CultureInfo.InvariantCulture,
+                $"Cannot add {toAdd.Length} variable(s): total would exceed the {GraphRoleDefinition.MaximumColumns}-variable limit (current: {role.SelectedOptions.Count} / {GraphRoleDefinition.MaximumColumns}).");
+            return false;
+        }
+
+        foreach (var option in toAdd)
+        {
+            role.SelectedOptions.Add(option);
+        }
+
+        BulkSelectionMessage = null;
+        return true;
+    }
+
+    /// <summary>
+    /// Clears the multi-variable measurement selection without resetting unrelated settings.
+    /// </summary>
+    public void ClearVariableSelection()
+    {
+        var role = Roles.FirstOrDefault(candidate => candidate.AllowsMultiple);
+        role?.ClearSelection();
+        BulkSelectionMessage = null;
+    }
+
+    /// <summary>
+    /// Explicitly assigns a column from the Available Variables sidebar to the specified target role.
+    /// </summary>
+    public bool TryAssignColumnToRole(GraphColumnOption column, GraphVariableRole targetRole)
+    {
+        ArgumentNullException.ThrowIfNull(column);
+        var role = Roles.FirstOrDefault(candidate => candidate.Role == targetRole);
+        if (role is null || column.WorksheetColumnId is null)
+        {
+            return false;
+        }
+
+        var matching = role.Options.FirstOrDefault(option => option.WorksheetColumnId == column.WorksheetColumnId);
+        if (matching is null)
+        {
+            BulkSelectionMessage = $"{column.Name} ({column.DataTypeName}) is not compatible with {role.DisplayName}.";
+            return false;
+        }
+
+        if (role.AllowsMultiple)
+        {
+            if (role.SelectedOptions.Contains(matching))
+            {
+                BulkSelectionMessage = null;
+                return true;
+            }
+
+            if (role.SelectedOptions.Count >= GraphRoleDefinition.MaximumColumns)
+            {
+                BulkSelectionMessage = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Cannot add {column.Name}: maximum {GraphRoleDefinition.MaximumColumns} variables reached.");
+                return false;
+            }
+
+            role.SelectedOptions.Add(matching);
+            BulkSelectionMessage = null;
+            return true;
+        }
+
+        role.SelectedOption = matching;
+        BulkSelectionMessage = null;
+        return true;
+    }
+
     // All columns of the worksheet, for the dialog's column list.
     public IReadOnlyList<GraphColumnOption> AvailableColumns { get; }
 
@@ -562,6 +717,12 @@ public sealed partial class GraphSetupViewModel : ViewModelBase
         var result = Build().Result;
         CanConfirm = result.IsValid;
         OnPropertyChanged(nameof(IsLayoutEnabled));
+        OnPropertyChanged(nameof(LabelsSummary));
+        OnPropertyChanged(nameof(IsLabelsCustomized));
+        OnPropertyChanged(nameof(AxesSummary));
+        OnPropertyChanged(nameof(IsAxesCustomized));
+        OnPropertyChanged(nameof(LegendAndStatisticsSummary));
+        OnPropertyChanged(nameof(IsLegendOrStatisticsCustomized));
         ValidationMessage = GraphValidationMessages.For(result, _definition);
     }
 

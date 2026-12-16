@@ -10,38 +10,36 @@ using YAT.app.ViewModels;
 
 namespace YAT.app.Views;
 
-// The graph setup dialog, shared by every graph type: the worksheet's columns on the left, one selector per role of the
-// chosen graph type on the right. The roles come from the graph specification, so this window has no per-graph logic.
+// The graph setup dialog, shared by every graph type:
+// - Scatter Plot uses a compact single-column layout without an Available Variables sidebar.
+// - Multi-variable graph types (Histogram, Box Plot, Probability Plot, Empirical CDF) use a dual-region layout with
+//   a searchable Available Variables sidebar, bulk selection controls, and synchronized role selectors.
 internal sealed class GraphSetupWindow : Window
 {
     private readonly GraphSetupViewModel _setup;
     private readonly TextBlock _validation;
     private readonly Button _confirm;
 
-    private GraphSetupWindow(GraphSetupViewModel setup)
+    internal GraphSetupWindow(GraphSetupViewModel setup)
     {
         _setup = setup;
         DataContext = setup;
-        Title = setup.Title;
-        SizeToContent = SizeToContent.WidthAndHeight;
-        CanResize = false;
+        Title = $"{setup.Title} Setup";
+        Width = setup.SupportsAvailableVariablesSidebar ? 900 : 640;
+        MinWidth = setup.SupportsAvailableVariablesSidebar ? 700 : 520;
+        MinHeight = 440;
+        MaxHeight = 760;
+        SizeToContent = SizeToContent.Height;
+        CanResize = true;
         ShowInTaskbar = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        MinWidth = 520;
 
-        // Sized to its content when it opens; from then on only its height follows, so a reason for OK being unavailable
-        // never widens it as it changes.
-        Opened += (_, _) => SizeToContent = SizeToContent.Height;
-
-        // Why OK is unavailable, said as the setup is edited (Task #048): on the worksheet's line, to its right, on that
-        // one line, so the dialog is no taller when there is something to say - a row of its own, or a second line, would
-        // take the box plot's setup past a 1280 x 720 screen. The reason keeps the room it needs and the worksheet's name
-        // gives way to it; a reason longer than the whole line would be cut short, and is then shown whole on hover.
         _validation = new TextBlock
         {
             Name = "ValidationMessage",
             Foreground = new SolidColorBrush(Color.FromRgb(0xD1, 0x34, 0x38)),
             TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(16, 0, 0, 0)
         };
         DockPanel.SetDock(_validation, Dock.Right);
@@ -49,8 +47,9 @@ internal sealed class GraphSetupWindow : Window
 
         _confirm = new Button
         {
-            Content = "OK",
-            MinWidth = 88,
+            Name = "CreateGraphButton",
+            Content = "Create Graph",
+            MinWidth = 108,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             IsDefault = true,
             IsEnabled = setup.CanConfirm
@@ -60,6 +59,7 @@ internal sealed class GraphSetupWindow : Window
 
         var cancel = new Button
         {
+            Name = "CancelButton",
             Content = "Cancel",
             MinWidth = 88,
             HorizontalContentAlignment = HorizontalAlignment.Center,
@@ -67,20 +67,16 @@ internal sealed class GraphSetupWindow : Window
         };
         cancel.Click += (_, _) => Close(null);
 
-        // The appearance is chosen in a dialog of its own, from a button beside OK and Cancel (Task #046): a row of its
-        // own would make the setup taller than a 1280 x 720 screen allows.
         var appearance = new Button
         {
             Name = "Appearance",
             Content = "Appearance...",
-            MinWidth = 88,
+            MinWidth = 100,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             IsVisible = setup.SupportsAppearance
         };
         appearance.Click += async (_, _) =>
         {
-            // The user's palettes are offered, with the Palette Manager (Task #050); whatever the manager saves, the setup's
-            // appearance is only what this dialog confirms.
             var edited = await GraphAppearanceWindow.ShowAsync(
                 this,
                 new GraphAppearanceEditorViewModel(GraphTypeDefinitions.For(setup.GraphType), setup.Appearance, setup.Palettes?.Choices, setup.Palettes),
@@ -91,13 +87,11 @@ internal sealed class GraphSetupWindow : Window
             }
         };
 
-        // A box plot's own options too (Task #047), from a button beside Appearance...: inline they would make the
-        // setup taller than a 1280 x 720 screen allows.
         var boxPlot = new Button
         {
             Name = "BoxPlotOptions",
             Content = "Box Plot Options...",
-            MinWidth = 88,
+            MinWidth = 120,
             Margin = new Thickness(8, 0, 0, 0),
             HorizontalContentAlignment = HorizontalAlignment.Center,
             IsVisible = setup.SupportsBoxPlotControls
@@ -123,45 +117,457 @@ internal sealed class GraphSetupWindow : Window
             }
         };
 
-        Content = new StackPanel
+        var header = new DockPanel
         {
-            Margin = new Thickness(20, 18),
-            Spacing = 14,
+            Margin = new Thickness(0, 0, 0, 2),
             Children =
             {
-                new DockPanel
+                _validation,
+                new TextBlock
                 {
-                    Children =
-                    {
-                        _validation,
-                        new TextBlock
-                        {
-                            Text = $"Worksheet: {setup.WorksheetName}",
-                            Opacity = 0.7,
-                            TextTrimming = TextTrimming.CharacterEllipsis
-                        }
-                    }
-                },
-                RolesAndOptions(setup),
-                new DockPanel
-                {
-                    LastChildFill = false,
-                    Children =
-                    {
-                        appearance,
-                        boxPlot,
-                        Docked(
-                            new StackPanel
-                            {
-                                Orientation = Orientation.Horizontal,
-                                Spacing = 8,
-                                Children = { _confirm, cancel }
-                            },
-                            Dock.Right)
-                    }
+                    Text = $"Worksheet: {setup.WorksheetName}",
+                    FontWeight = FontWeight.SemiBold,
+                    Opacity = 0.8,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis
                 }
             }
         };
+
+        var body = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = BuildMainBody(setup, appearance, boxPlot)
+        };
+
+        var footer = new DockPanel
+        {
+            LastChildFill = false,
+            Margin = new Thickness(0, 4, 0, 0),
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = "Creates an independent graph window.",
+                    Opacity = 0.65,
+                    FontSize = 11.5,
+                    VerticalAlignment = VerticalAlignment.Center
+                },
+                Docked(
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 8,
+                        Children = { _confirm, cancel }
+                    },
+                    Dock.Right)
+            }
+        };
+
+        var root = new Grid
+        {
+            Margin = new Thickness(18, 16),
+            RowDefinitions = new RowDefinitions("Auto,*,Auto"),
+            RowSpacing = 12
+        };
+        Grid.SetRow(header, 0);
+        Grid.SetRow(body, 1);
+        Grid.SetRow(footer, 2);
+        root.Children.Add(header);
+        root.Children.Add(body);
+        root.Children.Add(footer);
+
+        Content = root;
+    }
+
+    public static Task<GraphSetupRequest?> ShowAsync(Window owner, GraphSetupViewModel setup) =>
+        new GraphSetupWindow(setup).ShowDialog<GraphSetupRequest?>(owner);
+
+    private Control BuildMainBody(GraphSetupViewModel setup, Button appearance, Button boxPlot)
+    {
+        var rightColumn = new StackPanel
+        {
+            Spacing = 12,
+            VerticalAlignment = VerticalAlignment.Top,
+            Children =
+            {
+                BuildConfigurationCard(setup),
+                BuildSecondaryOptions(setup, appearance, boxPlot)
+            }
+        };
+
+        if (!setup.SupportsAvailableVariablesSidebar)
+        {
+            return rightColumn;
+        }
+
+        var dualRegion = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("270,14,*")
+        };
+
+        var sidebar = BuildAvailableVariablesSidebar(setup);
+        Grid.SetColumn(sidebar, 0);
+        Grid.SetColumn(rightColumn, 2);
+        dualRegion.Children.Add(sidebar);
+        dualRegion.Children.Add(rightColumn);
+        return dualRegion;
+    }
+
+    private static Control BuildAvailableVariablesSidebar(GraphSetupViewModel setup)
+    {
+        var multiRole = setup.Roles.First(role => role.AllowsMultiple);
+        var hasPanel = setup.Roles.Any(role => role.Role == GraphVariableRole.Panel);
+
+        var colCountBadgeText = new TextBlock
+        {
+            Text = $"{setup.AvailableColumns.Count} cols"
+        };
+        var colCountBadge = SetupDialogChrome.CreateBadge(colCountBadgeText);
+
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        header.Children.Add(new TextBlock
+        {
+            Text = "Available Variables",
+            FontWeight = FontWeight.SemiBold,
+            FontSize = 13,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        Grid.SetColumn(colCountBadge, 1);
+        header.Children.Add(colCountBadge);
+
+        var searchBox = new TextBox
+        {
+            Name = "VariableSearchBox",
+            PlaceholderText = "Search columns..."
+        };
+        searchBox.Bind(TextBox.TextProperty, new Binding(nameof(GraphSetupViewModel.VariableSearchText))
+        {
+            Source = setup,
+            Mode = BindingMode.TwoWay
+        });
+
+        var selectAll = new Button
+        {
+            Name = "SelectAll",
+            Content = "Select All",
+            Padding = new Thickness(10, 4),
+            FontSize = 11.5
+        };
+        selectAll.Click += (_, _) => setup.TrySelectAllMatchingVariables();
+
+        var clearSelection = new Button
+        {
+            Name = "ClearSelection",
+            Content = "Clear Selection",
+            Padding = new Thickness(10, 4),
+            FontSize = 11.5
+        };
+        clearSelection.Click += (_, _) => setup.ClearVariableSelection();
+
+        var summaryText = new TextBlock
+        {
+            Name = "SelectionSummary",
+            FontWeight = FontWeight.SemiBold
+        };
+        summaryText.Bind(TextBlock.TextProperty, new Binding(nameof(GraphRoleViewModel.SelectionSummary)) { Source = multiRole });
+        var summaryBadge = SetupDialogChrome.CreateBadge(summaryText, isActive: true);
+
+        var bulkRow = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            ItemSpacing = 6,
+            LineSpacing = 4,
+            Children = { selectAll, clearSelection, summaryBadge }
+        };
+
+        var availableList = new ListBox
+        {
+            Name = "AvailableVariablesList",
+            ItemTemplate = ColumnTemplate(),
+            Height = 220,
+            SelectionMode = SelectionMode.Single
+        };
+        availableList.Bind(ItemsControl.ItemsSourceProperty, new Binding(nameof(GraphSetupViewModel.FilteredAvailableColumns))
+        {
+            Source = setup
+        });
+
+        availableList.DoubleTapped += (_, _) =>
+        {
+            if (availableList.SelectedItem is GraphColumnOption picked)
+            {
+                var targetRole = picked.DataTypeName == "Numeric"
+                    ? GraphVariableRole.Variable
+                    : GraphVariableRole.Group;
+                setup.TryAssignColumnToRole(picked, targetRole);
+            }
+        };
+
+        var addVariable = new Button
+        {
+            Name = "AddVariableButton",
+            Content = "+ Add Variable",
+            Padding = new Thickness(9, 4),
+            FontSize = 11.5
+        };
+        addVariable.Click += (_, _) =>
+        {
+            if (availableList.SelectedItem is GraphColumnOption picked)
+            {
+                setup.TryAssignColumnToRole(picked, GraphVariableRole.Variable);
+            }
+        };
+
+        var assignGroup = new Button
+        {
+            Name = "AssignGroupButton",
+            Content = "→ Group",
+            Padding = new Thickness(9, 4),
+            FontSize = 11.5
+        };
+        assignGroup.Click += (_, _) =>
+        {
+            if (availableList.SelectedItem is GraphColumnOption picked)
+            {
+                setup.TryAssignColumnToRole(picked, GraphVariableRole.Group);
+            }
+        };
+
+        var assignPanel = new Button
+        {
+            Name = "AssignPanelButton",
+            Content = "→ Panel",
+            Padding = new Thickness(9, 4),
+            FontSize = 11.5,
+            IsVisible = hasPanel
+        };
+        assignPanel.Click += (_, _) =>
+        {
+            if (availableList.SelectedItem is GraphColumnOption picked)
+            {
+                setup.TryAssignColumnToRole(picked, GraphVariableRole.Panel);
+            }
+        };
+
+        var assignRow = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            ItemSpacing = 6,
+            LineSpacing = 4,
+            Children = { addVariable, assignGroup, assignPanel }
+        };
+
+        var bulkWarning = new TextBlock
+        {
+            Name = "BulkSelectionMessage",
+            Foreground = new SolidColorBrush(Color.FromRgb(0xB4, 0x53, 0x09)),
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 11.5
+        };
+        bulkWarning.Bind(TextBlock.TextProperty, new Binding(nameof(GraphSetupViewModel.BulkSelectionMessage)) { Source = setup });
+        bulkWarning.Bind(IsVisibleProperty, new Binding(nameof(GraphSetupViewModel.BulkSelectionMessage))
+        {
+            Source = setup,
+            Converter = Avalonia.Data.Converters.StringConverters.IsNotNullOrEmpty
+        });
+
+        var content = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                header,
+                searchBox,
+                bulkRow,
+                availableList,
+                assignRow,
+                bulkWarning,
+                new TextBlock
+                {
+                    Text = "Double-click or use buttons to assign; dropdowns on the right stay synced.",
+                    Opacity = 0.65,
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap
+                }
+            }
+        };
+
+        return SetupDialogChrome.CreateCard(content, name: "AvailableVariablesPanel");
+    }
+
+    private static Control BuildConfigurationCard(GraphSetupViewModel setup)
+    {
+        var typeBadge = SetupDialogChrome.CreateBadge(new TextBlock { Text = setup.Title }, isActive: true);
+        var titleRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        titleRow.Children.Add(new TextBlock
+        {
+            Text = "Graph Variables & Configuration",
+            FontWeight = FontWeight.SemiBold,
+            FontSize = 13,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        Grid.SetColumn(typeBadge, 1);
+        titleRow.Children.Add(typeBadge);
+
+        var stack = new StackPanel
+        {
+            Spacing = 10,
+            Children =
+            {
+                titleRow,
+                Roles(setup)
+            }
+        };
+
+        var specific = GraphSpecificControls(setup);
+        if (specific is not null)
+        {
+            stack.Children.Add(new Separator { Margin = new Thickness(0, 2) });
+            stack.Children.Add(specific);
+        }
+
+        return SetupDialogChrome.CreateCard(stack, name: "GraphConfigurationCard");
+    }
+
+    private static Control? GraphSpecificControls(GraphSetupViewModel setup)
+    {
+        if (!setup.SupportsHistogramControls && !setup.SupportsFittedLine && !setup.SupportsSpecificationLines)
+        {
+            return null;
+        }
+
+        var panel = new StackPanel { Spacing = 8 };
+
+        if (setup.SupportsHistogramControls)
+        {
+            panel.Children.Add(HistogramControls(setup));
+            panel.Children.Add(Option(setup, "Show normal fit", nameof(GraphSetupViewModel.ShowNormalFit)));
+        }
+
+        if (setup.SupportsFittedLine)
+        {
+            panel.Children.Add(Option(setup, "Show fitted line", nameof(GraphSetupViewModel.ShowFittedLine)));
+        }
+
+        if (setup.SupportsSpecificationLines)
+        {
+            var specRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+            var specLabel = new TextBlock
+            {
+                Text = "Specification",
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 12, 0)
+            };
+            var specFields = Specification(setup);
+            Grid.SetColumn(specFields, 1);
+            specRow.Children.Add(specLabel);
+            specRow.Children.Add(specFields);
+            panel.Children.Add(specRow);
+        }
+
+        return panel;
+    }
+
+    private static Control BuildSecondaryOptions(GraphSetupViewModel setup, Button appearance, Button boxPlot)
+    {
+        var stack = new StackPanel { Spacing = 8 };
+        stack.Children.Add(new TextBlock
+        {
+            Text = "Secondary Options",
+            FontWeight = FontWeight.SemiBold,
+            FontSize = 12.5,
+            Opacity = 0.85
+        });
+
+        if (setup.SupportsLabels)
+        {
+            var badgeText = new TextBlock { Name = "LabelsSummaryText" };
+            badgeText.Bind(TextBlock.TextProperty, new Binding(nameof(GraphSetupViewModel.LabelsSummary)) { Source = setup });
+            var badge = SetupDialogChrome.CreateBadge(badgeText, setup.IsLabelsCustomized);
+            setup.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(GraphSetupViewModel.IsLabelsCustomized))
+                {
+                    SetupDialogChrome.UpdateBadgeStyle(badge, setup.IsLabelsCustomized);
+                }
+            };
+
+            stack.Children.Add(SetupDialogChrome.CreateCollapsibleSection(
+                "Labels",
+                badge,
+                GraphLabelsEditor.Create(setup.Labels),
+                name: "LabelsSection"));
+        }
+
+        if (setup.SupportsAxisRanges)
+        {
+            var badgeText = new TextBlock { Name = "AxesSummaryText" };
+            badgeText.Bind(TextBlock.TextProperty, new Binding(nameof(GraphSetupViewModel.AxesSummary)) { Source = setup });
+            var badge = SetupDialogChrome.CreateBadge(badgeText, setup.IsAxesCustomized);
+            setup.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(GraphSetupViewModel.IsAxesCustomized))
+                {
+                    SetupDialogChrome.UpdateBadgeStyle(badge, setup.IsAxesCustomized);
+                }
+            };
+
+            stack.Children.Add(SetupDialogChrome.CreateCollapsibleSection(
+                "Axes",
+                badge,
+                GraphAxesEditor.Create(setup.Axes),
+                name: "AxesSection"));
+        }
+
+        if (setup.SupportsLegend || setup.SupportsStatisticsPanel)
+        {
+            var badgeText = new TextBlock { Name = "LegendStatisticsSummaryText" };
+            badgeText.Bind(TextBlock.TextProperty, new Binding(nameof(GraphSetupViewModel.LegendAndStatisticsSummary)) { Source = setup });
+            var badge = SetupDialogChrome.CreateBadge(badgeText, setup.IsLegendOrStatisticsCustomized);
+            setup.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(GraphSetupViewModel.IsLegendOrStatisticsCustomized))
+                {
+                    SetupDialogChrome.UpdateBadgeStyle(badge, setup.IsLegendOrStatisticsCustomized);
+                }
+            };
+
+            var content = new StackPanel { Spacing = 8 };
+            if (setup.SupportsLegend)
+            {
+                content.Children.Add(new TextBlock { Text = "Legend", FontWeight = FontWeight.SemiBold, FontSize = 12 });
+                content.Children.Add(GraphLegendEditor.Create(setup.Legend));
+            }
+
+            if (setup.SupportsStatisticsPanel)
+            {
+                content.Children.Add(new TextBlock { Text = "Statistics Panel", FontWeight = FontWeight.SemiBold, FontSize = 12, Margin = new Thickness(0, 4, 0, 0) });
+                content.Children.Add(GraphStatisticsEditor.Create(setup.Statistics, compact: true));
+            }
+
+            var title = setup.SupportsLegend && setup.SupportsStatisticsPanel
+                ? "Legend & Statistics"
+                : setup.SupportsLegend ? "Legend" : "Statistics";
+
+            stack.Children.Add(SetupDialogChrome.CreateCollapsibleSection(
+                title,
+                badge,
+                content,
+                name: "LegendStatisticsSection"));
+        }
+
+        var actionsRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            Margin = new Thickness(0, 2, 0, 0),
+            Children = { appearance, boxPlot }
+        };
+        stack.Children.Add(actionsRow);
+
+        return stack;
     }
 
     private void ShowValidation(string? message)
@@ -177,15 +583,6 @@ internal sealed class GraphSetupWindow : Window
         return control;
     }
 
-    // Shows the dialog and returns what was confirmed - the configuration and how its variables are drawn - or null
-    // when it was cancelled.
-    public static Task<GraphSetupRequest?> ShowAsync(Window owner, GraphSetupViewModel setup) =>
-        new GraphSetupWindow(setup).ShowDialog<GraphSetupRequest?>(owner);
-
-    // One grid for every role, so the selectors line up under each other whatever the roles are called: the label
-    // column takes the width of the longest label ("Categorical variable for grouping" is a good deal longer than
-    // "X-axis"), and the selectors share what is left. Where the graph type can draw several variables together or
-    // separately, that choice follows the role the variables are picked in.
     private static Control Roles(GraphSetupViewModel setup)
     {
         var panel = new Grid
@@ -197,19 +594,8 @@ internal sealed class GraphSetupWindow : Window
         var row = 0;
         foreach (var role in setup.Roles)
         {
-            // A role that takes several columns is picked from a list; one that takes a single column keeps its
-            // selector. Which of the two is read from the role, so no graph type is named here.
             var selector = role.AllowsMultiple ? MultipleSelector(role) : SingleSelector(role);
-            if (role.AllowsMultiple)
-            {
-                // The count and Select All / Clear Selection (Task #060) stand under the role's name, beside its list, where the
-                // list leaves room: the setup keeps its size.
-                AddRoleRow(panel, row++, RoleLabel(role.DisplayName, SelectionBar(role)), selector);
-            }
-            else
-            {
-                AddRoleRow(panel, row++, role.DisplayName, selector);
-            }
+            AddRoleRow(panel, row++, role.DisplayName, selector);
 
             if (role.AllowsMultiple && setup.SupportsVariableLayout)
             {
@@ -217,8 +603,6 @@ internal sealed class GraphSetupWindow : Window
             }
         }
 
-        // Which rows the graph uses (Tasks #049, #053): a row of its own, not part of the group, with the conditions set in
-        // the Filter dialog - conditions inline would take the setup past a 1280 x 720 screen.
         if (setup.SupportsFilter)
         {
             AddRoleRow(panel, row, "Filter", RowFilterSetupRow.Create(
@@ -230,14 +614,6 @@ internal sealed class GraphSetupWindow : Window
 
     private static void AddRoleRow(Grid panel, int row, string text, Control selector) =>
         AddRoleRow(panel, row, new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center }, selector);
-
-    // A role's name with what goes under it: the selection bar of a role that takes several columns (Task #060).
-    private static Control RoleLabel(string text, Control below) => new StackPanel
-    {
-        Spacing = 6,
-        VerticalAlignment = VerticalAlignment.Center,
-        Children = { new TextBlock { Text = text }, below }
-    };
 
     private static void AddRoleRow(Grid panel, int row, Control label, Control selector)
     {
@@ -254,8 +630,6 @@ internal sealed class GraphSetupWindow : Window
         panel.Children.Add(selector);
     }
 
-    // Together or Separate: one graph with every variable, or a graph for each. It only does something with two or
-    // more variables selected, so until then it is shown but not available.
     private static Control Display(GraphSetupViewModel setup)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
@@ -274,108 +648,6 @@ internal sealed class GraphSetupWindow : Window
         return row;
     }
 
-    // The roles, then the options the graph type offers. An option the graph type does not have is left out entirely
-    // rather than shown disabled; which options exist is read from the graph type's capabilities. The roles' own
-    // selectors are where columns are picked: there is no separate list of the worksheet's columns (Task #046.2).
-    //
-    // A graph type with options of its own shows them in two columns - its own bins, statistics, fitted line and legend
-    // on the left, the specification, the labels and the axis ranges on the right - to keep the dialog within a
-    // 1280 x 720 screen; one without (a scatter plot, a box plot) shows the right-hand ones alone, the legend last.
-    private static Control RolesAndOptions(GraphSetupViewModel setup)
-    {
-        var column = new StackPanel { Spacing = 10, VerticalAlignment = VerticalAlignment.Top };
-        column.Children.Add(Roles(setup));
-
-        if (!setup.SupportsStatisticsPanel && !setup.SupportsFittedLine && !setup.SupportsSpecificationLines
-            && !setup.SupportsHistogramControls && !setup.SupportsLabels && !setup.SupportsAxisRanges
-            && !setup.SupportsLegend)
-        {
-            return column;
-        }
-
-        var options = new StackPanel { Spacing = 4 };
-        options.Children.Add(new TextBlock { Text = "Options", FontWeight = FontWeight.SemiBold });
-        var hasOwnOptions =
-            setup.SupportsHistogramControls || setup.SupportsStatisticsPanel || setup.SupportsFittedLine;
-        var second = hasOwnOptions ? new StackPanel { Spacing = 4 } : options;
-
-        if (setup.SupportsHistogramControls)
-        {
-            options.Children.Add(HistogramControls(setup));
-            options.Children.Add(Option(setup, "Show normal fit", nameof(GraphSetupViewModel.ShowNormalFit)));
-        }
-
-        // The statistics options take one row, where a single check box used to be (Task #045).
-        if (setup.SupportsStatisticsPanel)
-        {
-            // Mean, StDev and N here, the rest behind More... (Task #062). A graph in panels has statistics too:
-            // each panel's.
-            options.Children.Add(GraphStatisticsEditor.Create(setup.Statistics, compact: true));
-        }
-
-        if (setup.SupportsFittedLine)
-        {
-            options.Children.Add(Option(setup, "Show fitted line", nameof(GraphSetupViewModel.ShowFittedLine)));
-        }
-
-        // The legend closes the graph type's own options on the left - or, without them, the options on their own.
-        var legend = setup.SupportsLegend ? Legend(setup) : null;
-        if (legend is not null && hasOwnOptions)
-        {
-            options.Children.Add(legend);
-        }
-
-        if (setup.SupportsSpecificationLines)
-        {
-            second.Children.Add(new TextBlock { Text = "Specification", Margin = new Thickness(0, 6, 0, 0) });
-            second.Children.Add(Specification(setup));
-        }
-
-        if (setup.SupportsLabels)
-        {
-            second.Children.Add(new TextBlock { Text = "Labels", Margin = new Thickness(0, 6, 0, 0) });
-            second.Children.Add(GraphLabelsEditor.Create(setup.Labels));
-        }
-
-        if (setup.SupportsAxisRanges)
-        {
-            second.Children.Add(new TextBlock { Text = "Axes", Margin = new Thickness(0, 6, 0, 0) });
-            second.Children.Add(GraphAxesEditor.Create(setup.Axes));
-        }
-
-        if (legend is not null && !hasOwnOptions)
-        {
-            second.Children.Add(legend);
-        }
-
-        if (ReferenceEquals(second, options))
-        {
-            column.Children.Add(options);
-        }
-        else
-        {
-            var columns = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,24,Auto") };
-            Grid.SetColumn(second, 2);
-            columns.Children.Add(options);
-            columns.Children.Add(second);
-            column.Children.Add(columns);
-        }
-
-        return column;
-    }
-
-    // The legend options under their heading.
-    private static Control Legend(GraphSetupViewModel setup) => new StackPanel
-    {
-        Spacing = 4,
-        Children =
-        {
-            new TextBlock { Text = "Legend", Margin = new Thickness(0, 6, 0, 0) },
-            GraphLegendEditor.Create(setup.Legend)
-        }
-    };
-
-    // One on/off option, named after the view model property it edits.
     private static CheckBox Option(GraphSetupViewModel setup, string text, string property)
     {
         var option = new CheckBox { Content = text, Name = property };
@@ -383,9 +655,6 @@ internal sealed class GraphSetupWindow : Window
         return option;
     }
 
-    // The histogram's own choices: what its bars measure, and how its bins are chosen. The number fields belong to one
-    // binning mode each and are only editable while that mode is chosen; they stay in place so the dialog does not
-    // change size as the mode changes.
     private static Control HistogramControls(GraphSetupViewModel setup)
     {
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), RowDefinitions = new RowDefinitions("Auto,Auto,Auto") };
@@ -419,7 +688,6 @@ internal sealed class GraphSetupWindow : Window
         grid.Children.Add(control);
     }
 
-    // A list of choices bound to one view model property, named after it.
     private static ComboBox Choice<T>(GraphSetupViewModel setup, IReadOnlyList<SetupChoice<T>> choices, string property)
     {
         var selector = new ComboBox { ItemsSource = choices, MinWidth = 180, Name = property };
@@ -427,7 +695,6 @@ internal sealed class GraphSetupWindow : Window
         return selector;
     }
 
-    // LSL, Target and USL on one line. Blank fields draw nothing, so there is no separate switch for the lines.
     private static Control Specification(GraphSetupViewModel setup)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
@@ -437,7 +704,6 @@ internal sealed class GraphSetupWindow : Window
         return row;
     }
 
-    // One labelled number field. enabledProperty: a view model flag the field is editable under, if it is not always.
     private static void AddField(
         StackPanel row,
         GraphSetupViewModel setup,
@@ -456,14 +722,13 @@ internal sealed class GraphSetupWindow : Window
 
         var editor = new TextBox
         {
-            Width = 80,
+            Width = 76,
             MinHeight = 0,
             Padding = new Thickness(6, 2),
             HorizontalContentAlignment = HorizontalAlignment.Right,
             PlaceholderText = placeholder
         };
 
-        // Named after its field, so the dialog can be driven and inspected by the field it edits.
         editor.Name = property;
         editor.Bind(TextBox.TextProperty, new Binding(property) { Source = setup, Mode = BindingMode.TwoWay });
         if (enabledProperty is not null)
@@ -474,7 +739,6 @@ internal sealed class GraphSetupWindow : Window
         row.Children.Add(editor);
     }
 
-    // One column for a role that takes one.
     private static Control SingleSelector(GraphRoleViewModel role)
     {
         var selector = new ComboBox
@@ -495,25 +759,19 @@ internal sealed class GraphSetupWindow : Window
         return selector;
     }
 
-    // Several columns for a role that takes several: a list whose entries toggle, so picking a second variable does
-    // not need a modifier key. The list's selection is mirrored onto the role, which is what the configuration reads.
     private static Control MultipleSelector(GraphRoleViewModel role)
     {
         var list = new ListBox
         {
+            Name = "VariablesList",
             ItemsSource = role.Options,
             ItemTemplate = ColumnTemplate(),
             MinWidth = 200,
-
-            // About three and a half rows, so a part-shown row says the list scrolls: with the Filter row (Task #049) the
-            // setup of a box plot or a distribution graph still fits a 1280 x 720 screen.
-            MaxHeight = 136,
+            MaxHeight = 132,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             SelectionMode = SelectionMode.Multiple | SelectionMode.Toggle
         };
 
-        // The two stay in step both ways: the list's clicks go to the role, and the role's own changes - Select All and
-        // Clear Selection (Task #060) - come back to the list. Each side's echo of the other's change is ignored.
         var mirroring = false;
         list.SelectionChanged += (_, _) =>
         {
@@ -571,26 +829,6 @@ internal sealed class GraphSetupWindow : Window
         return list;
     }
 
-    // What a role that takes several columns has picked, and the two ways to pick them all or none (Task #060):
-    // "Selected: 3 / 50", Select All - the first GraphRoleDefinition.MaximumColumns columns - and Clear Selection.
-    private static Control SelectionBar(GraphRoleViewModel role)
-    {
-        var summary = new TextBlock { Name = "SelectionSummary", Opacity = 0.7, FontSize = 12 };
-        summary.Bind(TextBlock.TextProperty, new Binding(nameof(GraphRoleViewModel.SelectionSummary)) { Source = role });
-
-        var all = new Button { Name = "SelectAll", Content = "Select All", Padding = new Thickness(10, 2) };
-        all.Click += (_, _) => role.SelectAll();
-        var none = new Button { Name = "ClearSelection", Content = "Clear Selection", Padding = new Thickness(10, 2) };
-        none.Click += (_, _) => role.ClearSelection();
-
-        return new StackPanel
-        {
-            Spacing = 4,
-            Children = { summary, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { all, none } } }
-        };
-    }
-
-    // Name, with the column's data type beside it; ids are never shown.
     private static IDataTemplate ColumnTemplate() =>
         new FuncDataTemplate<GraphColumnOption>((option, _) => option is null
             ? null
