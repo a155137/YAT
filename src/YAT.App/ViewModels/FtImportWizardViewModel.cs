@@ -334,6 +334,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     [NotifyPropertyChangedFor(nameof(IsExternalHeaderCombine))]
     [NotifyPropertyChangedFor(nameof(CanEditExternalHeaderControls))]
     [NotifyPropertyChangedFor(nameof(ExternalHeaderSummaryText))]
+    [NotifyPropertyChangedFor(nameof(ExternalHeaderPolicySummaryText))]
     [NotifyPropertyChangedFor(nameof(CanGoNext))]
     [NotifyCanExecuteChangedFor(nameof(LoadExternalHeaderCsvCommand))]
     [NotifyCanExecuteChangedFor(nameof(PasteExternalHeaderCommand))]
@@ -343,16 +344,19 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ExternalHeaderSummaryText))]
+    [NotifyPropertyChangedFor(nameof(ExternalHeaderPolicySummaryText))]
     private string _externalHeaderSourceLabel = "None";
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ExternalHeaderSummaryText))]
+    [NotifyPropertyChangedFor(nameof(ExternalHeaderPolicySummaryText))]
     private int _externalHeaderLoadedCount;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasExternalHeaderError))]
     [NotifyPropertyChangedFor(nameof(HasExternalHeaderContent))]
     [NotifyPropertyChangedFor(nameof(ExternalHeaderSummaryText))]
+    [NotifyPropertyChangedFor(nameof(ExternalHeaderPolicySummaryText))]
     [NotifyPropertyChangedFor(nameof(CanClearExternalHeader))]
     [NotifyPropertyChangedFor(nameof(CanGoNext))]
     [NotifyCanExecuteChangedFor(nameof(ClearExternalHeaderCommand))]
@@ -393,16 +397,25 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     private string? _selectedStage;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(FilenameRecognitionSummaryText))]
     private bool _ignoreFilenameCase = true;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(FilenameRecognitionSummaryText))]
     private bool _forceImport;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(RecoveryMode))]
     [NotifyPropertyChangedFor(nameof(HasStep2RecoverySummary))]
     [NotifyPropertyChangedFor(nameof(SummaryRecoveryModeText))]
+    [NotifyPropertyChangedFor(nameof(RecoveryPolicySummaryText))]
     private bool _excludeAffectedLots;
+
+    public string FilenameRecognitionSummaryText =>
+        $"Ignore Case: {(IgnoreFilenameCase ? "ON" : "OFF")} · {(ForceImport ? "Force Mode" : "Standard Mode")}";
+
+    public string RecoveryPolicySummaryText =>
+        ExcludeAffectedLots ? "Recovery: Exclude Affected Lots" : "Strict (Rollback on Error)";
 
     public FtImportRecoveryMode RecoveryMode =>
         ExcludeAffectedLots ? FtImportRecoveryMode.ExcludeAffectedLot : FtImportRecoveryMode.Strict;
@@ -699,6 +712,26 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     public bool CanEditExternalHeaderControls => !IsBusy && !IsImporting && IsExternalHeaderEnabled;
 
     public bool CanClearExternalHeader => !IsBusy && !IsImporting && HasExternalHeaderContent;
+
+    public string ExternalHeaderPolicySummaryText
+    {
+        get
+        {
+            if (ExternalHeaderMode == ExternalHeaderMappingMode.Disabled)
+            {
+                return "Disabled";
+            }
+
+            if (!string.IsNullOrEmpty(ExternalHeaderError))
+            {
+                return $"{ExternalHeaderMode} (Error)";
+            }
+
+            return _externalHeaderSpec is null
+                ? $"{ExternalHeaderMode} (No Mapping)"
+                : $"{ExternalHeaderMode} ({ExternalHeaderLoadedCount})";
+        }
+    }
 
     public string ExternalHeaderSummaryText
     {

@@ -281,10 +281,6 @@ internal sealed class FtImportWizardWindow : Window
         };
         filesHost.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
 
-        var externalHeaderSection = CreateExternalHeaderStep1Section(viewModel);
-
-        var diagnosticsPanel = CreateDiagnosticsList("Step1DiagnosticsList", viewModel.Step1Diagnostics, nameof(FtImportWizardViewModel.HasStep1Diagnostics), viewModel);
-
         var discoverySummaryText = new TextBlock
         {
             Name = "DiscoverySummaryTextBlock",
@@ -298,14 +294,55 @@ internal sealed class FtImportWizardWindow : Window
             Source = viewModel
         });
 
+        // Critical warnings remain visible outside collapsible policy groups even when collapsed.
+        var forcePinnedWarningText = new TextBlock
+        {
+            Name = "ForceImportPinnedWarningText",
+            Text = "Force Import Active: Ignores stage/retest structure, treats ALL recognized files as Original, and retains ALL records without retest filtering or deduplication. Duplicate test records may be included.",
+            FontSize = 11.5,
+            FontWeight = FontWeight.Medium,
+            Foreground = Brushes.DarkOrange,
+            TextWrapping = TextWrapping.Wrap
+        };
+        var forcePinnedWarningBanner = new Border
+        {
+            Name = "ForceImportPinnedWarningBanner",
+            CornerRadius = new CornerRadius(5),
+            BorderThickness = new Thickness(1),
+            BorderBrush = Brushes.DarkOrange,
+            Padding = new Thickness(10, 7),
+            Child = forcePinnedWarningText
+        };
+        forcePinnedWarningBanner.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.ForceImport)) { Source = viewModel });
+
+        var recoveryPinnedWarningText = new TextBlock
+        {
+            Name = "RecoveryPinnedWarningText",
+            Text = "Recovery Policy Active: Any datalog validation or parsing error excludes the entire affected Lot (both Original and Retest files in that Lot) so valid Lots can continue importing.",
+            FontSize = 11.5,
+            FontWeight = FontWeight.Medium,
+            Foreground = Brushes.DarkOrange,
+            TextWrapping = TextWrapping.Wrap
+        };
+        var recoveryPinnedWarningBanner = new Border
+        {
+            Name = "RecoveryPinnedWarningBanner",
+            CornerRadius = new CornerRadius(5),
+            BorderThickness = new Thickness(1),
+            BorderBrush = Brushes.DarkOrange,
+            Padding = new Thickness(10, 7),
+            Child = recoveryPinnedWarningText
+        };
+        recoveryPinnedWarningBanner.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.ExcludeAffectedLots)) { Source = viewModel });
+
+        // Collapsible Group 1: Filename Recognition
         var ignoreFilenameCaseCheck = new CheckBox
         {
             Name = "IgnoreFilenameCaseCheckBox",
             Content = "Ignore Filename Case",
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(12, 0, 0, 0)
+            VerticalAlignment = VerticalAlignment.Center
         };
-        ignoreFilenameCaseCheck.Bind(Avalonia.Controls.Primitives.ToggleButton.IsCheckedProperty, new Binding(nameof(FtImportWizardViewModel.IgnoreFilenameCase))
+        ignoreFilenameCaseCheck.Bind(ToggleButton.IsCheckedProperty, new Binding(nameof(FtImportWizardViewModel.IgnoreFilenameCase))
         {
             Source = viewModel,
             Mode = BindingMode.TwoWay
@@ -315,10 +352,9 @@ internal sealed class FtImportWizardWindow : Window
         {
             Name = "ForceImportCheckBox",
             Content = "Force Import Mode",
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(12, 0, 0, 0)
+            VerticalAlignment = VerticalAlignment.Center
         };
-        forceImportCheck.Bind(Avalonia.Controls.Primitives.ToggleButton.IsCheckedProperty, new Binding(nameof(FtImportWizardViewModel.ForceImport))
+        forceImportCheck.Bind(ToggleButton.IsCheckedProperty, new Binding(nameof(FtImportWizardViewModel.ForceImport))
         {
             Source = viewModel,
             Mode = BindingMode.TwoWay
@@ -327,20 +363,22 @@ internal sealed class FtImportWizardWindow : Window
         var optionsCheckStack = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 4,
+            Spacing = 16,
             Children = { ignoreFilenameCaseCheck, forceImportCheck }
         };
 
-        var summaryAndOptionsBar = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-            Children = { discoverySummaryText }
-        };
-        Grid.SetColumn(optionsCheckStack, 1);
-        summaryAndOptionsBar.Children.Add(optionsCheckStack);
-
         var forceImportSection = CreateForceImportStep1Section(viewModel);
+        var filenameRecognitionBody = new StackPanel
+        {
+            Spacing = 8,
+            Children = { optionsCheckStack, forceImportSection }
+        };
 
+        var fnBadgeText = new TextBlock { Name = "FilenameRecognitionSummaryText" };
+        fnBadgeText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.FilenameRecognitionSummaryText)) { Source = viewModel });
+        var fnBadge = SetupDialogChrome.CreateBadge(fnBadgeText, viewModel.ForceImport || !viewModel.IgnoreFilenameCase);
+
+        // Collapsible Group 2: Recovery Policy
         var excludeAffectedLotsCheck = new CheckBox
         {
             Name = "ExcludeAffectedLotsCheckBox",
@@ -368,29 +406,85 @@ internal sealed class FtImportWizardWindow : Window
 
         var recoveryOptionPanel = new StackPanel
         {
-            Spacing = 2,
+            Spacing = 4,
             Children = { excludeAffectedLotsCheck, excludeAffectedLotsDescription }
         };
 
-        var grid = new Grid
+        var recBadgeText = new TextBlock { Name = "RecoveryPolicySummaryText" };
+        recBadgeText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.RecoveryPolicySummaryText)) { Source = viewModel });
+        var recBadge = SetupDialogChrome.CreateBadge(recBadgeText, viewModel.ExcludeAffectedLots);
+
+        // Collapsible Group 3: External Header Mapping
+        var externalHeaderSection = CreateExternalHeaderStep1Section(viewModel);
+        var extBadgeText = new TextBlock { Name = "ExternalHeaderPolicySummaryText" };
+        extBadgeText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.ExternalHeaderPolicySummaryText)) { Source = viewModel });
+        var extBadge = SetupDialogChrome.CreateBadge(extBadgeText, viewModel.IsExternalHeaderEnabled);
+
+        viewModel.PropertyChanged += (_, e) =>
         {
-            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,*,Auto,Auto"),
-            RowSpacing = 8
+            if (e.PropertyName is nameof(FtImportWizardViewModel.ForceImport) or nameof(FtImportWizardViewModel.IgnoreFilenameCase))
+            {
+                SetupDialogChrome.UpdateBadgeStyle(fnBadge, viewModel.ForceImport || !viewModel.IgnoreFilenameCase);
+            }
+            else if (e.PropertyName == nameof(FtImportWizardViewModel.ExcludeAffectedLots))
+            {
+                SetupDialogChrome.UpdateBadgeStyle(recBadge, viewModel.ExcludeAffectedLots);
+            }
+            else if (e.PropertyName is nameof(FtImportWizardViewModel.ExternalHeaderMode) or nameof(FtImportWizardViewModel.ExternalHeaderError))
+            {
+                SetupDialogChrome.UpdateBadgeStyle(extBadge, viewModel.IsExternalHeaderEnabled);
+            }
         };
-        grid.Children.Add(controlsBar);
-        Grid.SetRow(summaryAndOptionsBar, 1);
-        grid.Children.Add(summaryAndOptionsBar);
-        Grid.SetRow(recoveryOptionPanel, 2);
-        grid.Children.Add(recoveryOptionPanel);
-        Grid.SetRow(forceImportSection, 3);
-        grid.Children.Add(forceImportSection);
-        Grid.SetRow(filesHost, 4);
-        grid.Children.Add(filesHost);
-        Grid.SetRow(externalHeaderSection, 5);
-        grid.Children.Add(externalHeaderSection);
-        Grid.SetRow(diagnosticsPanel, 6);
-        grid.Children.Add(diagnosticsPanel);
-        return grid;
+
+        var filenameGroup = SetupDialogChrome.CreateCollapsibleSection(
+            "1. Filename Recognition",
+            fnBadge,
+            filenameRecognitionBody,
+            name: "FilenameRecognitionGroup");
+
+        var recoveryGroup = SetupDialogChrome.CreateCollapsibleSection(
+            "2. Recovery Policy",
+            recBadge,
+            recoveryOptionPanel,
+            name: "RecoveryPolicyGroup");
+
+        var externalHeaderGroup = SetupDialogChrome.CreateCollapsibleSection(
+            "3. External Header Mapping",
+            extBadge,
+            externalHeaderSection,
+            name: "ExternalHeaderGroup");
+
+        filesHost.MinHeight = 140;
+        filesHost.MaxHeight = 250;
+
+        var diagnosticsPanel = CreateDiagnosticsList("Step1DiagnosticsList", viewModel.Step1Diagnostics, nameof(FtImportWizardViewModel.HasStep1Diagnostics), viewModel);
+
+        var sourceCard = SetupDialogChrome.CreateCard(controlsBar, name: "Step1SourceControlsCard", padding: new Thickness(10, 8));
+
+        var content = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                sourceCard,
+                discoverySummaryText,
+                forcePinnedWarningBanner,
+                recoveryPinnedWarningBanner,
+                filesHost,
+                filenameGroup,
+                recoveryGroup,
+                externalHeaderGroup,
+                diagnosticsPanel
+            }
+        };
+
+        return new ScrollViewer
+        {
+            Name = "Step1ScrollViewer",
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = content
+        };
     }
 
     private Control CreateForceImportStep1Section(FtImportWizardViewModel viewModel)
@@ -609,12 +703,34 @@ internal sealed class FtImportWizardWindow : Window
 
     private Control CreateStep2View(FtImportWizardViewModel viewModel)
     {
-        var availCountText = new TextBlock { FontWeight = FontWeight.SemiBold };
+        var availCountText = new TextBlock
+        {
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
         availCountText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.AvailableCount))
         {
             Source = viewModel,
             StringFormat = "Available Test Items ({0})"
         });
+
+        var allItemsBtn = new Button
+        {
+            Name = "AllItemsButton",
+            Content = "All Items",
+            Command = viewModel.SelectAllItemsCommand,
+            Padding = new Thickness(10, 3),
+            FontSize = 11.5
+        };
+        allItemsBtn.Classes.Add("accent");
+
+        var availHeaderRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            Children = { availCountText }
+        };
+        Grid.SetColumn(allItemsBtn, 1);
+        availHeaderRow.Children.Add(allItemsBtn);
 
         var availSearch = new TextBox
         {
@@ -660,7 +776,7 @@ internal sealed class FtImportWizardWindow : Window
         availHost.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
 
         var leftGrid = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*"), RowSpacing = 6 };
-        leftGrid.Children.Add(availCountText);
+        leftGrid.Children.Add(availHeaderRow);
         Grid.SetRow(availSearch, 1);
         leftGrid.Children.Add(availSearch);
         Grid.SetRow(availHost, 2);
