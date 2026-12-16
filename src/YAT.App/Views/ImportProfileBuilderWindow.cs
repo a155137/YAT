@@ -118,7 +118,7 @@ internal sealed class ImportProfileBuilderWindow : Window
         {
             Name = "BackButton",
             Content = "< Back",
-            MinWidth = 84,
+            MinWidth = 88,
             Command = viewModel.BackCommand,
             HorizontalContentAlignment = HorizontalAlignment.Center
         };
@@ -127,7 +127,7 @@ internal sealed class ImportProfileBuilderWindow : Window
         {
             Name = "NextButton",
             Content = "Next >",
-            MinWidth = 84,
+            MinWidth = 88,
             HorizontalContentAlignment = HorizontalAlignment.Center
         };
         nextButton.Bind(IsEnabledProperty, new Binding(nameof(ImportProfileBuilderViewModel.CanGoNext)) { Source = viewModel });
@@ -143,7 +143,7 @@ internal sealed class ImportProfileBuilderWindow : Window
         {
             Name = "ValidateProfileButton",
             Content = "Validate",
-            MinWidth = 84,
+            MinWidth = 88,
             HorizontalContentAlignment = HorizontalAlignment.Center
         };
         validateButton.Click += (_, _) =>
@@ -261,11 +261,11 @@ internal sealed class ImportProfileBuilderWindow : Window
     {
         var steps = new (ProfileBuilderStep Step, string Name, string Label)[]
         {
-            (ProfileBuilderStep.SampleFile, "Step1Button", "1. Sample File"),
-            (ProfileBuilderStep.FilenameIdentification, "Step2Button", "2. Filename"),
-            (ProfileBuilderStep.DataStructure, "Step3Button", "3. Structure"),
-            (ProfileBuilderStep.ColumnMapping, "Step4Button", "4. Columns"),
-            (ProfileBuilderStep.BinRulesAndValidation, "Step5Button", "5. Bin & Missing")
+            (ProfileBuilderStep.SampleFile, "Step1Button", "1. Profile & Samples"),
+            (ProfileBuilderStep.FilenameIdentification, "Step2Button", "2. Filename Rules"),
+            (ProfileBuilderStep.DataStructure, "Step3Button", "3. Datalog Structure"),
+            (ProfileBuilderStep.ColumnMapping, "Step4Button", "4. Column Mapping"),
+            (ProfileBuilderStep.BinRulesAndValidation, "Step5Button", "5. Retention & Validation")
         };
 
         var panel = new WrapPanel
@@ -352,6 +352,10 @@ internal sealed class ImportProfileBuilderWindow : Window
             Width = 360
         };
         nameBox.Bind(TextBox.TextProperty, new Binding(nameof(ImportProfileBuilderViewModel.ProfileName)) { Source = vm, Mode = BindingMode.TwoWay });
+        if (!vm.IsEditMode)
+        {
+            Opened += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(() => nameBox.Focus());
+        }
 
         var origSampleBox = new TextBox
         {
@@ -466,8 +470,10 @@ internal sealed class ImportProfileBuilderWindow : Window
             })
         };
 
-        var metaPanel = CreateCard(
+        var metaBadge = SetupDialogChrome.CreateBadge(new TextBlock { Text = $"Schema {vm.SchemaVersionText}" });
+        var metaPanel = SetupDialogChrome.CreateCollapsibleSection(
             "Technical Identity (Read-Only)",
+            metaBadge,
             new StackPanel
             {
                 Spacing = 4,
@@ -476,7 +482,8 @@ internal sealed class ImportProfileBuilderWindow : Window
                     new TextBlock { Text = $"Profile ID: {vm.ProfileIdText}", Opacity = 0.75, FontSize = 12 },
                     new TextBlock { Text = $"Schema Version: {vm.SchemaVersionText}", Opacity = 0.75, FontSize = 12 }
                 }
-            });
+            },
+            name: "TechnicalIdentitySection");
 
         var autoModeRadio = new RadioButton
         {
@@ -3085,15 +3092,7 @@ internal sealed class ImportProfileBuilderWindow : Window
                 content
             }
         };
-        var border = new Border
-        {
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(12, 10),
-            Child = panel
-        };
-        border.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
-        return border;
+        return SetupDialogChrome.CreateCard(panel);
     }
 
     private static Border CreateErrorBanner(string bannerName, string textName, string propertyName, object source)
