@@ -81,15 +81,44 @@ public sealed class AvaloniaGraphWindowPresenter : IGraphWindowPresenter
         GraphType graphType,
         GraphWindowSource? source)
     {
-        var item = openGraphs.Add(
+        var preMinimizeState = window.WindowState == WindowState.Minimized ? WindowState.Normal : window.WindowState;
+        OpenGraphItem? item = null;
+
+        item = openGraphs.Add(
             Title(window),
-            () => BringToFront(window),
+            () =>
+            {
+                BringToFront(window, preMinimizeState);
+                if (item is not null)
+                {
+                    openGraphs.NotifyItemWindowStateChanged(item, isMinimized: false);
+                }
+            },
             window.Close,
             title => window.Title = title,
             window.CaptureExportSnapshot,
             graphType,
             source?.WorksheetId,
-            source?.WorksheetName);
+            source?.WorksheetName,
+            isMinimized: () => window.WindowState == WindowState.Minimized,
+            batchMinimize: () =>
+            {
+                if (window.WindowState == WindowState.Minimized)
+                {
+                    return false;
+                }
+
+                preMinimizeState = window.WindowState;
+                window.WindowState = WindowState.Minimized;
+                return true;
+            },
+            batchRestore: () =>
+            {
+                if (window.WindowState == WindowState.Minimized)
+                {
+                    RestoreFromMinimized(window, preMinimizeState);
+                }
+            });
 
         EventHandler<AvaloniaPropertyChangedEventArgs>? onPropertyChanged = null;
         EventHandler? onActivated = null;
@@ -100,6 +129,14 @@ public sealed class AvaloniaGraphWindowPresenter : IGraphWindowPresenter
             if (e.Property == Window.TitleProperty)
             {
                 openGraphs.Rename(item, Title(window));
+            }
+            else if (e.Property == Window.WindowStateProperty)
+            {
+                if (window.WindowState is WindowState.Normal or WindowState.Maximized)
+                {
+                    preMinimizeState = window.WindowState;
+                    openGraphs.NotifyItemWindowStateChanged(item, isMinimized: false);
+                }
             }
         };
         onActivated = (_, _) => openGraphs.MarkActive(item);
@@ -118,17 +155,31 @@ public sealed class AvaloniaGraphWindowPresenter : IGraphWindowPresenter
 
     private static string Title(Window window) => window.Title ?? string.Empty;
 
+    private static void RestoreFromMinimized(Window window, WindowState targetState)
+    {
+        window.WindowState = targetState == WindowState.Maximized ? WindowState.Maximized : WindowState.Normal;
+        if (window.WindowState == WindowState.Normal
+            && (window.Screens.ScreenFromWindow(window) ?? (window.Owner is WindowBase owner ? window.Screens.ScreenFromWindow(owner) : null) ?? window.Screens.Primary) is { } screen)
+        {
+            var size = PixelSize.FromSize(window.FrameSize ?? window.ClientSize, window.DesktopScaling);
+            var position = GraphWindowPlacement.IntoView(new PixelRect(window.Position, size), screen.WorkingArea);
+            if (position != window.Position)
+            {
+                window.Position = position;
+            }
+        }
+    }
+
     // A window chosen in the Graphs list: restored if minimized, moved into its screen's working area if it lies beyond it
     // (GraphWindowPlacement), then activated - in that order, since activating alone leaves a minimized window minimized
     // and an off-screen one out of sight.
-    internal static void BringToFront(Window window)
+    internal static void BringToFront(Window window, WindowState preMinimizeState = WindowState.Normal)
     {
         if (window.WindowState == WindowState.Minimized)
         {
-            window.WindowState = WindowState.Normal;
+            RestoreFromMinimized(window, preMinimizeState);
         }
-
-        if (window.WindowState == WindowState.Normal
+        else if (window.WindowState == WindowState.Normal
             && (window.Screens.ScreenFromWindow(window) ?? (window.Owner is WindowBase owner ? window.Screens.ScreenFromWindow(owner) : null) ?? window.Screens.Primary) is { } screen)
         {
             var size = PixelSize.FromSize(window.FrameSize ?? window.ClientSize, window.DesktopScaling);

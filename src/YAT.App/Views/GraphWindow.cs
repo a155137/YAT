@@ -150,6 +150,7 @@ internal sealed class GraphWindow : Window
         Height = large ? LargeHeight : DefaultHeight;
         MinWidth = 320;
         MinHeight = 240;
+        ShowInTaskbar = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
         var menu = new Menu { Items = { FileMenu() } };

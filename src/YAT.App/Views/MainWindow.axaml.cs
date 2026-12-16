@@ -161,6 +161,7 @@ public partial class MainWindow : Window
         if (_openGraphs is not null)
         {
             _openGraphs.PropertyChanged -= OnOpenGraphsPropertyChanged;
+            _openGraphs.SetFocusMainWindow(null);
         }
 
         _shell = DataContext as MainWindowShellViewModel;
@@ -180,6 +181,7 @@ public partial class MainWindow : Window
         if (_openGraphs is not null)
         {
             _openGraphs.PropertyChanged += OnOpenGraphsPropertyChanged;
+            _openGraphs.SetFocusMainWindow(() => Activate());
         }
 
         AttachProject(_shell?.Project);

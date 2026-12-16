@@ -16,6 +16,9 @@ public sealed partial class OpenGraphItem : ObservableObject
     private Action? _close;
     private Action<string>? _applyTitle;
     private Func<GraphExportSnapshot>? _captureSnapshot;
+    private Func<bool>? _isMinimized;
+    private Func<bool>? _batchMinimize;
+    private Action? _batchRestore;
 
     internal OpenGraphItem(
         string title,
@@ -25,7 +28,10 @@ public sealed partial class OpenGraphItem : ObservableObject
         Func<GraphExportSnapshot>? captureSnapshot = null,
         GraphType? graphType = null,
         Guid? sourceWorksheetId = null,
-        string? sourceWorksheetName = null)
+        string? sourceWorksheetName = null,
+        Func<bool>? isMinimized = null,
+        Func<bool>? batchMinimize = null,
+        Action? batchRestore = null)
     {
         ArgumentNullException.ThrowIfNull(bringToFront);
         Id = Guid.NewGuid();
@@ -37,6 +43,9 @@ public sealed partial class OpenGraphItem : ObservableObject
         _close = close;
         _applyTitle = applyTitle;
         _captureSnapshot = captureSnapshot;
+        _isMinimized = isMinimized;
+        _batchMinimize = batchMinimize;
+        _batchRestore = batchRestore;
     }
 
     public Guid Id { get; }
@@ -69,7 +78,34 @@ public sealed partial class OpenGraphItem : ObservableObject
     public partial bool IsEditing { get; internal set; }
 
     [ObservableProperty]
+    public partial bool IsBatchMinimized { get; internal set; }
+
+    [ObservableProperty]
     public partial string EditingTitle { get; set; } = string.Empty;
+
+    internal bool IsMinimized => _isMinimized?.Invoke() ?? false;
+
+    internal bool BatchMinimize()
+    {
+        if (_batchMinimize?.Invoke() != true)
+        {
+            return false;
+        }
+
+        IsBatchMinimized = true;
+        return true;
+    }
+
+    internal void BatchRestore()
+    {
+        if (!IsBatchMinimized)
+        {
+            return;
+        }
+
+        _batchRestore?.Invoke();
+        IsBatchMinimized = false;
+    }
 
     // Captures an immutable export snapshot on the UI thread from the associated graph window, or null if unavailable.
     public GraphExportSnapshot? CaptureSnapshot() => _captureSnapshot?.Invoke();
@@ -86,6 +122,9 @@ public sealed partial class OpenGraphItem : ObservableObject
         _close = null;
         _applyTitle = null;
         _captureSnapshot = null;
+        _isMinimized = null;
+        _batchMinimize = null;
+        _batchRestore = null;
     }
 }
 
@@ -93,14 +132,35 @@ public sealed partial class OpenGraphItem : ObservableObject
 // and session registry, not a store. Nothing is kept once YAT closes; the windows themselves own their graphs.
 public sealed partial class OpenGraphsViewModel : ObservableObject
 {
+    private Action? _focusMainWindow;
+
     public OpenGraphsViewModel()
     {
         Items.CollectionChanged += (_, _) =>
         {
             OnPropertyChanged(nameof(Header));
             OnPropertyChanged(nameof(HasGraphs));
+            NotifyBatchMinimizeStateChanged();
             CloseAllCommand.NotifyCanExecuteChanged();
+            MinimizeRestoreAllCommand.NotifyCanExecuteChanged();
         };
+    }
+
+    internal void SetFocusMainWindow(Action? focusMainWindow) => _focusMainWindow = focusMainWindow;
+
+    public bool HasBatchMinimizedGraphs => Items.Any(item => item.IsBatchMinimized);
+
+    public string MinimizeRestoreAllButtonText => HasBatchMinimizedGraphs ? "Restore All" : "Minimize All";
+
+    public string MinimizeRestoreAllToolTip => HasBatchMinimizedGraphs
+        ? "Restore Batch-Minimized Graphs"
+        : "Minimize All Graphs and Focus Main Window";
+
+    private void NotifyBatchMinimizeStateChanged()
+    {
+        OnPropertyChanged(nameof(HasBatchMinimizedGraphs));
+        OnPropertyChanged(nameof(MinimizeRestoreAllButtonText));
+        OnPropertyChanged(nameof(MinimizeRestoreAllToolTip));
     }
 
     public ObservableCollection<OpenGraphItem> Items { get; } = [];
@@ -129,7 +189,10 @@ public sealed partial class OpenGraphsViewModel : ObservableObject
         Func<GraphExportSnapshot>? captureSnapshot = null,
         GraphType? graphType = null,
         Guid? sourceWorksheetId = null,
-        string? sourceWorksheetName = null)
+        string? sourceWorksheetName = null,
+        Func<bool>? isMinimized = null,
+        Func<bool>? batchMinimize = null,
+        Action? batchRestore = null)
     {
         var item = new OpenGraphItem(
             title,
@@ -139,9 +202,21 @@ public sealed partial class OpenGraphsViewModel : ObservableObject
             captureSnapshot,
             graphType,
             sourceWorksheetId,
-            sourceWorksheetName);
+            sourceWorksheetName,
+            isMinimized,
+            batchMinimize,
+            batchRestore);
         Items.Add(item);
         return item;
+    }
+
+    internal void NotifyItemWindowStateChanged(OpenGraphItem item, bool isMinimized)
+    {
+        if (!isMinimized && item.IsBatchMinimized)
+        {
+            item.IsBatchMinimized = false;
+            NotifyBatchMinimizeStateChanged();
+        }
     }
 
     // Bidirectional title synchronization: updates the list item and, when an applyTitle callback is registered, syncs
@@ -285,6 +360,7 @@ public sealed partial class OpenGraphsViewModel : ObservableObject
     public void Remove(OpenGraphItem item)
     {
         ArgumentNullException.ThrowIfNull(item);
+        item.IsBatchMinimized = false;
         Items.Remove(item);
         item.IsActive = false;
         if (ReferenceEquals(ActiveItem, item))
@@ -293,6 +369,34 @@ public sealed partial class OpenGraphsViewModel : ObservableObject
         }
 
         item.Release();
+        NotifyBatchMinimizeStateChanged();
+    }
+
+    // Minimizes all open non-minimized graph windows and focuses MainWindow, or restores only batch-minimized ones.
+    [RelayCommand(CanExecute = nameof(HasGraphs))]
+    private void MinimizeRestoreAll()
+    {
+        if (HasBatchMinimizedGraphs)
+        {
+            foreach (var item in Items.Where(candidate => candidate.IsBatchMinimized).ToArray())
+            {
+                item.BatchRestore();
+            }
+        }
+        else
+        {
+            foreach (var item in Items.ToArray())
+            {
+                if (!item.IsMinimized)
+                {
+                    item.BatchMinimize();
+                }
+            }
+
+            _focusMainWindow?.Invoke();
+        }
+
+        NotifyBatchMinimizeStateChanged();
     }
 
     // Brings the chosen graph's window back: restored, in view and active.
