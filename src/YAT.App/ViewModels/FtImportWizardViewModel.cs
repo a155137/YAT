@@ -150,6 +150,34 @@ public sealed record FtTestItemDisplay(
     ExternalHeaderPreviewStatus Status,
     string TooltipText);
 
+public sealed record FtExcludedLotDisplayItem(
+    string LotId,
+    string TestStage,
+    FtImportFailurePhase Phase,
+    string TriggerFileName,
+    IReadOnlyList<string> AffectedFileNames,
+    int? SourceRowNumber,
+    string? ColumnHeader,
+    FtImportDiagnosticCode ErrorCode,
+    string Reason)
+{
+    public string HeaderText =>
+        string.IsNullOrWhiteSpace(TestStage)
+            ? $"Lot {LotId} [{Phase}]"
+            : $"Lot {LotId} ({TestStage}) [{Phase}]";
+
+    public string DetailText
+    {
+        get
+        {
+            var rowText = SourceRowNumber is { } row ? $", row {row}" : string.Empty;
+            var colText = !string.IsNullOrWhiteSpace(ColumnHeader) ? $", col '{ColumnHeader}'" : string.Empty;
+            var filesText = AffectedFileNames.Count > 0 ? string.Join(", ", AffectedFileNames) : TriggerFileName;
+            return $"{ErrorCode} | Trigger: {TriggerFileName}{rowText}{colText} | Files ({AffectedFileNames.Count}): {filesText} | {Reason}";
+        }
+    }
+}
+
 public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 {
     private readonly IImportProfileStore _profileStore;
@@ -172,6 +200,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     private FtTestItemSelectionModel? _testItemSelectionModel;
     private FtPreparedImportPlanResult? _preparedPlanResult;
     private ExternalHeaderMappingSpec? _externalHeaderSpec;
+    private IReadOnlyList<FtExcludedLotSummary> _earlyExcludedLots = Array.AsReadOnly(Array.Empty<FtExcludedLotSummary>());
     private readonly Dictionary<string, FtTestItemDisplay> _displayItemByOriginal = new(StringComparer.Ordinal);
     private HashSet<string>? _protectedColumnNames;
 
@@ -216,6 +245,12 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         Step1Diagnostics.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasStep1Diagnostics));
         Step2Diagnostics.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasStep2Diagnostics));
         Step3Diagnostics.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasStep3Diagnostics));
+        Step3ExcludedLots.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasStep3ExcludedLots));
+        ColumnsExclusiveToExcludedLots.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(HasExclusiveColumnsWarning));
+            OnPropertyChanged(nameof(ExclusiveColumnsWarningText));
+        };
     }
 
     public event Action<FtStreamingImportResult?>? RequestClose;
@@ -230,8 +265,11 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     public ObservableCollection<string> SelectedAvailableHighlights { get; } = [];
     public ObservableCollection<string> SelectedChosenHighlights { get; } = [];
     public ObservableCollection<FtImportDiagnostic> Step2Diagnostics { get; } = [];
+    public ObservableCollection<FtExcludedLotDisplayItem> Step2ExcludedLots { get; } = [];
 
     public ObservableCollection<FtImportDiagnostic> Step3Diagnostics { get; } = [];
+    public ObservableCollection<FtExcludedLotDisplayItem> Step3ExcludedLots { get; } = [];
+    public ObservableCollection<string> ColumnsExclusiveToExcludedLots { get; } = [];
 
     public ObservableCollection<ExternalHeaderParseDiagnostic> ExternalHeaderDiagnostics { get; } = [];
 
@@ -333,6 +371,37 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     private bool _forceImport;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RecoveryMode))]
+    [NotifyPropertyChangedFor(nameof(HasStep2RecoverySummary))]
+    [NotifyPropertyChangedFor(nameof(SummaryRecoveryModeText))]
+    private bool _excludeAffectedLots;
+
+    public FtImportRecoveryMode RecoveryMode =>
+        ExcludeAffectedLots ? FtImportRecoveryMode.ExcludeAffectedLot : FtImportRecoveryMode.Strict;
+
+    public string ExcludeAffectedLotsDescriptionText =>
+        "When enabled, any datalog validation or parsing error excludes the entire affected Lot (all Original and Retest files in that Lot) so valid Lots can still be imported.";
+
+    public string SummaryRecoveryModeText =>
+        ExcludeAffectedLots ? "Exclude affected lots (Recovery)" : "Strict (abort all on error)";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Step2RecoverySummaryText))]
+    private int _step2EligibleLotCount;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasStep2RecoverySummary))]
+    [NotifyPropertyChangedFor(nameof(HasStep2ExcludedLots))]
+    [NotifyPropertyChangedFor(nameof(Step2RecoverySummaryText))]
+    private int _step2ExcludedLotCount;
+
+    public bool HasStep2RecoverySummary => ExcludeAffectedLots || Step2ExcludedLotCount > 0;
+    public bool HasStep2ExcludedLots => Step2ExcludedLotCount > 0;
+
+    public string Step2RecoverySummaryText =>
+        $"Recovery Mode: {SummaryRecoveryModeText} | Eligible Lots: {Step2EligibleLotCount} | Excluded Lots: {Step2ExcludedLotCount}";
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanClearForceLotIdPattern))]
@@ -489,6 +558,62 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
     [ObservableProperty]
     private bool _isVerificationErrorHighlight;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasImportOutcomeBanner))]
+    [NotifyPropertyChangedFor(nameof(ImportOutcomeTitle))]
+    [NotifyPropertyChangedFor(nameof(ImportOutcomeSummaryText))]
+    [NotifyPropertyChangedFor(nameof(VerificationExcludedLotsScopeNote))]
+    [NotifyPropertyChangedFor(nameof(HasVerificationExcludedLotsScopeNote))]
+    private FtImportOutcomeStatus? _lastImportOutcomeStatus;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ImportOutcomeSummaryText))]
+    private int _importedLotCount;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasStep3ExcludedLots))]
+    [NotifyPropertyChangedFor(nameof(ImportOutcomeSummaryText))]
+    [NotifyPropertyChangedFor(nameof(VerificationExcludedLotsScopeNote))]
+    [NotifyPropertyChangedFor(nameof(HasVerificationExcludedLotsScopeNote))]
+    private int _excludedLotCount;
+
+    public bool HasImportOutcomeBanner => LastImportOutcomeStatus is not null;
+    public bool HasStep3ExcludedLots => Step3ExcludedLots.Count > 0;
+    public bool HasExclusiveColumnsWarning => ColumnsExclusiveToExcludedLots.Count > 0;
+
+    public string ExclusiveColumnsWarningText =>
+        ColumnsExclusiveToExcludedLots.Count == 0
+            ? string.Empty
+            : $"Columns supplied exclusively by late-excluded Lot(s) (retained with 0.0 fill values): {string.Join(", ", ColumnsExclusiveToExcludedLots)}";
+
+    public bool HasVerificationExcludedLotsScopeNote =>
+        VerifyImportedData
+        && LastVerificationResult is { Status: FtImportVerificationStatus.Passed }
+        && ExcludedLotCount > 0;
+
+    public string VerificationExcludedLotsScopeNote =>
+        HasVerificationExcludedLotsScopeNote
+            ? "Verification Passed applies only to imported data from surviving Lot(s); excluded Lot(s) were not imported."
+            : string.Empty;
+
+    public string ImportOutcomeTitle => LastImportOutcomeStatus switch
+    {
+        FtImportOutcomeStatus.Succeeded => "Outcome: Succeeded",
+        FtImportOutcomeStatus.SucceededWithExcludedLots => "Outcome: Succeeded With Excluded Lots",
+        FtImportOutcomeStatus.Failed => "Outcome: Failed",
+        FtImportOutcomeStatus.Cancelled => "Outcome: Cancelled",
+        _ => string.Empty
+    };
+
+    public string ImportOutcomeSummaryText => LastImportOutcomeStatus switch
+    {
+        FtImportOutcomeStatus.Succeeded => $"Imported Lots: {ImportedLotCount} | Excluded Lots: 0",
+        FtImportOutcomeStatus.SucceededWithExcludedLots => $"Imported Lots: {ImportedLotCount} | Excluded Lots: {ExcludedLotCount}",
+        FtImportOutcomeStatus.Failed => $"Imported Lots: 0 | Excluded Lots: {ExcludedLotCount}",
+        FtImportOutcomeStatus.Cancelled => $"Imported Lots: 0 | Excluded Lots: {ExcludedLotCount} (Cancelled)",
+        _ => string.Empty
+    };
 
     public ObservableCollection<string> VerificationMismatchLines { get; } = [];
 
@@ -765,6 +890,14 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
             IsBusy = false;
             ClearDiscoveryPresentation();
         }
+    }
+
+    partial void OnExcludeAffectedLotsChanged(bool value)
+    {
+        InvalidateDownstreamFromStep2();
+        StatusMessage = value
+            ? "Recovery mode enabled: affected Lots will be excluded on source errors."
+            : "Strict mode enabled: any source error aborts the entire import.";
     }
 
     partial void OnForceImportChanged(bool value)
@@ -1491,7 +1624,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
         IsImporting = true;
         IsBusy = true;
-        ResetStep3State("Starting import...");
+        ResetStep3State("Starting import...", seedEarlyExclusions: true);
         ProgressFileText = $"0 of {prepared.Sources.Count}";
 
         _importCts?.Dispose();
@@ -1509,25 +1642,71 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
                 prepared,
                 progress,
                 token,
-                VerifyImportedData);
+                VerifyImportedData,
+                RecoveryMode);
 
             ApplyVerificationReport(result.VerificationResult);
+            var mergedExcluded = MergeExcludedLots(_earlyExcludedLots, result.ExcludedLots);
+            PopulateStep3RecoveryDetails(mergedExcluded, result.ColumnsExclusiveToExcludedLots);
 
             if (result.IsSuccess && result.Worksheet is not null)
             {
-                CommittedResult = result;
-                ProgressPhaseText = "Import committed.";
-                StatusMessage = VerifyImportedData && result.VerificationResult is { Status: FtImportVerificationStatus.Passed } ver
-                    ? $"Imported and verified {result.TotalRetainedRowCount:N0} rows into '{result.Worksheet.Name}' ({ver.Metrics.Duration.TotalSeconds:F2}s, 0 discrepancies)."
-                    : $"Imported {result.TotalRetainedRowCount:N0} rows into '{result.Worksheet.Name}'.";
+                var hasExcluded = mergedExcluded.Length > 0;
+                var outcomeStatus = hasExcluded
+                    ? FtImportOutcomeStatus.SucceededWithExcludedLots
+                    : FtImportOutcomeStatus.Succeeded;
+                var effectiveResult = hasExcluded
+                    ? result with
+                    {
+                        OutcomeStatus = outcomeStatus,
+                        ExcludedLots = Array.AsReadOnly(mergedExcluded)
+                    }
+                    : result;
+
+                CommittedResult = effectiveResult;
+                LastImportOutcomeStatus = outcomeStatus;
+                ImportedLotCount = Math.Max(0, prepared.ImportPlan.Lots.Count - (result.ExcludedLots?.Count ?? 0));
+                ExcludedLotCount = mergedExcluded.Length;
+
+                foreach (var diag in effectiveResult.AllDiagnostics)
+                {
+                    Step3Diagnostics.Add(diag);
+                }
+
+                OnPropertyChanged(nameof(HasStep3Diagnostics));
+                ProgressPhaseText = hasExcluded
+                    ? $"Import committed with excluded lots ({ImportedLotCount} imported, {ExcludedLotCount} excluded)."
+                    : "Import committed.";
+
+                if (VerifyImportedData && effectiveResult.VerificationResult is { Status: FtImportVerificationStatus.Passed } ver)
+                {
+                    StatusMessage = hasExcluded
+                        ? $"Imported and verified {effectiveResult.TotalRetainedRowCount:N0} rows across {ImportedLotCount} Lot(s) into '{effectiveResult.Worksheet!.Name}' ({ver.Metrics.Duration.TotalSeconds:F2}s, 0 discrepancies). Excluded {ExcludedLotCount} Lot(s)."
+                        : $"Imported and verified {effectiveResult.TotalRetainedRowCount:N0} rows into '{effectiveResult.Worksheet!.Name}' ({ver.Metrics.Duration.TotalSeconds:F2}s, 0 discrepancies).";
+                }
+                else
+                {
+                    StatusMessage = hasExcluded
+                        ? $"Imported {effectiveResult.TotalRetainedRowCount:N0} rows across {ImportedLotCount} Lot(s) into '{effectiveResult.Worksheet!.Name}'. Excluded {ExcludedLotCount} Lot(s)."
+                        : $"Imported {effectiveResult.TotalRetainedRowCount:N0} rows into '{effectiveResult.Worksheet!.Name}'.";
+                }
+
                 IsImporting = false;
                 IsBusy = false;
                 NotifyStepStateChanged();
                 OnPropertyChanged(nameof(CommittedResult));
                 OnPropertyChanged(nameof(CanCloseDialog));
-                RequestClose?.Invoke(result);
+                if (!hasExcluded)
+                {
+                    RequestClose?.Invoke(effectiveResult);
+                }
+
                 return;
             }
+
+            LastImportOutcomeStatus = FtImportOutcomeStatus.Failed;
+            ImportedLotCount = 0;
+            ExcludedLotCount = mergedExcluded.Length;
 
             foreach (var diag in result.AllDiagnostics)
             {
@@ -1547,6 +1726,9 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         }
         catch (OperationCanceledException) when (CommittedResult is null)
         {
+            LastImportOutcomeStatus = FtImportOutcomeStatus.Cancelled;
+            ImportedLotCount = 0;
+            ExcludedLotCount = _earlyExcludedLots.Count;
             ApplyCancelledVerificationReportIfRelevant();
             ProgressPhaseText = VerifyImportedData && IsVerifyingPhase
                 ? "Verification cancelled. Transaction rolled back; no Worksheet was created."
@@ -1557,6 +1739,9 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         }
         catch (ProjectStorageException ex) when (CommittedResult is null)
         {
+            LastImportOutcomeStatus = FtImportOutcomeStatus.Failed;
+            ImportedLotCount = 0;
+            ExcludedLotCount = _earlyExcludedLots.Count;
             // Do NOT claim rollback succeeded when storage/rollback itself failed or the database became faulted.
             Step3Diagnostics.Add(new FtImportDiagnostic(
                 FtImportDiagnosticSeverity.Error,
@@ -1568,6 +1753,9 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         }
         catch (Exception ex) when (CommittedResult is null)
         {
+            LastImportOutcomeStatus = FtImportOutcomeStatus.Failed;
+            ImportedLotCount = 0;
+            ExcludedLotCount = _earlyExcludedLots.Count;
             Step3Diagnostics.Add(new FtImportDiagnostic(
                 FtImportDiagnosticSeverity.Error,
                 FtImportDiagnosticCode.WorksheetCreationFailed,
@@ -1697,11 +1885,16 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private void ResetStep3State(string phaseText)
+    private void ResetStep3State(string phaseText, bool seedEarlyExclusions = true)
     {
         Step3Diagnostics.Clear();
         OnPropertyChanged(nameof(HasStep3Diagnostics));
         LastVerificationResult = null;
+        LastImportOutcomeStatus = null;
+        ImportedLotCount = 0;
+        var seeded = seedEarlyExclusions ? _earlyExcludedLots : Array.Empty<FtExcludedLotSummary>();
+        ExcludedLotCount = seeded.Count;
+        PopulateStep3RecoveryDetails(seeded, null);
         _currentProgressPhase = FtImportProgressPhase.Validating;
         VerificationOutcomeTitle = string.Empty;
         VerificationMetricsSummary = string.Empty;
@@ -1720,6 +1913,79 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         IsProgressIndeterminate = true;
         VerificationProgressMax = 1;
         VerificationProgressValue = 0;
+    }
+
+    private FtExcludedLotSummary[] MergeExcludedLots(
+        IReadOnlyList<FtExcludedLotSummary> early,
+        IReadOnlyList<FtExcludedLotSummary>? late)
+    {
+        var comparer = IgnoreFilenameCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var seen = new HashSet<(string LotId, string TestStage)>(new LotStageKeyComparer(comparer));
+        var merged = new List<FtExcludedLotSummary>(early.Count + (late?.Count ?? 0));
+
+        for (var i = 0; i < early.Count; i++)
+        {
+            var item = early[i];
+            if (seen.Add((item.LotId, item.TestStage ?? string.Empty)))
+            {
+                merged.Add(item);
+            }
+        }
+
+        if (late is not null)
+        {
+            for (var i = 0; i < late.Count; i++)
+            {
+                var item = late[i];
+                if (seen.Add((item.LotId, item.TestStage ?? string.Empty)))
+                {
+                    merged.Add(item);
+                }
+            }
+        }
+
+        return merged.ToArray();
+    }
+
+    private void PopulateStep3RecoveryDetails(
+        IReadOnlyList<FtExcludedLotSummary> excludedLots,
+        IReadOnlyList<string>? exclusiveColumns)
+    {
+        Step3ExcludedLots.Clear();
+        for (var i = 0; i < excludedLots.Count; i++)
+        {
+            Step3ExcludedLots.Add(ToDisplayItem(excludedLots[i]));
+        }
+
+        ColumnsExclusiveToExcludedLots.Clear();
+        if (exclusiveColumns is not null)
+        {
+            for (var i = 0; i < exclusiveColumns.Count; i++)
+            {
+                ColumnsExclusiveToExcludedLots.Add(exclusiveColumns[i]);
+            }
+        }
+    }
+
+    private static FtExcludedLotDisplayItem ToDisplayItem(FtExcludedLotSummary s) => new(
+        s.LotId,
+        s.TestStage,
+        s.Phase,
+        s.TriggerFileName,
+        s.AffectedFileNames,
+        s.SourceRowNumber,
+        s.ColumnHeader,
+        s.ErrorCode,
+        s.Reason);
+
+    private sealed class LotStageKeyComparer(StringComparer comparer)
+        : IEqualityComparer<(string LotId, string TestStage)>
+    {
+        public bool Equals((string LotId, string TestStage) x, (string LotId, string TestStage) y) =>
+            comparer.Equals(x.LotId, y.LotId) && comparer.Equals(x.TestStage, y.TestStage);
+
+        public int GetHashCode((string LotId, string TestStage) obj) =>
+            HashCode.Combine(comparer.GetHashCode(obj.LotId), comparer.GetHashCode(obj.TestStage));
     }
 
     private void ApplyVerificationReport(FtImportVerificationResult? result)
@@ -1933,7 +2199,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         try
         {
             var scanResult = await Task.Run(
-                () => _schemaService.ScanUnionSchema(plan, cts.Token),
+                () => _schemaService.ScanUnionSchema(plan, RecoveryMode, cts.Token),
                 cts.Token);
 
             if (generation != _scanGeneration || cts.IsCancellationRequested)
@@ -1948,8 +2214,19 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
             OnPropertyChanged(nameof(HasStep2Diagnostics));
 
+            var earlyExcluded = scanResult.ExcludedLots ?? Array.AsReadOnly(Array.Empty<FtExcludedLotSummary>());
+            _earlyExcludedLots = earlyExcluded;
+            Step2ExcludedLots.Clear();
+            for (var i = 0; i < earlyExcluded.Count; i++)
+            {
+                Step2ExcludedLots.Add(ToDisplayItem(earlyExcluded[i]));
+            }
+
+            Step2ExcludedLotCount = earlyExcluded.Count;
+
             if (!scanResult.IsSuccess || scanResult.UnionSchema is null)
             {
+                Step2EligibleLotCount = 0;
                 _unionSchema = null;
                 _testItemSelectionModel = null;
                 _preparedPlanResult = null;
@@ -1958,6 +2235,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
                 return;
             }
 
+            Step2EligibleLotCount = scanResult.UnionSchema.ImportPlan.Lots.Count;
             _unionSchema = scanResult.UnionSchema;
             _protectedColumnNames = ExternalHeaderMappingResolver.BuildProtectedColumnNameSet(
                 _unionSchema.ProfileSnapshot,
@@ -1966,7 +2244,9 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
             RebuildDisplayItems();
             RebuildPreparedPlan();
             RefreshTestItemLists();
-            StatusMessage = $"Found {_unionSchema.UnionMeasurementHeaders.Count} measurement header(s) across {_unionSchema.ScannedFiles.Count} source file(s).";
+            StatusMessage = earlyExcluded.Count > 0
+                ? $"Found {_unionSchema.UnionMeasurementHeaders.Count} measurement header(s) across {Step2EligibleLotCount} eligible Lot(s) ({earlyExcluded.Count} Lot(s) excluded during scan)."
+                : $"Found {_unionSchema.UnionMeasurementHeaders.Count} measurement header(s) across {_unionSchema.ScannedFiles.Count} source file(s).";
         }
         catch (OperationCanceledException)
         {
@@ -2290,6 +2570,10 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     {
         _scanGeneration++;
         _unionSchema = null;
+        _earlyExcludedLots = Array.AsReadOnly(Array.Empty<FtExcludedLotSummary>());
+        Step2ExcludedLots.Clear();
+        Step2EligibleLotCount = 0;
+        Step2ExcludedLotCount = 0;
         _protectedColumnNames = null;
         _displayItemByOriginal.Clear();
         _testItemSelectionModel = null;
@@ -2302,6 +2586,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         SelectedChosenHighlights.Clear();
         Step2Diagnostics.Clear();
         OnPropertyChanged(nameof(HasStep2Diagnostics));
+        ResetStep3State("Ready to import.", seedEarlyExclusions: false);
         ExternalHeaderPreviewItems = Array.AsReadOnly(Array.Empty<ExternalHeaderPreviewRow>());
         OnPropertyChanged(nameof(ExternalHeaderPreviewSummaryText));
         AvailableCount = 0;

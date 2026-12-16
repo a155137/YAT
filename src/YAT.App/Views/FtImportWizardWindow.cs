@@ -341,21 +341,54 @@ internal sealed class FtImportWizardWindow : Window
 
         var forceImportSection = CreateForceImportStep1Section(viewModel);
 
+        var excludeAffectedLotsCheck = new CheckBox
+        {
+            Name = "ExcludeAffectedLotsCheckBox",
+            Content = "Exclude affected lots and continue importing",
+            FontWeight = FontWeight.Medium,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        excludeAffectedLotsCheck.Bind(ToggleButton.IsCheckedProperty, new Binding(nameof(FtImportWizardViewModel.ExcludeAffectedLots))
+        {
+            Source = viewModel,
+            Mode = BindingMode.TwoWay
+        });
+
+        var excludeAffectedLotsDescription = new TextBlock
+        {
+            Name = "ExcludeAffectedLotsDescriptionText",
+            FontSize = 11.5,
+            Opacity = 0.78,
+            TextWrapping = TextWrapping.Wrap
+        };
+        excludeAffectedLotsDescription.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.ExcludeAffectedLotsDescriptionText))
+        {
+            Source = viewModel
+        });
+
+        var recoveryOptionPanel = new StackPanel
+        {
+            Spacing = 2,
+            Children = { excludeAffectedLotsCheck, excludeAffectedLotsDescription }
+        };
+
         var grid = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*,Auto,Auto"),
-            RowSpacing = 10
+            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,*,Auto,Auto"),
+            RowSpacing = 8
         };
         grid.Children.Add(controlsBar);
         Grid.SetRow(summaryAndOptionsBar, 1);
         grid.Children.Add(summaryAndOptionsBar);
-        Grid.SetRow(forceImportSection, 2);
+        Grid.SetRow(recoveryOptionPanel, 2);
+        grid.Children.Add(recoveryOptionPanel);
+        Grid.SetRow(forceImportSection, 3);
         grid.Children.Add(forceImportSection);
-        Grid.SetRow(filesHost, 3);
+        Grid.SetRow(filesHost, 4);
         grid.Children.Add(filesHost);
-        Grid.SetRow(externalHeaderSection, 4);
+        Grid.SetRow(externalHeaderSection, 5);
         grid.Children.Add(externalHeaderSection);
-        Grid.SetRow(diagnosticsPanel, 5);
+        Grid.SetRow(diagnosticsPanel, 6);
         grid.Children.Add(diagnosticsPanel);
         return grid;
     }
@@ -716,16 +749,55 @@ internal sealed class FtImportWizardWindow : Window
         dualGrid.Children.Add(rightGrid);
 
         var previewExpander = CreateExternalHeaderStep2Preview(viewModel);
+        var step2RecoveryCard = CreateStep2RecoveryCard(viewModel);
 
         var diagnosticsPanel = CreateDiagnosticsList("Step2DiagnosticsList", viewModel.Step2Diagnostics, nameof(FtImportWizardViewModel.HasStep2Diagnostics), viewModel);
 
-        var root = new Grid { RowDefinitions = new RowDefinitions("*,Auto,Auto"), RowSpacing = 10 };
+        var root = new Grid { RowDefinitions = new RowDefinitions("*,Auto,Auto,Auto"), RowSpacing = 8 };
         root.Children.Add(dualGrid);
-        Grid.SetRow(previewExpander, 1);
+        Grid.SetRow(step2RecoveryCard, 1);
+        root.Children.Add(step2RecoveryCard);
+        Grid.SetRow(previewExpander, 2);
         root.Children.Add(previewExpander);
-        Grid.SetRow(diagnosticsPanel, 2);
+        Grid.SetRow(diagnosticsPanel, 3);
         root.Children.Add(diagnosticsPanel);
         return root;
+    }
+
+    private Control CreateStep2RecoveryCard(FtImportWizardViewModel viewModel)
+    {
+        var summaryText = new TextBlock
+        {
+            Name = "Step2RecoverySummaryText",
+            FontWeight = FontWeight.SemiBold,
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap
+        };
+        summaryText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.Step2RecoverySummaryText)) { Source = viewModel });
+
+        var excludedList = CreateExcludedLotList("Step2ExcludedLotsList", viewModel.Step2ExcludedLots);
+        var excludedScroll = new ScrollViewer
+        {
+            MaxHeight = 84,
+            Content = excludedList
+        };
+        excludedScroll.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.HasStep2ExcludedLots)) { Source = viewModel });
+
+        var card = new Border
+        {
+            Name = "Step2RecoverySummaryCard",
+            Padding = new Thickness(10, 8),
+            CornerRadius = new CornerRadius(4),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel
+            {
+                Spacing = 6,
+                Children = { summaryText, excludedScroll }
+            }
+        };
+        card.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
+        card.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.HasStep2RecoverySummary)) { Source = viewModel });
+        return card;
     }
 
     private Control CreateExternalHeaderStep2Preview(FtImportWizardViewModel viewModel)
@@ -905,9 +977,10 @@ internal sealed class FtImportWizardWindow : Window
         };
         AddSummaryRow(summaryGrid, 0, "Import Profile", nameof(FtImportWizardViewModel.SummaryProfileName), viewModel);
         AddSummaryRow(summaryGrid, 1, "Test Stage", nameof(FtImportWizardViewModel.SummaryStage), viewModel);
-        AddSummaryRow(summaryGrid, 2, "Selected Lots", nameof(FtImportWizardViewModel.SummaryLotCount), viewModel);
-        AddSummaryRow(summaryGrid, 3, "Selected Files", nameof(FtImportWizardViewModel.SummaryFileCount), viewModel);
-        AddSummaryRow(summaryGrid, 4, "Selected Measurements", nameof(FtImportWizardViewModel.SummarySelectedMeasurementCount), viewModel);
+        AddSummaryRow(summaryGrid, 2, "Recovery Mode", nameof(FtImportWizardViewModel.SummaryRecoveryModeText), viewModel);
+        AddSummaryRow(summaryGrid, 3, "Selected Lots", nameof(FtImportWizardViewModel.SummaryLotCount), viewModel);
+        AddSummaryRow(summaryGrid, 4, "Selected Files", nameof(FtImportWizardViewModel.SummaryFileCount), viewModel);
+        AddSummaryRow(summaryGrid, 5, "Selected Measurements", nameof(FtImportWizardViewModel.SummarySelectedMeasurementCount), viewModel);
 
         var summaryCard = new Border
         {
@@ -1112,6 +1185,7 @@ internal sealed class FtImportWizardWindow : Window
         verificationReportCard.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
         verificationReportCard.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.HasVerificationReport)) { Source = viewModel });
 
+        var outcomeCard = CreateStep3OutcomeCard(viewModel);
         var diagnosticsPanel = CreateDiagnosticsList("Step3DiagnosticsList", viewModel.Step3Diagnostics, nameof(FtImportWizardViewModel.HasStep3Diagnostics), viewModel);
 
         var contentStack = new StackPanel
@@ -1133,6 +1207,7 @@ internal sealed class FtImportWizardWindow : Window
                 summaryCard,
                 verificationOptionCard,
                 progressCard,
+                outcomeCard,
                 verificationReportCard,
                 diagnosticsPanel
             }
@@ -1146,6 +1221,114 @@ internal sealed class FtImportWizardWindow : Window
             Content = contentStack
         };
     }
+
+    private Control CreateStep3OutcomeCard(FtImportWizardViewModel viewModel)
+    {
+        var titleText = new TextBlock
+        {
+            Name = "ImportOutcomeTitleText",
+            FontWeight = FontWeight.SemiBold,
+            TextWrapping = TextWrapping.Wrap
+        };
+        titleText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.ImportOutcomeTitle)) { Source = viewModel });
+
+        var countsText = new TextBlock
+        {
+            Name = "ImportOutcomeSummaryText",
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap
+        };
+        countsText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.ImportOutcomeSummaryText)) { Source = viewModel });
+
+        var verificationScopeNote = new TextBlock
+        {
+            Name = "VerificationExcludedLotsScopeNoteText",
+            FontSize = 12,
+            FontWeight = FontWeight.Medium,
+            Foreground = new SolidColorBrush(Color.FromRgb(0xC6, 0x7E, 0x00)),
+            TextWrapping = TextWrapping.Wrap
+        };
+        verificationScopeNote.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.VerificationExcludedLotsScopeNote)) { Source = viewModel });
+        verificationScopeNote.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.HasVerificationExcludedLotsScopeNote)) { Source = viewModel });
+
+        var exclusiveColsText = new TextBlock
+        {
+            Name = "ExclusiveColumnsWarningText",
+            FontSize = 12,
+            FontWeight = FontWeight.Medium,
+            Foreground = new SolidColorBrush(Color.FromRgb(0xC6, 0x7E, 0x00)),
+            TextWrapping = TextWrapping.Wrap
+        };
+        exclusiveColsText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.ExclusiveColumnsWarningText)) { Source = viewModel });
+        exclusiveColsText.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.HasExclusiveColumnsWarning)) { Source = viewModel });
+
+        var excludedList = CreateExcludedLotList("Step3ExcludedLotsList", viewModel.Step3ExcludedLots);
+        var excludedScroll = new Border
+        {
+            MaxHeight = 130,
+            Padding = new Thickness(8, 6),
+            CornerRadius = new CornerRadius(3),
+            BorderThickness = new Thickness(1),
+            Child = new ScrollViewer { Content = excludedList }
+        };
+        excludedScroll.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
+        excludedScroll.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.HasStep3ExcludedLots)) { Source = viewModel });
+
+        var card = new Border
+        {
+            Name = "ImportOutcomeCard",
+            Padding = new Thickness(14, 10),
+            CornerRadius = new CornerRadius(4),
+            BorderThickness = new Thickness(1),
+            Child = new StackPanel
+            {
+                Spacing = 6,
+                Children = { titleText, countsText, verificationScopeNote, exclusiveColsText, excludedScroll }
+            }
+        };
+        card.Bind(Border.BorderBrushProperty, this.GetResourceObservable("SystemControlForegroundBaseLowBrush"));
+        card.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.HasImportOutcomeBanner)) { Source = viewModel });
+        return card;
+    }
+
+    private static ItemsControl CreateExcludedLotList(
+        string name,
+        System.Collections.IEnumerable itemsSource) =>
+        new()
+        {
+            Name = name,
+            ItemsSource = itemsSource,
+            ItemTemplate = new FuncDataTemplate<FtExcludedLotDisplayItem>((item, _) =>
+            {
+                if (item is null)
+                {
+                    return new TextBlock();
+                }
+
+                return new StackPanel
+                {
+                    Spacing = 2,
+                    Margin = new Thickness(0, 0, 0, 6),
+                    Children =
+                    {
+                        new TextBlock
+                        {
+                            Text = item.HeaderText,
+                            FontSize = 12,
+                            FontWeight = FontWeight.SemiBold,
+                            TextWrapping = TextWrapping.Wrap
+                        },
+                        new TextBlock
+                        {
+                            Text = item.DetailText,
+                            FontSize = 11.5,
+                            Opacity = 0.85,
+                            TextWrapping = TextWrapping.Wrap
+                        }
+                    }
+                };
+            })
+        };
 
     private static Control WithRightMargin(Control control, double rightMargin)
     {
@@ -1164,7 +1347,7 @@ internal sealed class FtImportWizardWindow : Window
 
         var closeBtn = new Button { Name = "CloseButton", Content = "Close", MinWidth = 88, IsCancel = true, HorizontalContentAlignment = HorizontalAlignment.Center };
         closeBtn.Bind(IsEnabledProperty, new Binding(nameof(FtImportWizardViewModel.CanCloseDialog)) { Source = viewModel });
-        closeBtn.Click += (_, _) => Close(_resultToReturn);
+        closeBtn.Click += (_, _) => Close(_resultToReturn ?? _viewModel.CommittedResult);
 
         var buttons = new StackPanel
         {

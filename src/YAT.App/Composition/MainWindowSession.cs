@@ -229,7 +229,8 @@ public sealed class MainWindowSession
         FtPreparedImportPlan preparedPlan,
         IProgress<FtImportProgress>? progress = null,
         CancellationToken cancellationToken = default,
-        bool verifyImportedData = false)
+        bool verifyImportedData = false,
+        FtImportRecoveryMode recoveryMode = FtImportRecoveryMode.Strict)
     {
         List<Exception>? notificationErrors = null;
         var result = await _ftStreamingImport.ImportAsync(
@@ -244,7 +245,8 @@ public sealed class MainWindowSession
             preparedPlan,
             progress,
             cancellationToken,
-            verifyImportedData);
+            verifyImportedData,
+            recoveryMode);
 
         if (result.IsSuccess && notificationErrors is { Count: > 0 })
         {

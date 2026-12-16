@@ -172,7 +172,7 @@ internal sealed class AvaloniaFtImportWizardPresenter : IFtImportWizardPresenter
         ActiveWindow = window;
         try
         {
-            return await window.ShowDialog<FtStreamingImportResult?>(_owner);
+            return await window.ShowDialog<FtStreamingImportResult?>(_owner) ?? viewModel.CommittedResult;
         }
         finally
         {
