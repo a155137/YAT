@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace YAT.Application.FtImport;
 
 public enum FtImportRecoveryMode
@@ -31,11 +33,20 @@ public sealed record FtExcludedLotSummary(
     FtImportDiagnosticCode ErrorCode,
     string Reason);
 
-internal static class FtImportDiagnosticSanitizer
+internal static partial class FtImportDiagnosticSanitizer
 {
     private const int MaxReasonLength = 240;
 
-    public static string SanitizeReason(string? rawReason, string? sourcePath, string fileName)
+    [GeneratedRegex(@"[A-Za-z]:\\[^\r\n""'<>|]+", RegexOptions.CultureInvariant)]
+    private static partial Regex WindowsDrivePathRegex();
+
+    [GeneratedRegex(@"\\\\[^\r\n""'<>|]+", RegexOptions.CultureInvariant)]
+    private static partial Regex UncPathRegex();
+
+    [GeneratedRegex(@"\b(Invalid numeric value|Numeric overflow)\s+'[^']*'", RegexOptions.CultureInvariant)]
+    private static partial Regex RawNumericExcerptRegex();
+
+    public static string SanitizeReason(string? rawReason, string? sourcePath = null, string? fileName = null)
     {
         if (string.IsNullOrWhiteSpace(rawReason))
         {
@@ -43,13 +54,17 @@ internal static class FtImportDiagnosticSanitizer
         }
 
         var text = rawReason.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        var safeName = !string.IsNullOrWhiteSpace(fileName)
+            ? fileName
+            : (!string.IsNullOrWhiteSpace(sourcePath) ? Path.GetFileName(sourcePath) : "<file>");
+
         if (!string.IsNullOrWhiteSpace(sourcePath))
         {
-            text = text.Replace(sourcePath, fileName, StringComparison.OrdinalIgnoreCase);
+            text = text.Replace(sourcePath, safeName, StringComparison.OrdinalIgnoreCase);
             try
             {
                 var full = Path.GetFullPath(sourcePath);
-                text = text.Replace(full, fileName, StringComparison.OrdinalIgnoreCase);
+                text = text.Replace(full, safeName, StringComparison.OrdinalIgnoreCase);
                 var dir = Path.GetDirectoryName(full);
                 if (!string.IsNullOrEmpty(dir))
                 {
@@ -64,11 +79,30 @@ internal static class FtImportDiagnosticSanitizer
             }
         }
 
+        text = UncPathRegex().Replace(text, m => RedactPathMatch(m.Value));
+        text = WindowsDrivePathRegex().Replace(text, m => RedactPathMatch(m.Value));
+        text = RawNumericExcerptRegex().Replace(text, "$1 '<redacted-value>'");
+
         if (text.Length > MaxReasonLength)
         {
             text = text[..MaxReasonLength].TrimEnd() + "...";
         }
 
         return text;
+    }
+
+    private static string RedactPathMatch(string matchedPath)
+    {
+        try
+        {
+            var trimmed = matchedPath.TrimEnd('.', ',', ';', ':', ')', ']');
+            var trailing = matchedPath[trimmed.Length..];
+            var name = Path.GetFileName(trimmed);
+            return string.IsNullOrWhiteSpace(name) ? "<redacted-path>" + trailing : name + trailing;
+        }
+        catch
+        {
+            return "<redacted-path>";
+        }
     }
 }

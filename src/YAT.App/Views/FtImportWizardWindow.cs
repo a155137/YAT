@@ -1338,6 +1338,16 @@ internal sealed class FtImportWizardWindow : Window
 
     private Control CreateFooter(FtImportWizardViewModel viewModel)
     {
+        var viewReportBtn = new Button
+        {
+            Name = "ViewDiagnosticReportButton",
+            Content = "View Diagnostic Report...",
+            Command = viewModel.ViewDiagnosticReportCommand,
+            MinWidth = 160,
+            HorizontalContentAlignment = HorizontalAlignment.Center
+        };
+        viewReportBtn.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.HasDiagnosticReport)) { Source = viewModel });
+
         var backBtn = new Button { Name = "BackButton", Content = "< Back", Command = viewModel.BackCommand, MinWidth = 88, HorizontalContentAlignment = HorizontalAlignment.Center };
         var nextBtn = new Button { Name = "NextButton", Content = "Next >", Command = viewModel.NextCommand, MinWidth = 88, HorizontalContentAlignment = HorizontalAlignment.Center };
         nextBtn.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.ShowNextButton)) { Source = viewModel });
@@ -1349,7 +1359,7 @@ internal sealed class FtImportWizardWindow : Window
         closeBtn.Bind(IsEnabledProperty, new Binding(nameof(FtImportWizardViewModel.CanCloseDialog)) { Source = viewModel });
         closeBtn.Click += (_, _) => Close(_resultToReturn ?? _viewModel.CommittedResult);
 
-        var buttons = new StackPanel
+        var rightButtons = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 8,
@@ -1357,7 +1367,15 @@ internal sealed class FtImportWizardWindow : Window
             Children = { backBtn, nextBtn, importBtn, closeBtn }
         };
 
-        return buttons;
+        var footerGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            Children = { viewReportBtn }
+        };
+        Grid.SetColumn(rightButtons, 1);
+        footerGrid.Children.Add(rightButtons);
+
+        return footerGrid;
     }
 
     private Control CreateDiagnosticsList(

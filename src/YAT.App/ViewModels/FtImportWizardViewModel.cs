@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.Input;
 using YAT.Application.Abstractions.ImportProfiles;
 using YAT.Application.Abstractions.Settings;
 using YAT.Application.Exceptions;
+using YAT.Application.Export;
 using YAT.Application.FtImport;
 using YAT.Application.FtImport.Verification;
 using YAT.Application.ImportProfiles;
@@ -188,6 +189,8 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     private readonly FtFileDiscoveryService _discoveryService;
     private readonly FtSchemaPreparationService _schemaService;
     private readonly ExternalHeaderTableParser _externalHeaderParser = new();
+    private readonly IExcelWorkbookWriter? _diagnosticWorkbookWriter;
+    private readonly Func<string?>? _activeProjectFilePathProvider;
 
     private readonly List<string> _explicitFilePaths = [];
     private readonly List<string> _folderPaths = [];
@@ -201,6 +204,8 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     private FtPreparedImportPlanResult? _preparedPlanResult;
     private ExternalHeaderMappingSpec? _externalHeaderSpec;
     private IReadOnlyList<FtExcludedLotSummary> _earlyExcludedLots = Array.AsReadOnly(Array.Empty<FtExcludedLotSummary>());
+    private IReadOnlyList<FtExcludedLotSummary> _lateExcludedLots = Array.AsReadOnly(Array.Empty<FtExcludedLotSummary>());
+    private FtStreamingImportResult? _lastImportResult;
     private readonly Dictionary<string, FtTestItemDisplay> _displayItemByOriginal = new(StringComparer.Ordinal);
     private HashSet<string>? _protectedColumnNames;
 
@@ -227,7 +232,9 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         IReadOnlyList<string> existingWorksheetNames,
         IForceLotIdPatternStore? forcePatternStore = null,
         FtFileDiscoveryService? discoveryService = null,
-        FtSchemaPreparationService? schemaService = null)
+        FtSchemaPreparationService? schemaService = null,
+        IExcelWorkbookWriter? diagnosticWorkbookWriter = null,
+        Func<string?>? activeProjectFilePathProvider = null)
     {
         ArgumentNullException.ThrowIfNull(profileStore);
         ArgumentNullException.ThrowIfNull(dialogs);
@@ -241,11 +248,30 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         _forcePatternStore = forcePatternStore;
         _discoveryService = discoveryService ?? new FtFileDiscoveryService();
         _schemaService = schemaService ?? new FtSchemaPreparationService();
+        _diagnosticWorkbookWriter = diagnosticWorkbookWriter;
+        _activeProjectFilePathProvider = activeProjectFilePathProvider;
 
-        Step1Diagnostics.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasStep1Diagnostics));
-        Step2Diagnostics.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasStep2Diagnostics));
-        Step3Diagnostics.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasStep3Diagnostics));
-        Step3ExcludedLots.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasStep3ExcludedLots));
+        Step1Diagnostics.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(HasStep1Diagnostics));
+            NotifyDiagnosticReportChanged();
+        };
+        Step2Diagnostics.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(HasStep2Diagnostics));
+            NotifyDiagnosticReportChanged();
+        };
+        Step2ExcludedLots.CollectionChanged += (_, _) => NotifyDiagnosticReportChanged();
+        Step3Diagnostics.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(HasStep3Diagnostics));
+            NotifyDiagnosticReportChanged();
+        };
+        Step3ExcludedLots.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(HasStep3ExcludedLots));
+            NotifyDiagnosticReportChanged();
+        };
         ColumnsExclusiveToExcludedLots.CollectionChanged += (_, _) =>
         {
             OnPropertyChanged(nameof(HasExclusiveColumnsWarning));
@@ -767,6 +793,17 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
     public bool HasStep2Diagnostics => Step2Diagnostics.Count > 0;
     public bool HasStep3Diagnostics => Step3Diagnostics.Count > 0;
     public bool HasSources => _explicitFilePaths.Count > 0 || _folderPaths.Count > 0;
+
+    public bool HasDiagnosticReport =>
+        Step1Diagnostics.Count > 0
+        || UnidentifiedFileCount > 0
+        || Step2Diagnostics.Count > 0
+        || Step2ExcludedLotCount > 0
+        || Step3Diagnostics.Count > 0
+        || Step3ExcludedLots.Count > 0
+        || LastImportOutcomeStatus is FtImportOutcomeStatus.Failed
+            or FtImportOutcomeStatus.Cancelled
+            or FtImportOutcomeStatus.SucceededWithExcludedLots;
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
@@ -1646,6 +1683,8 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
                 RecoveryMode);
 
             ApplyVerificationReport(result.VerificationResult);
+            _lastImportResult = result;
+            _lateExcludedLots = result.ExcludedLots ?? Array.AsReadOnly(Array.Empty<FtExcludedLotSummary>());
             var mergedExcluded = MergeExcludedLots(_earlyExcludedLots, result.ExcludedLots);
             PopulateStep3RecoveryDetails(mergedExcluded, result.ColumnsExclusiveToExcludedLots);
 
@@ -1664,6 +1703,7 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
                     : result;
 
                 CommittedResult = effectiveResult;
+                _lastImportResult = effectiveResult;
                 LastImportOutcomeStatus = outcomeStatus;
                 ImportedLotCount = Math.Max(0, prepared.ImportPlan.Lots.Count - (result.ExcludedLots?.Count ?? 0));
                 ExcludedLotCount = mergedExcluded.Length;
@@ -1696,7 +1736,11 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
                 NotifyStepStateChanged();
                 OnPropertyChanged(nameof(CommittedResult));
                 OnPropertyChanged(nameof(CanCloseDialog));
-                if (!hasExcluded)
+                var hasActionableDiagnostics = hasExcluded
+                    || effectiveResult.AllDiagnostics.Count > 0
+                    || Step1Diagnostics.Count > 0
+                    || Step2Diagnostics.Count > 0;
+                if (!hasActionableDiagnostics)
                 {
                     RequestClose?.Invoke(effectiveResult);
                 }
@@ -1812,6 +1856,67 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
 
     private bool CanCopyVerificationReport() => !IsImporting && HasVerificationReport;
 
+    [RelayCommand(CanExecute = nameof(CanViewDiagnosticReport))]
+    private async Task ViewDiagnosticReportAsync()
+    {
+        if (!CanViewDiagnosticReport())
+        {
+            return;
+        }
+
+        var report = BuildDiagnosticReport();
+        using var reportVm = new FtImportDiagnosticReportViewModel(
+            report,
+            _dialogs,
+            _diagnosticWorkbookWriter,
+            _activeProjectFilePathProvider,
+            _session.WorkingDatabaseFilePath);
+        await _dialogs.ShowDiagnosticReportAsync(reportVm);
+    }
+
+    private bool CanViewDiagnosticReport() => !IsImporting && HasDiagnosticReport;
+
+    public FtImportDiagnosticReport BuildDiagnosticReport()
+    {
+        var plan = _currentPlanResult?.Plan;
+        var selectedLotCount = plan?.Lots.Count ?? _unionSchema?.ImportPlan.Lots.Count ?? LotGroups.Count(g => g.LotId != "Unidentified Files");
+        var selectedFileCount = plan?.OrderedFiles.Count ?? _unionSchema?.ScannedFiles.Count ?? 0;
+        var unidentifiedNames = _fileSelectionModel?.Discovery.Files
+            .Where(f => !f.IsIdentified)
+            .Select(f => f.FileName)
+            .ToArray() ?? Array.Empty<string>();
+
+        var input = new FtImportDiagnosticReportInput(
+            GeneratedAtUtc: DateTimeOffset.UtcNow,
+            ProfileName: SelectedProfile?.Name ?? SummaryProfileName,
+            IsForceImport: ForceImport,
+            IgnoreFilenameCase: IgnoreFilenameCase,
+            RecoveryMode: RecoveryMode,
+            VerificationEnabled: VerifyImportedData,
+            TargetWorksheetName: string.IsNullOrWhiteSpace(WorksheetName) ? null : WorksheetName.Trim(),
+            SelectedLotCount: selectedLotCount,
+            SelectedFileCount: selectedFileCount,
+            UnidentifiedFileCount: UnidentifiedFileCount,
+            UnidentifiedFileNames: Array.AsReadOnly(unidentifiedNames),
+            OutcomeStatus: LastImportOutcomeStatus,
+            ImportResult: _lastImportResult,
+            VerificationResult: LastVerificationResult,
+            Step1Diagnostics: Step1Diagnostics.ToArray(),
+            Step2Diagnostics: Step2Diagnostics.ToArray(),
+            Step3Diagnostics: Step3Diagnostics.ToArray(),
+            EarlyExcludedLots: _earlyExcludedLots,
+            LateExcludedLots: _lateExcludedLots,
+            ColumnsExclusiveToExcludedLots: ColumnsExclusiveToExcludedLots.ToArray(),
+            AttemptedProcessedRowCount: LastImportOutcomeStatus is FtImportOutcomeStatus.Failed or FtImportOutcomeStatus.Cancelled
+                ? ProcessedRowCount
+                : null,
+            AttemptedRetainedRowCount: LastImportOutcomeStatus is FtImportOutcomeStatus.Failed or FtImportOutcomeStatus.Cancelled
+                ? RetainedRowCount
+                : null);
+
+        return FtImportDiagnosticReportBuilder.Build(input);
+    }
+
     internal void ApplyProgressSnapshot(FtImportProgress p)
     {
         if (_disposed || !IsImporting || CommittedResult is not null)
@@ -1890,6 +1995,8 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         Step3Diagnostics.Clear();
         OnPropertyChanged(nameof(HasStep3Diagnostics));
         LastVerificationResult = null;
+        _lastImportResult = null;
+        _lateExcludedLots = Array.AsReadOnly(Array.Empty<FtExcludedLotSummary>());
         LastImportOutcomeStatus = null;
         ImportedLotCount = 0;
         var seeded = seedEarlyExclusions ? _earlyExcludedLots : Array.Empty<FtExcludedLotSummary>();
@@ -2634,6 +2741,13 @@ public sealed partial class FtImportWizardViewModel : ViewModelBase, IDisposable
         RescanSchemaCommand.NotifyCanExecuteChanged();
         StartImportCommand.NotifyCanExecuteChanged();
         CancelImportCommand.NotifyCanExecuteChanged();
+        NotifyDiagnosticReportChanged();
+    }
+
+    private void NotifyDiagnosticReportChanged()
+    {
+        OnPropertyChanged(nameof(HasDiagnosticReport));
+        ViewDiagnosticReportCommand.NotifyCanExecuteChanged();
     }
 
     private static bool? ToThreeState(FtSelectionState state) => state switch

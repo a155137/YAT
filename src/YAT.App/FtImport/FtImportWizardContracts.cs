@@ -17,6 +17,14 @@ public interface IFtImportWizardDialogs
     Task<string?> ReadClipboardTextAsync();
 
     Task WriteClipboardTextAsync(string text) => Task.CompletedTask;
+
+    Task<string?> PickDiagnosticExcelSavePathAsync(string suggestedFileName) => Task.FromResult<string?>(null);
+
+    Task<bool> ConfirmDiagnosticExcelOverwriteAsync(string destinationPath) => Task.FromResult(true);
+
+    void OpenDiagnosticExcelFile(string path) { }
+
+    Task ShowDiagnosticReportAsync(FtImportDiagnosticReportViewModel viewModel) => Task.CompletedTask;
 }
 
 public interface IFtImportWizardPresenter

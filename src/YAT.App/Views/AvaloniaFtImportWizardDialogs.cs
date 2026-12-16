@@ -152,6 +152,48 @@ internal sealed class AvaloniaFtImportWizardDialogs : IFtImportWizardDialogs
 
         await clipboard.SetTextAsync(text);
     }
+
+    public async Task<string?> PickDiagnosticExcelSavePathAsync(string suggestedFileName)
+    {
+        var storage = TopLevel.GetTopLevel(_ownerProvider())?.StorageProvider;
+        if (storage is null)
+        {
+            return null;
+        }
+
+        var file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Export FT Import Diagnostic Report to Excel",
+            SuggestedFileName = suggestedFileName,
+            DefaultExtension = "xlsx",
+            ShowOverwritePrompt = false,
+            FileTypeChoices =
+            [
+                new FilePickerFileType("Excel Workbook (*.xlsx)")
+                {
+                    Patterns = ["*.xlsx"]
+                }
+            ]
+        });
+
+        return file?.TryGetLocalPath();
+    }
+
+    public Task<bool> ConfirmDiagnosticExcelOverwriteAsync(string destinationPath) =>
+        LifecycleMessageWindow.ConfirmAsync(
+            _ownerProvider(),
+            $"Replace “{Path.GetFileName(destinationPath)}”?",
+            $"“{destinationPath}” already exists. Replacing it will overwrite its contents.",
+            "Replace");
+
+    public void OpenDiagnosticExcelFile(string path) =>
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+
+    public async Task ShowDiagnosticReportAsync(FtImportDiagnosticReportViewModel viewModel)
+    {
+        var dialog = new FtImportDiagnosticReportWindow(viewModel);
+        await dialog.ShowDialog(_ownerProvider());
+    }
 }
 
 internal sealed class AvaloniaFtImportWizardPresenter : IFtImportWizardPresenter
