@@ -2,7 +2,7 @@
 
 # YAT 快速入門指南（Quick Start Guide）
 
-**版本 v0.9.x｜基於 YAT v0.9.0 功能實作｜適用於半導體產品工程師（Product Engineer）**
+**版本 v1.0.x｜基於 YAT v1.0.0 功能實作｜適用於半導體產品工程師（Product Engineer）**
 
 ---
 
@@ -14,7 +14,7 @@
 - **支援作業系統**：Windows 10 / Windows 11（64 位元 `win-x64`）。
 - **免安裝執行環境**：YAT 採用 **自包含部署（Self-contained Deployment）**，已內建所需 .NET Runtime，無需額外安裝 .NET SDK 或 Runtime。
 - **安裝與啟動**：
-  1. 前往官方發行頁面下載 `YAT-v0.8.0-win-x64.zip`（或最新 `v0.8.x` 發行套件）：[https://github.com/a155137/YAT/releases](https://github.com/a155137/YAT/releases)
+  1. 前往官方發行頁面下載 `YAT-v1.0.0-win-x64.zip`（或最新 `v1.0.x` 發行套件）：[https://github.com/a155137/YAT/releases](https://github.com/a155137/YAT/releases)
   2. 將壓縮檔完整解壓縮至具備寫入權限的本機資料夾（切勿直接於壓縮預覽視窗內執行）。
   3. 雙擊 `YAT.exe` 即可啟動應用程式。
 
@@ -79,7 +79,8 @@ YAT 主視窗左側為 **`Project Explorer`**（管理專案與工作表）及 *
 | **`Empirical CDF...`** | 經驗累積分布圖 | 比較不同 Lot 或 Site 的累積百分位數分佈差異。 |
 | **`Box Plot...`** | 盒鬚圖 | 快速比較多組別（如 `SITE`）或多項測項的中位數、四分位距與離群值。 |
 
-- **分群（`Group`）與分面（`Panel`）**：指派 `Group` 可依類別著色並顯示圖例；指派 `Panel` 可切分為最多 9 個並排子圖並統一座標軸（`Box Plot` 不支援 `Panel` 分面）。`Histogram`、`Probability Plot`、`Empirical CDF` 與 `Box Plot` 亦支援同時選取多項量測變數。
+- **分群（`Group`）與分面（`Panel`）**：指派 `Group` 可依類別著色並顯示圖例；指派 `Panel` 可切分為最多 9 個並排子圖並統一座標軸（`Box Plot` 不支援 `Panel` 分面）。`Histogram`、`Probability Plot`、`Empirical CDF` 與 `Box Plot` 提供可搜尋之 **`Available Variables`** 側邊欄與 **`Select All` / `Clear Selection`**（上限 50 項變數）；`Scatter Plot` 採用精簡雙軸配置。
+- **Probability Plot 刻度與字型自訂**：`Probability Plot` 預設 Auto Scale 範圍為 `0.0001%–99.9999%`（11 個主要刻度）並自動去除多餘尾隨零。於圖表視窗中可透過 **`Edit Appearance...`** 獨立調整 9 項文字字型大小（`6–48`，支援 `Set as Default` / `Reset to Default` / `Restore Factory Defaults`），亦可直接**雙擊標題、軸刻度或文字元素**開啟整合編輯器微調（不重查資料，並完整同步至 PNG 與批次 PowerPoint 匯出）。
 
 <div class="fig-row">
   <figure class="shot" style="width:42%">
@@ -113,7 +114,7 @@ YAT 主視窗左側為 **`Project Explorer`**（管理專案與工作表）及 *
 ## 04 — 圖表管理與匯出（Graph Manager and Export）
 
 主視窗左側下方的 **`Graphs`** 面板即時列出所有已開啟的圖表視窗：
-- **切換、排序與關閉**：點選項目帶至前景（含最小化視窗）；上下拖曳排序（決定簡報投影片順序）；雙擊或右鍵 **`Rename`** 重新命名；右鍵 **`Close`** 或點選 **`Close All`** 關閉。
+- **切換、最小化、排序與關閉**：Windows 工作列整合為單一 YAT 項目；於 `Graphs` 面板可點選項目帶至前景、使用 **`Minimize All` / `Restore All`** 批次最小化或還原圖表、上下拖曳排序（決定簡報投影片順序）、雙擊或右鍵 **`Rename`** 重新命名，或點選 **`Close All`** 關閉全部圖表。
 - **單張匯出**：於圖表視窗內點選 **`Copy Image`**（`Ctrl+C`）、**`Export PNG...`** 或 **`Export PowerPoint...`**。
 - **批次 PowerPoint 匯出**：點選 `Graphs` 面板右上角 **`PPTX`**，勾選圖表並選擇 **`Layout (16:9)`**（如 `4 per slide (2×2)`）與 **`Graph Theme`**（`Light` / `Dark`），即可一次產出簡報。
 
@@ -146,13 +147,14 @@ YAT 主視窗左側為 **`Project Explorer`**（管理專案與工作表）及 *
 </div>
 
 ### 操作步驟與保留原則
-1. **Step 1 — 選擇 Profile 與檔案**：選擇 **`Import Profile`** 後加入檔案或資料夾；無法匹配規則的檔案會獨立列於 **`Unidentified Files`** 並明確標示不會納入匯入。
+1. **Step 1 — 選擇 Profile 與檔案**：選擇 **`Import Profile`** 後加入檔案或資料夾；無法匹配規則的檔案會獨立列於 **`Unidentified Files`** 並明確標示不會納入匯入。進階設定整理為可摺疊群組（`Filename Recognition`、`Recovery Policy`、`External Header Mapping`），啟用 Force 或 Recovery 時警示橫幅於摺疊狀態仍常駐可見。
    - **`Ignore Filename Case`（預設勾選）**：不區分大小寫進行檔名比對、Original/Retest 標記、Stage Mapping 與 Lot ID / Stage 分組；關閉時嚴格依 Profile 原始大小寫與各條規則設定比對。
    - **`Force Import Mode`（預設關閉）**：獨立「Lot ID Only」模式，忽略原始檔名結構、Stage、Role、Round 與 Part，將所有識別成功檔案一律視為 **`Original`** 並保留全部有效資料列（不做重測篩選或去重，可能包含重複測試紀錄）。**`Force Lot ID Regex` 留空時會自動嘗試安全擷取**（支援具辨識度 Marker、安全 `lot_id` Regex 子集與同批正常檔 Two-Pass 邊界反查）；若無法安全推導，可透過 **`Copy AI Prompt`** 請 AI 產生獨立 Regex 後按 **`Paste Pattern`** 貼上，成功套用後會依 Profile 自動記憶（不會自動啟用 Force Mode）。
-2. **Step 2 — 選擇量測測項**：使用 **`Add >`** / **`< Remove`** 挑選欲匯入的測項，並可透過搜尋框快速過濾。
-3. **Step 3 — 確認匯入與獨立驗證**：
+   - **`Exclude affected lots and continue importing`（Recovery Mode，預設關閉）**：當個別 Lot 出現來源檔案解析錯誤（如超長單筆紀錄超過 4,194,304 字元）時，自動排除該受影響 Lot 之全部檔案（含 Original 與 Retest），其餘有效 Lot 繼續匯入並維持連續列索引與獨立驗證；資料庫錯誤、取消與獨立驗證失敗仍維持致命回滾。
+2. **Step 2 — 選擇量測測項**：使用 **`Add >`** / **`< Remove`** 或 **`All Items`** 一鍵全選所有量測項目，並可透過搜尋框快速過濾。
+3. **Step 3 — 確認匯入、獨立驗證與診斷報告**：
    - **`Verify imported data` 預設為勾選**（每次匯入皆可手動取消）；啟用時會在資料交易提交（commit）前，逐列比對寫入工作表與來源 Datalog 之數值一致性（大型資料集會增加匯入時間）。
-   - 若驗證失敗或使用者取消，系統將**復原整個匯入交易（不建立工作表）**；完成後可點選 **`Copy Verification Report`** 複製驗證摘要報告。
+   - 若驗證失敗或使用者取消，系統將**復原整個匯入交易（不建立工作表）**；無論成功、部分成功或失敗，皆可開啟統一的 **`Diagnostic Report`**（含 `Summary`、`Excluded Lots`、`Diagnostics` 三頁籤），支援複製報告或匯出三工作表 `.xlsx`（成功後自動開啟）。
 - **Multi-Lot 與 Retest 原則**：同一 Lot 與標準化 Stage 下，無 Retest 之 Original 及最新 Retest 回合保留全部有效列；有後續 Retest 之較早回合僅保留 Good BIN 與 Non-Retest Fail BIN。跨 Lot 缺欄補 `0.0`，數值解析錯誤不補 `0.0`。
 
 ---

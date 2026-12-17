@@ -2,12 +2,12 @@
 
 # YAT 使用者操作手冊（User Manual）
 
-**適用於 YAT v0.9.x 文件系列（基於 v0.9.0 功能實作）｜半導體產品工程師（Product Engineer）**
+**適用於 YAT v1.0.x 文件系列（基於 v1.0.0 功能實作）｜半導體產品工程師（Product Engineer）**
 
 ---
 
 > **官方發行與更新下載**：[https://github.com/a155137/YAT/releases](https://github.com/a155137/YAT/releases)  
-> **適用版本與基準**：本手冊屬於 **YAT v0.9.x** 文件系列，內容以正式版 **`v0.9.0`** 實作與驗證結果為基準。手冊聚焦實務操作與工程判讀，不涉及統計公式推導或軟體內部架構。
+> **適用版本與基準**：本手冊屬於 **YAT v1.0.x** 文件系列，內容以正式版 **`v1.0.0`** 實作與驗證結果為基準。手冊聚焦實務操作與工程判讀，不涉及統計公式推導或軟體內部架構。
 
 <!-- TOC -->
 
@@ -24,10 +24,10 @@
 | **支援作業系統** | Windows 10 / Windows 11（64 位元 `win-x64`） |
 | **執行環境** | 自包含部署（Self-contained Deployment），已內建所需 .NET Runtime，無需額外安裝 .NET SDK 或 Runtime |
 | **網路需求** | 完整離線運作；僅於檢查或下載軟體更新時需要連線至 GitHub Releases |
-| **發行套件** | 官方完整壓縮檔（`YAT-v0.8.0-win-x64.zip`）與差異更新包（Delta Package） |
+| **發行套件** | 官方完整壓縮檔（`YAT-v1.0.0-win-x64.zip`）與差異更新包（Delta Package） |
 
 ### 1.3 安裝與啟動步驟
-1. 前往官方 Releases 頁面下載 **v0.8.0（或最新 v0.8.x）官方完整 ZIP 套件**：[https://github.com/a155137/YAT/releases](https://github.com/a155137/YAT/releases)。
+1. 前往官方 Releases 頁面下載 **v1.0.0（或最新 v1.0.x）官方完整 ZIP 套件**：[https://github.com/a155137/YAT/releases](https://github.com/a155137/YAT/releases)。
 2. 將壓縮檔完整解壓縮至具備寫入權限的本機資料夾（例如 `D:\Tools\YAT`），切勿直接在壓縮預覽視窗中雙擊執行。
 3. 雙擊 **`YAT.exe`** 啟動應用程式。
 
@@ -287,12 +287,12 @@ YAT 在 **`Statistics > Basic Statistics`** 選單下提供兩項結構化數值
 
 ### 7.1 右鍵選單與微調視窗
 在任一圖表視窗內按滑鼠右鍵，可開啟以下自訂功能：
-- **`Edit Labels...`**：修改圖表主標題、X 軸標籤與 Y 軸標籤（亦可在圖表上**雙擊該標題文字**直接開啟編輯）。
-- **`Edit Axes...`**：自訂 X 軸與 Y 軸的 `Min` / `Max` 顯示範圍（`Box Plot` 的 X 軸為類別標籤，僅可編輯 Y 軸範圍；亦可直接**雙擊座標軸刻度區**開啟編輯）。
+- **`Edit Labels...`**：修改圖表主標題、X 軸標籤、Y 軸標籤及對應字型大小（亦可在圖表上**雙擊該標題文字**直接開啟整合編輯器）。
+- **`Edit Axes...`**：自訂 X 軸與 Y 軸的 `Min` / `Max` 顯示範圍、刻度格式與對應刻度字型大小（`Box Plot` 的 X 軸為類別標籤，僅可編輯 Y 軸範圍；亦可直接**雙擊座標軸刻度區**開啟整合編輯器）。`Probability Plot` 預設 Auto Scale 範圍為 `0.0001%–99.9999%`（11 個主要刻度：`0.0001, 0.01, 1, 5, 20, 50, 80, 95, 99, 99.99, 99.9999`），自動移除多餘尾隨零並保留自訂格式。
 - **`Edit Legend...`**：切換圖例顯示模式（`Auto` / `Show` / `Hide`）與顯示位置（例如 `Right`）。
 - **`Edit Statistics...`**（適用支援統計面板之圖表）：切換統計摘要面板之顯示指標。
 - **`Edit Box Plot...`**（僅限 `Box Plot`）：調整盒寬百分比與均值/離群點顯示。
-- **`Edit Appearance...`**：切換系列調色盤（Palette）、格線與背景樣式。
+- **`Edit Appearance...`**：切換系列調色盤（Palette）、格線、背景樣式與 **9 項獨立字型大小**（`Graph Title`、`X/Y Axis Titles`、`X/Y Tick Labels`、`Legend`、`Statistics`、`Panel Title`、`Reference Line Labels`，範圍 `6–48`、步長 `0.5`）。支援 **`Set as Default`**（持久化至 `%APPDATA%\YAT\graph-appearance-defaults.json`，套用於後續新建圖表）、**`Reset to Default`** 與 **`Restore Factory Defaults`**；亦可雙擊圖表其他文字元素開啟精簡字型大小編輯器。調整外觀與字型**不會觸發資料重查或統計重算**，且完整同步至畫面、剪貼簿、PNG 與批次 PowerPoint 匯出。
 
 ### 7.2 調色盤管理（Palettes）與主題（Light / Dark）
 在 `Graph Setup` 或 `Edit Appearance...` 中點選 **`Manage Palettes...`** 可開啟 **`Palettes`** 管理視窗：
@@ -329,7 +329,7 @@ YAT 在 **`Statistics > Basic Statistics`** 選單下提供兩項結構化數值
 ### 8.1 Graphs 面板生命週期與單張匯出
 ![左側 Graphs 面板管理已開啟圖表](images/05-graph-manager.png)
 
-- **切換與喚醒視窗**：點選 `Graphs` 清單任一項目（或右鍵 **`Activate`**），可立即將該圖表視窗帶至前景（含已最小化的視窗）。
+- **單一工作列整合與批次最小化**：所有獨立圖表視窗於 Windows 工作列整合為單一 YAT 項目；可點選 `Graphs` 清單任一項目（或右鍵 **`Activate`**）帶至前景，或點選 **`Minimize All` / `Restore All`** 批次最小化全部圖表並聚焦主視窗，再僅還原先前批次最小化的圖表（完整保留幾何位置與最大化狀態）。
 - **重新命名與排序**：雙擊項目名稱或按右鍵選 **`Rename`**；按住項目左側拖曳手把可調整順序（即為批次匯出簡報的投影片順序）。
 - **關閉圖表**：點選項目右側 `×`、右鍵 **`Close`**，或點選 **`Close All`**（`Window > Close All Graphs`）一次關閉全部圖表。
 - **單張複製與匯出**：於圖表視窗頂部 **`File`** 選單（或右鍵選單）提供 **`Copy Image`**（`Ctrl+C` PNG）、**`Export PNG...`** 與單張 **`Export PowerPoint...`**。
@@ -423,6 +423,18 @@ Step 1 提供兩個匯入層級控制選項（不變更 Profile Schema）：
   - **AI 輔助 `Force Lot ID Regex` 與記憶**：
     - 當整批檔案結構損壞且 Profile 僅使用 `WholeSegment`／泛用群組時，可點選 **`Copy AI Prompt`** 複製內建提示詞（無需 Regex 背景、僅需去識別化檔名範例與預期 Lot ID、絕不要求 Datalog 機密內容），取得單一獨立 Regex 後點選 **`Paste Pattern`**（支援純單行 Regex 或單一 fenced regex 區塊；填寫此欄時將獨家針對檔名主幹比對，不被正常比對覆寫）。
     - 成功套用至下一步後，系統會依 `ImportProfile.Id` 記憶該 Pattern 並於下次選取同一 Profile 時自動還原（**永遠不會自動勾選 `Force Import Mode`**）；可隨時點選 **`Clear`** 清除記憶。
+
+### 9.5 Lot 層級錯誤恢復模式（Recovery Mode）與統一診斷報告（Diagnostic Report）
+
+- **Lot 層級錯誤恢復（`Exclude affected lots and continue importing`）**：
+  - 位於 Step 1 之 `Recovery Policy` 可摺疊群組中，每次開啟匯入精靈預設為 **OFF**（Strict Mode，遇錯整體回滾），且不跨會話持久化。
+  - 啟用後，當某個 Lot 在結構掃描（早期排除）或串流解析（晚期排除）遇到來源資料錯誤（例如單筆紀錄超過 4,194,304 字元之 `RecordTooLarge`）時，YAT 會於單一交易內**完整排除該受影響 Lot 的全部檔案（含 Original 與 Retest）並捨棄已寫入列**，讓其餘有效 Lot 繼續匯入並維持連續 `row_index`；若所有 Lot 均被排除則安全中止且不建立工作表。
+  - **致命錯誤不吞沒**：資料庫錯誤、獨立驗證失敗、Profile 設定錯誤與使用者取消一律維持致命回滾，絕不降級為部分成功。
+- **統一 FT 匯入診斷報告（`Diagnostic Report`）**：
+  - 整合 Discovery、Schema Scan、Streaming、Recovery 與 Independent Verification 診斷資訊，精確區分 `PreImport`、`Succeeded`、`SucceededWithExcludedLots`、`Failed` 與 `Cancelled` 狀態（失敗或取消時已提交列數必為 0，不會誤報）。
+  - 提供 **`Summary`**、**`Excluded Lots`**（完整保留所有排除 Lot 摘要，不受筆數上限截斷）與 **`Diagnostics`**（一般明細上限 1,000 筆並明確標示截斷狀態）三頁籤檢視；所有訊息均經過路徑與原始紀錄去敏化處理。
+  - 支援 **`Copy Report`** 與匯出三工作表 `.xlsx` 檔案（成功匯出後自動以系統預設程式開啟）；檢視或匯出報告不會重試匯入或重複發布工作表。
+- **Step 2 一鍵全選測項（`All Items`）**：Step 2 量測項目清單新增 **`All Items`** 按鈕，可一次選取所有符合資格的量測項目（含目前搜尋過濾以外項目），不受圖表 50 變數上限限制。
 
 ---
 
@@ -714,7 +726,7 @@ YAT 將使用者設定與資產分別儲存於以下本機目錄：
 - **Import Profiles**：`<YAT 執行目錄>\UserData\ImportProfiles\`（隨應用程式目錄攜帶，方便團隊分享標準化 `.json` Profile）。
 - **圖表調色盤（Palettes）**：`%APPDATA%\YAT\graph-palettes.json`（若檔案損毀，YAT 會自動備份為 `graph-palettes.corrupt-<timestamp>.json` 避免資料遺失）。
 - **自動更新暫存與狀態**：`%LOCALAPPDATA%\YAT\updates\`（含每日檢查紀錄與已下載更新包）。
-- *(註：`v0.8.x` 目前無獨立的全域應用程式偏好設定視窗或永久停用自動更新開關。)*
+- *(註：`v1.0.x` 目前無獨立的全域應用程式偏好設定視窗或永久停用自動更新開關。)*
 
 ### 12.2 備份與還原建議（手動維護）
 - 定期備份重要的 `.yat` 專案檔、`<YAT 執行目錄>\UserData\ImportProfiles\` 資料夾，以及 `%APPDATA%\YAT\graph-palettes.json`。
@@ -729,7 +741,7 @@ YAT 將使用者設定與資產分別儲存於以下本機目錄：
 
 ## Chapter 13 — 半導體工程實戰範例（Practical Engineering Examples）
 
-所有合成範例資料皆打包於官方發行頁面的 **`YAT-Practice-Samples-v0.8.x.zip`**（請前往 [https://github.com/a155137/YAT/releases](https://github.com/a155137/YAT/releases) 下載並解壓縮至本機練習資料夾，內含 `01-distribution/` 至 `05-ai-manual-filename/` 五組子資料夾）。若要使用範例 04 隨附的 Profile，請將解壓後 `04-ft-import/FT_Demo_RegZip_Profile.json` 複製至 **`<YAT 執行目錄>\UserData\ImportProfiles\`**（或透過 `FT Profile Manager...` 依第 10 章流程自行建立）。
+所有合成範例資料皆打包於官方發行頁面的 **`YAT-Practice-Samples-v1.0.x.zip`**（請前往 [https://github.com/a155137/YAT/releases](https://github.com/a155137/YAT/releases) 下載並解壓縮至本機練習資料夾，內含 `01-distribution/` 至 `05-ai-manual-filename/` 五組子資料夾）。若要使用範例 04 隨附的 Profile，請將解壓後 `04-ft-import/FT_Demo_RegZip_Profile.json` 複製至 **`<YAT 執行目錄>\UserData\ImportProfiles\`**（或透過 `FT Profile Manager...` 依第 10 章流程自行建立）。
 
 ### 範例 01 — 電性參數分佈與製程能力分析（`samples/01-distribution/`）
 - **資料集**：`DEMO_Dist_LotA.csv`（60 筆合成資料，含 `Vth_V` 與 `Idsat_mA`）。
