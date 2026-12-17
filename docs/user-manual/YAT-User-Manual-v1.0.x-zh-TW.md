@@ -288,11 +288,22 @@ YAT 在 **`Statistics > Basic Statistics`** 選單下提供兩項結構化數值
 ### 7.1 右鍵選單與微調視窗
 在任一圖表視窗內按滑鼠右鍵，可開啟以下自訂功能：
 - **`Edit Labels...`**：修改圖表主標題、X 軸標籤、Y 軸標籤及對應字型大小（亦可在圖表上**雙擊該標題文字**直接開啟整合編輯器）。
-- **`Edit Axes...`**：自訂 X 軸與 Y 軸的 `Min` / `Max` 顯示範圍、刻度格式與對應刻度字型大小（`Box Plot` 的 X 軸為類別標籤，僅可編輯 Y 軸範圍；亦可直接**雙擊座標軸刻度區**開啟整合編輯器）。`Probability Plot` 預設 Auto Scale 範圍為 `0.0001%–99.9999%`（11 個主要刻度：`0.0001, 0.01, 1, 5, 20, 50, 80, 95, 99, 99.99, 99.9999`），自動移除多餘尾隨零並保留自訂格式。
+- **`Edit Axes...`**：自訂 X 軸與 Y 軸的 `Min` / `Max` 顯示範圍、刻度格式與對應刻度字型大小（`Box Plot` 的 X 軸為類別標籤，僅可編輯 Y 軸範圍；亦可直接**雙擊座標軸刻度區**開啟整合編輯器）。`Probability Plot` 預設 Auto Scale 範圍為 `0.0001%–99.9999%`，以 11 個主要候選刻度（`0.0001, 0.01, 1, 5, 20, 50, 80, 95, 99, 99.99, 99.9999`）為基礎，**依實際繪圖高度與 Y 軸刻度字型大小動態抽稀以避免標籤重疊**，自動移除多餘尾隨零並保留顯式自訂格式。
 - **`Edit Legend...`**：切換圖例顯示模式（`Auto` / `Show` / `Hide`）與顯示位置（例如 `Right`）。
 - **`Edit Statistics...`**（適用支援統計面板之圖表）：切換統計摘要面板之顯示指標。
 - **`Edit Box Plot...`**（僅限 `Box Plot`）：調整盒寬百分比與均值/離群點顯示。
 - **`Edit Appearance...`**：切換系列調色盤（Palette）、格線、背景樣式與 **9 項獨立字型大小**（`Graph Title`、`X/Y Axis Titles`、`X/Y Tick Labels`、`Legend`、`Statistics`、`Panel Title`、`Reference Line Labels`，範圍 `6–48`、步長 `0.5`）。支援 **`Set as Default`**（持久化至 `%APPDATA%\YAT\graph-appearance-defaults.json`，套用於後續新建圖表）、**`Reset to Default`** 與 **`Restore Factory Defaults`**；亦可雙擊圖表其他文字元素開啟精簡字型大小編輯器。調整外觀與字型**不會觸發資料重查或統計重算**，且完整同步至畫面、剪貼簿、PNG 與批次 PowerPoint 匯出。
+
+<div class="fig-row">
+  <figure class="shot" style="width:48.5%">
+    <img src="images/39-graph-setup-v100.png" alt="Graph Setup 可搜尋變數與 Select All 配置" />
+    <figcaption>Graph Setup（可搜尋 Available Variables 與 Select All）</figcaption>
+  </figure>
+  <figure class="shot" style="width:48.5%">
+    <img src="images/40-graph-custom-fonts.png" alt="Probability Plot 11 個主要候選刻度與自訂字型大小" />
+    <figcaption>Probability Plot 11 主刻度與自訂字型大小效果</figcaption>
+  </figure>
+</div>
 
 ### 7.2 調色盤管理（Palettes）與主題（Light / Dark）
 在 `Graph Setup` 或 `Edit Appearance...` 中點選 **`Manage Palettes...`** 可開啟 **`Palettes`** 管理視窗：
@@ -327,7 +338,7 @@ YAT 在 **`Statistics > Basic Statistics`** 選單下提供兩項結構化數值
 ## Chapter 08 — 圖表管理與匯出（Graph Manager and Export）
 
 ### 8.1 Graphs 面板生命週期與單張匯出
-![左側 Graphs 面板管理已開啟圖表](images/05-graph-manager.png)
+![主視窗與左側 Graphs 面板（含 Minimize All 與單一工作列整合）](images/38-mainwindow-v100.png)
 
 - **單一工作列整合與批次最小化**：所有獨立圖表視窗於 Windows 工作列整合為單一 YAT 項目；可點選 `Graphs` 清單任一項目（或右鍵 **`Activate`**）帶至前景，或點選 **`Minimize All` / `Restore All`** 批次最小化全部圖表並聚焦主視窗，再僅還原先前批次最小化的圖表（完整保留幾何位置與最大化狀態）。
 - **重新命名與排序**：雙擊項目名稱或按右鍵選 **`Rename`**；按住項目左側拖曳手把可調整順序（即為批次匯出簡報的投影片順序）。
@@ -426,10 +437,25 @@ Step 1 提供兩個匯入層級控制選項（不變更 Profile Schema）：
 
 ### 9.5 Lot 層級錯誤恢復模式（Recovery Mode）與統一診斷報告（Diagnostic Report）
 
+<div class="fig-row">
+  <figure class="shot" style="width:48.5%">
+    <img src="images/41-ft-step1-recovery.png" alt="Step 1 Recovery Policy 啟用狀態與警示橫幅" />
+    <figcaption>Step 1 可摺疊原則群組與 Recovery Policy 警示</figcaption>
+  </figure>
+  <figure class="shot" style="width:48.5%">
+    <img src="images/42-ft-diagnostic-report.png" alt="統一三頁籤 Diagnostic Report（Summary / Excluded Lots / Diagnostics）" />
+    <figcaption>統一三頁籤 Diagnostic Report（支援複製與匯出 Excel）</figcaption>
+  </figure>
+</div>
+
 - **Lot 層級錯誤恢復（`Exclude affected lots and continue importing`）**：
   - 位於 Step 1 之 `Recovery Policy` 可摺疊群組中，每次開啟匯入精靈預設為 **OFF**（Strict Mode，遇錯整體回滾），且不跨會話持久化。
-  - 啟用後，當某個 Lot 在結構掃描（早期排除）或串流解析（晚期排除）遇到來源資料錯誤（例如單筆紀錄超過 4,194,304 字元之 `RecordTooLarge`）時，YAT 會於單一交易內**完整排除該受影響 Lot 的全部檔案（含 Original 與 Retest）並捨棄已寫入列**，讓其餘有效 Lot 繼續匯入並維持連續 `row_index`；若所有 Lot 均被排除則安全中止且不建立工作表。
+  - **Canonical Lot ID / TestStage 排除範圍**：啟用後，當某個 Lot 在結構掃描（早期排除）或串流解析（晚期排除）遇到可恢復之來源資料錯誤（例如超長單筆紀錄 `RecordTooLarge` 超過 4,194,304 字元，或資料列欄位數不一致 `RowParseFailed`）時，YAT 會依標準化後的 canonical **`LotId`**（與該匯入選定之 **`TestStage`**）於單一交易內**完整排除該受影響 Lot 的全部檔案（含 Original 與所有 Retest 檔案）並捨棄已寫入列**，讓其餘有效 Lot 繼續匯入並維持連續 `row_index`；若所有 Lot 均被排除則安全中止且不建立工作表。
+  - **獨立驗證適用範圍**：在 Recovery Mode 部分成功（`SucceededWithExcludedLots`）時，**`Verification Passed` 僅適用於成功匯入的存活 Lot**，不涵蓋已被排除之 Lot。
+  - **晚期排除 Lot 獨佔欄位之保留與 `0.0` 填補**：若某已選取的量測欄位原本僅存在於晚期排除的 Lot 中，因工作表結構已於寫入前建立，該欄位仍會保留於最終工作表中，並依既有跨 Lot 缺欄規則對存活 Lot 填補 **`0.0`**（系統會於結果與診斷報告特別標示此類欄位，**請使用者注意這些 `0.0` 會納入後續圖表、平均值、標準差與製程能力分析**）。
   - **致命錯誤不吞沒**：資料庫錯誤、獨立驗證失敗、Profile 設定錯誤與使用者取消一律維持致命回滾，絕不降級為部分成功。
+- **原生 Datalog 保留標頭忽略規則（空白、純空格與 `-1`）**：
+  - 原生 Datalog 標頭列中為**空字串、純空白字元（whitespace-only）或 `-1`** 的實體欄位，會由 `DatalogStructureScanner` 自動歸類為保留忽略欄（`ReservedIgnoredColumns`）並排除於量測測項之外（同時記錄警告，**不進行自動序號填補或猜測命名**）。
 - **統一 FT 匯入診斷報告（`Diagnostic Report`）**：
   - 整合 Discovery、Schema Scan、Streaming、Recovery 與 Independent Verification 診斷資訊，精確區分 `PreImport`、`Succeeded`、`SucceededWithExcludedLots`、`Failed` 與 `Cancelled` 狀態（失敗或取消時已提交列數必為 0，不會誤報）。
   - 提供 **`Summary`**、**`Excluded Lots`**（完整保留所有排除 Lot 摘要，不受筆數上限截斷）與 **`Diagnostics`**（一般明細上限 1,000 筆並明確標示截斷狀態）三頁籤檢視；所有訊息均經過路徑與原始紀錄去敏化處理。
@@ -699,7 +725,10 @@ The user may have NO knowledge of Regular Expressions, JSON, or Markdown. Keep e
 | **`Combine` 模式結果** | `Reg300_Dark Current` | `Reg301_Sensitivity` | `Reg302_Offset` | `Reg303` |
 
 - **`Disabled`**（預設）：停用外部標頭映射，維持原始欄名。
-- **保留原名與複合標頭**：`New Header` 為空白（如 `Reg303`）或未出現在對照表中的量測欄皆保留原始名稱；若 Profile 有設定 `Composite Fields`，外部標頭以展開後的精確欄位名稱進行比對。
+- **保留原名、複合標頭與原生空白標頭之差異**：
+  - 在 **External Header Mapping** 對照表中，若第 1 列 **`New Header` 為空白**（如 `Reg303`）或未出現在對照表中，系統會**保留該量測欄的原始名稱**（`PreservedEmptyNewHeader`）。
+  - 相對地，若**原生 Datalog 檔案本身**的標頭為空白、純空格或 `-1`，該實體欄位在結構掃描階段即會被視為保留忽略欄排除，不會進入量測清單或外部標頭映射。
+  - 若 Profile 有設定 `Composite Fields`，外部標頭以展開後的精確欄位名稱進行比對。
 
 ### 11.2 Step 2 顯示、三重搜尋、預覽與兩種衝突驗證
 ![FT 匯入精靈 Step 2 展開 External Header Preview](images/24-ft-ext-preview.png)
@@ -725,12 +754,14 @@ The user may have NO knowledge of Regular Expressions, JSON, or Markdown. Keep e
 YAT 將使用者設定與資產分別儲存於以下本機目錄：
 - **Import Profiles**：`<YAT 執行目錄>\UserData\ImportProfiles\`（隨應用程式目錄攜帶，方便團隊分享標準化 `.json` Profile）。
 - **圖表調色盤（Palettes）**：`%APPDATA%\YAT\graph-palettes.json`（若檔案損毀，YAT 會自動備份為 `graph-palettes.corrupt-<timestamp>.json` 避免資料遺失）。
+- **圖表預設字型大小（Graph Appearance Defaults）**：`%APPDATA%\YAT\graph-appearance-defaults.json`（由 `Edit Appearance...` 的 `Set as Default` 原子寫入；若 JSON 損毀會自動備份並安全回退至出廠預設值，且不覆寫較新 Schema 版本）。
+- **Force Import 記憶規則（Force Lot ID Patterns）**：`%APPDATA%\YAT\force-lot-id-patterns.json`（依 `ImportProfile.Id` 隔離保存已驗證之 Force Lot ID Regex，採原子寫入與損毀自動備份回退；永遠不會自動勾選 `Force Import Mode`）。
 - **自動更新暫存與狀態**：`%LOCALAPPDATA%\YAT\updates\`（含每日檢查紀錄與已下載更新包）。
 - *(註：`v1.0.x` 目前無獨立的全域應用程式偏好設定視窗或永久停用自動更新開關。)*
 
 ### 12.2 備份與還原建議（手動維護）
-- 定期備份重要的 `.yat` 專案檔、`<YAT 執行目錄>\UserData\ImportProfiles\` 資料夾，以及 `%APPDATA%\YAT\graph-palettes.json`。
-- 還原時只需在關閉 YAT 後將備份的 `.json` 檔案複製回對應目錄即可。
+- 定期備份重要的 `.yat` 專案檔、`<YAT 執行目錄>\UserData\ImportProfiles\` 資料夾，以及 `%APPDATA%\YAT\` 目錄下的設定檔（`graph-palettes.json`、`graph-appearance-defaults.json`、`force-lot-id-patterns.json`）。
+- 還原時只需在**完全關閉 YAT 後**，將備份的 `.json` 檔案複製回對應目錄再重新啟動即可（切勿於 YAT 執行中直接覆寫設定檔）。
 
 ### 12.3 更新套件（Full / Delta）、失敗復原與手動降版
 - **Full 與 Delta 更新包**：自相容基準版本升級時，更新器會優先下載體積較小的 Delta 差異包並驗證雜湊值；若基準版本不符則改用 Full 完整包。
@@ -787,6 +818,7 @@ YAT 將使用者設定與資產分別儲存於以下本機目錄：
 | **檔案碰撞與分段** | 出現 `Logical file collision detected` | **合法多段檔案（Multipart）**必須具有相異的 **`FilePart`**（如 Part 1、Part 2）才不會碰撞；當兩個實體檔案解析出完全相同的 `LotId`、`TestStage`、`TestRole`、`RetestRound`（且無相異 `FilePart`）時即視為**重複邏輯檔案碰撞**。請檢查 `FilePart` / `RetestRound` 規則或取消勾選重複檔案。 |
 | **外部標頭衝突** | Step 2 無法進入下一步且 `Conflicts > 0` | 當**已選取輸出**的測項產生重複 `Final Header` 或撞名系統/結構保留欄（如 `lot_ID`）時會阻擋；請改用 `Combine` 模式或取消勾選衝突項目。 |
 | **FT 解析與缺值** | 匯入因缺值中止或數值異常 | 檢查 Profile Step 5 的 `Missing Value Policy` 是否設為 `StopImport`；若跨 Lot 某測項整欄缺失，系統會填補 `0.0`（請留意是否影響統計均值）。 |
+| **FT 資料列寬度異常** | 出現 `RowParseFailed` 或 `actual field count differs from expected field count` | 表示來源 Datalog 特定資料列的欄位數與標頭列不一致（常見於截斷、多餘分隔符或檔案損毀）。在 **Strict Mode** 下會中止並完整回滾整筆匯入；若改於 Step 1 啟用 **Recovery Mode（`Exclude affected lots and continue importing`）**，系統將排除該受影響 Lot 之全部檔案並繼續匯入其餘有效 Lot，並可透過 `Diagnostic Report` 檢視出錯檔名與列號。 |
 | **大型資料集** | 載入數十萬列資料後捲動或繪圖如何運作 | 工作表採分頁與虛擬化渲染，可使用右上角 `Previous` / `Next` 切換分頁；圖表內建顯示採樣機制維持流暢。 |
 | **專案儲存** | 重新開啟 `.yat` 後原本開啟的圖表不見了 | `.yat` 僅保存工作表與資料，圖表視窗為工作階段限定狀態，重要圖表請匯出 PNG 或 PPTX。 |
 | **PowerPoint 匯出** | 勾選自動開啟後未開啟簡報 | 若電腦未安裝 PowerPoint 仍可成功產生 `.pptx` 檔案，僅自動開啟步驟會略過；可手動於儲存路徑開啟該檔案。 |

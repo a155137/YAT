@@ -80,16 +80,16 @@ YAT 主視窗左側為 **`Project Explorer`**（管理專案與工作表）及 *
 | **`Box Plot...`** | 盒鬚圖 | 快速比較多組別（如 `SITE`）或多項測項的中位數、四分位距與離群值。 |
 
 - **分群（`Group`）與分面（`Panel`）**：指派 `Group` 可依類別著色並顯示圖例；指派 `Panel` 可切分為最多 9 個並排子圖並統一座標軸（`Box Plot` 不支援 `Panel` 分面）。`Histogram`、`Probability Plot`、`Empirical CDF` 與 `Box Plot` 提供可搜尋之 **`Available Variables`** 側邊欄與 **`Select All` / `Clear Selection`**（上限 50 項變數）；`Scatter Plot` 採用精簡雙軸配置。
-- **Probability Plot 刻度與字型自訂**：`Probability Plot` 預設 Auto Scale 範圍為 `0.0001%–99.9999%`（11 個主要刻度）並自動去除多餘尾隨零。於圖表視窗中可透過 **`Edit Appearance...`** 獨立調整 9 項文字字型大小（`6–48`，支援 `Set as Default` / `Reset to Default` / `Restore Factory Defaults`），亦可直接**雙擊標題、軸刻度或文字元素**開啟整合編輯器微調（不重查資料，並完整同步至 PNG 與批次 PowerPoint 匯出）。
+- **Probability Plot 刻度與字型自訂**：`Probability Plot` 預設 Auto Scale 範圍為 `0.0001%–99.9999%`，以 11 個主要候選刻度（`0.0001, 0.01, 1, 5, 20, 50, 80, 95, 99, 99.99, 99.9999`）為基礎，依實際繪圖高度與 Y 軸刻度字型大小動態抽稀以避免重疊，並自動去除多餘尾隨零。於圖表視窗中可透過 **`Edit Appearance...`** 獨立調整 9 項文字字型大小（`6–48`，支援 `Set as Default` / `Reset to Default` / `Restore Factory Defaults`），亦可直接**雙擊標題、軸刻度或文字元素**開啟整合編輯器微調（不重查資料，並完整同步至 PNG 與批次 PowerPoint 匯出）。
 
 <div class="fig-row">
-  <figure class="shot" style="width:42%">
-    <img src="images/02-graph-setup.png" alt="圖表設定視窗（Graph Setup）" />
-    <figcaption>圖表設定視窗（Graph Setup）</figcaption>
+  <figure class="shot" style="width:48.5%">
+    <img src="images/39-graph-setup-v100.png" alt="圖表設定視窗（含可搜尋 Available Variables 與 Select All）" />
+    <figcaption>圖表設定視窗（可搜尋 Available Variables 與 Select All）</figcaption>
   </figure>
-  <figure class="shot" style="width:55%">
-    <img src="images/03-graph-scatter.png" alt="分群與分面散佈圖（Scatter Plot）" />
-    <figcaption>依 SITE 分組、依 Lot 分面之散佈圖（Scatter Plot）</figcaption>
+  <figure class="shot" style="width:48.5%">
+    <img src="images/40-graph-custom-fonts.png" alt="Probability Plot 11 主刻度與自訂字型效果" />
+    <figcaption>Probability Plot 11 個主要刻度與自訂字型效果</figcaption>
   </figure>
 </div>
 
@@ -137,12 +137,12 @@ YAT 主視窗左側為 **`Project Explorer`**（管理專案與工作表）及 *
 
 <div class="fig-row">
   <figure class="shot" style="width:52%">
-    <img src="images/31-ft-unidentified-files.png" alt="Step 1 未識別檔案提示" />
-    <figcaption>Step 1 分批識別與 Unidentified Files 提示</figcaption>
+    <img src="images/41-ft-step1-recovery.png" alt="Step 1 可摺疊原則群組與 Recovery Policy 警示" />
+    <figcaption>Step 1 可摺疊原則群組與 Recovery Policy 警示</figcaption>
   </figure>
   <figure class="shot" style="width:45%">
-    <img src="images/32-ft-verify-step3.png" alt="Step 3 匯入資料獨立驗證選項" />
-    <figcaption>Step 3 預設啟用 Verify imported data 獨立驗證</figcaption>
+    <img src="images/42-ft-diagnostic-report.png" alt="統一三頁籤 Diagnostic Report 檢視視窗" />
+    <figcaption>統一三頁籤 Diagnostic Report（Summary / Excluded Lots / Diagnostics）</figcaption>
   </figure>
 </div>
 
@@ -150,7 +150,7 @@ YAT 主視窗左側為 **`Project Explorer`**（管理專案與工作表）及 *
 1. **Step 1 — 選擇 Profile 與檔案**：選擇 **`Import Profile`** 後加入檔案或資料夾；無法匹配規則的檔案會獨立列於 **`Unidentified Files`** 並明確標示不會納入匯入。進階設定整理為可摺疊群組（`Filename Recognition`、`Recovery Policy`、`External Header Mapping`），啟用 Force 或 Recovery 時警示橫幅於摺疊狀態仍常駐可見。
    - **`Ignore Filename Case`（預設勾選）**：不區分大小寫進行檔名比對、Original/Retest 標記、Stage Mapping 與 Lot ID / Stage 分組；關閉時嚴格依 Profile 原始大小寫與各條規則設定比對。
    - **`Force Import Mode`（預設關閉）**：獨立「Lot ID Only」模式，忽略原始檔名結構、Stage、Role、Round 與 Part，將所有識別成功檔案一律視為 **`Original`** 並保留全部有效資料列（不做重測篩選或去重，可能包含重複測試紀錄）。**`Force Lot ID Regex` 留空時會自動嘗試安全擷取**（支援具辨識度 Marker、安全 `lot_id` Regex 子集與同批正常檔 Two-Pass 邊界反查）；若無法安全推導，可透過 **`Copy AI Prompt`** 請 AI 產生獨立 Regex 後按 **`Paste Pattern`** 貼上，成功套用後會依 Profile 自動記憶（不會自動啟用 Force Mode）。
-   - **`Exclude affected lots and continue importing`（Recovery Mode，預設關閉）**：當個別 Lot 出現來源檔案解析錯誤（如超長單筆紀錄超過 4,194,304 字元）時，自動排除該受影響 Lot 之全部檔案（含 Original 與 Retest），其餘有效 Lot 繼續匯入並維持連續列索引與獨立驗證；資料庫錯誤、取消與獨立驗證失敗仍維持致命回滾。
+   - **`Exclude affected lots and continue importing`（Recovery Mode，預設關閉）**：當個別 Lot 出現來源檔案解析錯誤（如超長單筆紀錄超過 4,194,304 字元或欄位數不一致）時，系統依 canonical `LotId`（與選定 `TestStage`）自動排除該受影響 Lot 之全部檔案（含 Original 與 Retest），其餘有效 Lot 繼續匯入並維持連續列索引；**`Verification Passed` 僅適用於成功匯入的存活 Lot**，晚期排除 Lot 所獨佔之已選取欄位仍會保留並補 `0.0`（請留意對後續統計的影響）。資料庫錯誤、取消與獨立驗證失敗仍維持致命回滾。
 2. **Step 2 — 選擇量測測項**：使用 **`Add >`** / **`< Remove`** 或 **`All Items`** 一鍵全選所有量測項目，並可透過搜尋框快速過濾。
 3. **Step 3 — 確認匯入、獨立驗證與診斷報告**：
    - **`Verify imported data` 預設為勾選**（每次匯入皆可手動取消）；啟用時會在資料交易提交（commit）前，逐列比對寫入工作表與來源 Datalog 之數值一致性（大型資料集會增加匯入時間）。
