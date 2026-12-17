@@ -217,7 +217,7 @@
                 Background="#1AD13438"
                 IsVisible="{Binding ErrorMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
             <TextBlock Text="{Binding ErrorMessage}"
-                       Foreground="#D13438"
+                       Foreground="{DynamicResource YatDangerBrush}"
                        TextWrapping="Wrap" />
         </Border>
 
@@ -259,6 +259,7 @@
                                     Classes="yat-graph-toolbar-btn"
                                     Content="×"
                                     Padding="6,1"
+                                    AutomationProperties.Name="Hide Project Explorer"
                                     ToolTip.Tip="Hide Project Explorer"
                                     Command="{Binding ToggleProjectPanelCommand}" />
                         </Grid>
@@ -365,6 +366,7 @@
                                         Classes="yat-graph-toolbar-btn"
                                         Content="×"
                                         Padding="6,1"
+                                        AutomationProperties.Name="Hide Graphs Panel"
                                         ToolTip.Tip="Hide Graphs"
                                         Command="{Binding TogglePanelCommand}" />
                             </Grid>
@@ -429,6 +431,7 @@
                                                Padding="2,0"
                                                VerticalAlignment="Center"
                                                Cursor="SizeNorthSouth"
+                                               AutomationProperties.Name="Reorder Graph"
                                                ToolTip.Tip="Drag to reorder"
                                                PointerPressed="OnGraphDragHandlePointerPressed" />
                                     <StackPanel Grid.Column="2" Spacing="1" VerticalAlignment="Center">
@@ -454,6 +457,7 @@
                                             Content="×"
                                             Padding="5,0"
                                             VerticalAlignment="Center"
+                                            AutomationProperties.Name="Close Graph"
                                             ToolTip.Tip="Close Graph"
                                             Command="{Binding $parent[ListBox].((vm:OpenGraphsViewModel)DataContext).CloseItemCommand}"
                                             CommandParameter="{Binding}" />

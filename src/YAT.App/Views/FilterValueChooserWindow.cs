@@ -69,7 +69,7 @@ internal sealed class FilterValueChooserWindow : Window
         var apply = new Button
         {
             Name = "Apply",
-            Content = "Apply",
+            Content = "Apply Filter",
             MinWidth = 88,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             IsDefault = true

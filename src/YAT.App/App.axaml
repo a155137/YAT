@@ -5,6 +5,27 @@
              RequestedThemeVariant="Default">
              <!-- "Default" ThemeVariant follows system theme variant. "Dark" or "Light" are other available options. -->
 
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="YatDangerBrush" Color="#C42B1C" />
+                    <SolidColorBrush x:Key="YatWarningBrush" Color="#9A5B00" />
+                    <SolidColorBrush x:Key="YatSuccessBrush" Color="#107C10" />
+                    <SolidColorBrush x:Key="YatInfoBrush" Color="#0067C0" />
+                    <SolidColorBrush x:Key="YatMutedTextBrush" Color="#5F6368" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="YatDangerBrush" Color="#FF7B72" />
+                    <SolidColorBrush x:Key="YatWarningBrush" Color="#F5B942" />
+                    <SolidColorBrush x:Key="YatSuccessBrush" Color="#4EC970" />
+                    <SolidColorBrush x:Key="YatInfoBrush" Color="#60CDFF" />
+                    <SolidColorBrush x:Key="YatMutedTextBrush" Color="#A0A6B0" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+    </Application.Resources>
+
     <Application.DataTemplates>
         <local:ViewLocator />
     </Application.DataTemplates>

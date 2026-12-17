@@ -35,12 +35,13 @@ internal sealed class CapabilityAnalysisSetupWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         MinWidth = 680;
 
-        _validation = new TextBlock
-        {
-            Foreground = new SolidColorBrush(Color.FromRgb(0xD1, 0x34, 0x38)),
-            TextWrapping = TextWrapping.Wrap,
-            IsVisible = false
-        };
+        _validation = SetupDialogChrome.BindSemanticForeground(
+            new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
+                IsVisible = false
+            },
+            SetupDialogChrome.DangerBrushKey);
 
         _confirm = new Button
         {

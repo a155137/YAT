@@ -31,13 +31,14 @@ internal sealed class GraphFontSizeWindow : Window
             HorizontalAlignment = HorizontalAlignment.Left
         };
 
-        var validation = new TextBlock
-        {
-            Foreground = new SolidColorBrush(Color.FromRgb(0xD1, 0x34, 0x38)),
-            TextWrapping = TextWrapping.Wrap,
-            MaxWidth = 300,
-            IsVisible = false
-        };
+        var validation = SetupDialogChrome.BindSemanticForeground(
+            new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = 300,
+                IsVisible = false
+            },
+            SetupDialogChrome.DangerBrushKey);
 
         var confirm = new Button
         {

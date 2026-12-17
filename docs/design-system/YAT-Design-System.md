@@ -22,6 +22,13 @@ Always bind to Avalonia `DynamicResource` / `GetResourceObservable` tokens rathe
 | Section Header | `SystemControlForegroundBaseMediumHighBrush` | Panel & card headers |
 | Hover Highlight | `SystemControlHighlightListLowBrush` | Compact toolbar button `:pointerover` |
 | Active Accent | `ProjectExplorerActiveIconBrush` / `SystemControlHighlightAccentBrush` | Active worksheet/graph marker, focus ring |
+| Danger / Error | `YatDangerBrush` (`#C42B1C` Light / `#FF7B72` Dark) | Validation errors, failure banners |
+| Warning | `YatWarningBrush` (`#9A5B00` Light / `#F5B942` Dark) | Force/Recovery warnings, bulk limit notices |
+| Success | `YatSuccessBrush` (`#107C10` Light / `#4EC970` Dark) | Passed validation/verification states |
+| Info | `YatInfoBrush` (`#0067C0` Light / `#60CDFF` Dark) | Active rule summaries, status feedback |
+| Muted Text | `YatMutedTextBrush` (`#5F6368` Light / `#A0A6B0` Dark) | Supporting hints, tick notices, secondary subtitles |
+
+> **Accessibility**: Every icon-only or symbol-only interactive control (`×`, `←`, `→`, `⋮⋮`, `x`) must define `AutomationProperties.Name`. Use `SetupDialogChrome.BindSemanticForeground`, `BindSemanticBorder`, and `StyleActionButton` in C# dialogs.
 
 ## 3. Typography & Spacing Scale
 

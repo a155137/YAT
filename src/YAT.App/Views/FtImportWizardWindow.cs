@@ -295,44 +295,48 @@ internal sealed class FtImportWizardWindow : Window
         });
 
         // Critical warnings remain visible outside collapsible policy groups even when collapsed.
-        var forcePinnedWarningText = new TextBlock
-        {
-            Name = "ForceImportPinnedWarningText",
-            Text = "Force Import Active: Ignores stage/retest structure, treats ALL recognized files as Original, and retains ALL records without retest filtering or deduplication. Duplicate test records may be included.",
-            FontSize = 11.5,
-            FontWeight = FontWeight.Medium,
-            Foreground = Brushes.DarkOrange,
-            TextWrapping = TextWrapping.Wrap
-        };
-        var forcePinnedWarningBanner = new Border
-        {
-            Name = "ForceImportPinnedWarningBanner",
-            CornerRadius = new CornerRadius(5),
-            BorderThickness = new Thickness(1),
-            BorderBrush = Brushes.DarkOrange,
-            Padding = new Thickness(10, 7),
-            Child = forcePinnedWarningText
-        };
+        var forcePinnedWarningText = SetupDialogChrome.BindSemanticForeground(
+            new TextBlock
+            {
+                Name = "ForceImportPinnedWarningText",
+                Text = "Force Import Active: Ignores stage/retest structure, treats ALL recognized files as Original, and retains ALL records without retest filtering or deduplication. Duplicate test records may be included.",
+                FontSize = 11.5,
+                FontWeight = FontWeight.Medium,
+                TextWrapping = TextWrapping.Wrap
+            },
+            SetupDialogChrome.WarningBrushKey);
+        var forcePinnedWarningBanner = SetupDialogChrome.BindSemanticBorder(
+            new Border
+            {
+                Name = "ForceImportPinnedWarningBanner",
+                CornerRadius = new CornerRadius(6),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 7),
+                Child = forcePinnedWarningText
+            },
+            SetupDialogChrome.WarningBrushKey);
         forcePinnedWarningBanner.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.ForceImport)) { Source = viewModel });
 
-        var recoveryPinnedWarningText = new TextBlock
-        {
-            Name = "RecoveryPinnedWarningText",
-            Text = "Recovery Policy Active: Any datalog validation or parsing error excludes the entire affected Lot (both Original and Retest files in that Lot) so valid Lots can continue importing.",
-            FontSize = 11.5,
-            FontWeight = FontWeight.Medium,
-            Foreground = Brushes.DarkOrange,
-            TextWrapping = TextWrapping.Wrap
-        };
-        var recoveryPinnedWarningBanner = new Border
-        {
-            Name = "RecoveryPinnedWarningBanner",
-            CornerRadius = new CornerRadius(5),
-            BorderThickness = new Thickness(1),
-            BorderBrush = Brushes.DarkOrange,
-            Padding = new Thickness(10, 7),
-            Child = recoveryPinnedWarningText
-        };
+        var recoveryPinnedWarningText = SetupDialogChrome.BindSemanticForeground(
+            new TextBlock
+            {
+                Name = "RecoveryPinnedWarningText",
+                Text = "Recovery Policy Active: Any datalog validation or parsing error excludes the entire affected Lot (both Original and Retest files in that Lot) so valid Lots can continue importing.",
+                FontSize = 11.5,
+                FontWeight = FontWeight.Medium,
+                TextWrapping = TextWrapping.Wrap
+            },
+            SetupDialogChrome.WarningBrushKey);
+        var recoveryPinnedWarningBanner = SetupDialogChrome.BindSemanticBorder(
+            new Border
+            {
+                Name = "RecoveryPinnedWarningBanner",
+                CornerRadius = new CornerRadius(6),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 7),
+                Child = recoveryPinnedWarningText
+            },
+            SetupDialogChrome.WarningBrushKey);
         recoveryPinnedWarningBanner.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.ExcludeAffectedLots)) { Source = viewModel });
 
         // Collapsible Group 1: Filename Recognition
@@ -489,15 +493,16 @@ internal sealed class FtImportWizardWindow : Window
 
     private Control CreateForceImportStep1Section(FtImportWizardViewModel viewModel)
     {
-        var warningText = new TextBlock
-        {
-            Name = "ForceImportWarningText",
-            Text = "Warning: Force Import ignores stage/retest structure, treats ALL recognized files as Original, and retains ALL records without retest filtering or deduplication. Duplicate test records may be included.",
-            FontSize = 11.5,
-            FontWeight = FontWeight.Medium,
-            Foreground = Brushes.DarkOrange,
-            TextWrapping = TextWrapping.Wrap
-        };
+        var warningText = SetupDialogChrome.BindSemanticForeground(
+            new TextBlock
+            {
+                Name = "ForceImportWarningText",
+                Text = "Warning: Force Import ignores stage/retest structure, treats ALL recognized files as Original, and retains ALL records without retest filtering or deduplication. Duplicate test records may be included.",
+                FontSize = 11.5,
+                FontWeight = FontWeight.Medium,
+                TextWrapping = TextWrapping.Wrap
+            },
+            SetupDialogChrome.WarningBrushKey);
 
         var patternLabel = new TextBlock
         {
@@ -554,13 +559,14 @@ internal sealed class FtImportWizardWindow : Window
         Grid.SetColumn(clearPatternBtn, 4);
         patternRow.Children.Add(clearPatternBtn);
 
-        var errorText = new TextBlock
-        {
-            Name = "ForceLotIdPatternErrorText",
-            FontSize = 11.5,
-            Foreground = Brushes.IndianRed,
-            TextWrapping = TextWrapping.Wrap
-        };
+        var errorText = SetupDialogChrome.BindSemanticForeground(
+            new TextBlock
+            {
+                Name = "ForceLotIdPatternErrorText",
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap
+            },
+            SetupDialogChrome.DangerBrushKey);
         errorText.Bind(TextBlock.TextProperty, new Binding(nameof(FtImportWizardViewModel.ForceLotIdPatternError)) { Source = viewModel });
         errorText.Bind(IsVisibleProperty, new Binding(nameof(FtImportWizardViewModel.HasForceLotIdPatternError)) { Source = viewModel });
 

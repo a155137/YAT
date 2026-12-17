@@ -12,6 +12,45 @@ namespace YAT.app.Views;
 /// </summary>
 internal static class SetupDialogChrome
 {
+    public const string DangerBrushKey = "YatDangerBrush";
+    public const string WarningBrushKey = "YatWarningBrush";
+    public const string SuccessBrushKey = "YatSuccessBrush";
+    public const string InfoBrushKey = "YatInfoBrush";
+    public const string MutedTextBrushKey = "YatMutedTextBrush";
+
+    public static T BindSemanticForeground<T>(T control, string resourceKey) where T : Control
+    {
+        control.Bind(TextBlock.ForegroundProperty, control.GetResourceObservable(resourceKey));
+        return control;
+    }
+
+    public static Border BindSemanticBorder(Border border, string resourceKey)
+    {
+        border.Bind(Border.BorderBrushProperty, border.GetResourceObservable(resourceKey));
+        return border;
+    }
+
+    public static Button StyleActionButton(Button button, bool isPrimary = false, bool isCancel = false)
+    {
+        button.MinWidth = Math.Max(button.MinWidth, 88);
+        button.HorizontalContentAlignment = HorizontalAlignment.Center;
+        if (isPrimary)
+        {
+            button.IsDefault = true;
+            if (!button.Classes.Contains("accent"))
+            {
+                button.Classes.Add("accent");
+            }
+        }
+
+        if (isCancel)
+        {
+            button.IsCancel = true;
+        }
+
+        return button;
+    }
+
     public static Border CreateCard(Control child, string? name = null, Thickness? padding = null)
     {
         var border = new Border

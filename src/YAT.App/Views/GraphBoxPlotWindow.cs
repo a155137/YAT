@@ -23,12 +23,13 @@ internal sealed class GraphBoxPlotWindow : Window
         ShowInTaskbar = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
-        var validation = new TextBlock
-        {
-            Foreground = new SolidColorBrush(Color.FromRgb(0xD1, 0x34, 0x38)),
-            TextWrapping = TextWrapping.Wrap,
-            MaxWidth = 360
-        };
+        var validation = SetupDialogChrome.BindSemanticForeground(
+            new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = 360
+            },
+            SetupDialogChrome.DangerBrushKey);
 
         var confirm = new Button
         {

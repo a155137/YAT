@@ -25,12 +25,13 @@ internal sealed class GraphAxesWindow : Window
         ShowInTaskbar = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
-        var validation = new TextBlock
-        {
-            Foreground = new SolidColorBrush(Color.FromRgb(0xD1, 0x34, 0x38)),
-            TextWrapping = TextWrapping.Wrap,
-            MaxWidth = 420
-        };
+        var validation = SetupDialogChrome.BindSemanticForeground(
+            new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = 420
+            },
+            SetupDialogChrome.DangerBrushKey);
 
         var confirm = new Button
         {

@@ -30,13 +30,14 @@ internal sealed class GraphAxisScaleWindow : Window
         ShowInTaskbar = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
-        var validation = new TextBlock
-        {
-            Name = "Validation",
-            Foreground = new SolidColorBrush(Color.FromRgb(0xD1, 0x34, 0x38)),
-            TextWrapping = TextWrapping.Wrap,
-            MaxWidth = 360
-        };
+        var validation = SetupDialogChrome.BindSemanticForeground(
+            new TextBlock
+            {
+                Name = "Validation",
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = 360
+            },
+            SetupDialogChrome.DangerBrushKey);
 
         var confirm = Button("OK", "OK");
         confirm.IsDefault = true;
@@ -64,13 +65,14 @@ internal sealed class GraphAxisScaleWindow : Window
             validation.IsVisible = message is not null;
         }
 
-        var notice = new TextBlock
-        {
-            Name = "TickNotice",
-            Foreground = new SolidColorBrush(Color.FromRgb(0x60, 0x60, 0x60)),
-            TextWrapping = TextWrapping.Wrap,
-            MaxWidth = 360
-        };
+        var notice = SetupDialogChrome.BindSemanticForeground(
+            new TextBlock
+            {
+                Name = "TickNotice",
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = 360
+            },
+            SetupDialogChrome.MutedTextBrushKey);
 
         void ShowNotice()
         {

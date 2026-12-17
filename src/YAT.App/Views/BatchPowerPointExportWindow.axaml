@@ -21,7 +21,7 @@
 
         <Border Grid.Row="1"
                 BorderThickness="1"
-                CornerRadius="4"
+                CornerRadius="6"
                 BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                 Padding="6">
             <DockPanel>

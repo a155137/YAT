@@ -29,7 +29,10 @@ internal sealed class RowFilterWindow : Window
         Title = "Filter Data";
         SizeToContent = SizeToContent.Height;
         Width = 720;
-        CanResize = false;
+        MinWidth = 640;
+        MinHeight = 320;
+        MaxHeight = 720;
+        CanResize = true;
         ShowInTaskbar = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
@@ -69,7 +72,7 @@ internal sealed class RowFilterWindow : Window
         cancel.IsCancel = true;
         cancel.Click += (_, _) => Close(null);
 
-        var apply = Button("Apply", "Apply");
+        var apply = Button("Apply", "Apply Filter");
         apply.IsDefault = true;
         apply.Classes.Add("accent");
         apply.Bind(IsEnabledProperty, new Binding(nameof(RowFilterEditorViewModel.CanApply)) { Source = editor });
@@ -172,9 +175,12 @@ internal sealed class RowFilterWindow : Window
             HorizontalAlignment = HorizontalAlignment.Right
         };
         ToolTip.SetTip(remove, "Remove this condition");
+        Avalonia.Automation.AutomationProperties.SetName(remove, "Remove Condition");
         Add(grid, 3, remove);
 
-        var error = new TextBlock { Name = "ConditionError", Foreground = ErrorBrush, FontSize = 12, Margin = new Thickness(2, 2, 0, 0), TextWrapping = TextWrapping.Wrap };
+        var error = SetupDialogChrome.BindSemanticForeground(
+            new TextBlock { Name = "ConditionError", FontSize = 12, Margin = new Thickness(2, 2, 0, 0), TextWrapping = TextWrapping.Wrap },
+            SetupDialogChrome.DangerBrushKey);
         error.Bind(TextBlock.TextProperty, new Binding(nameof(RowFilterConditionViewModel.Error)) { Source = condition });
         error.Bind(IsVisibleProperty, new Binding(nameof(RowFilterConditionViewModel.IsValid)) { Source = condition, Converter = Avalonia.Data.Converters.BoolConverters.Not });
         Grid.SetRow(error, 1);

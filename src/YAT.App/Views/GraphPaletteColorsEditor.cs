@@ -60,8 +60,8 @@ internal static class GraphPaletteColorsEditor
                         selected,
                         new Button { Name = "AddPaletteColor", Content = "Add", Command = palette.AddCommand },
                         new Button { Name = "RemovePaletteColor", Content = "Remove", Command = palette.RemoveCommand },
-                        new Button { Name = "MovePaletteColorLeft", Content = "←", Command = palette.MoveLeftCommand, MinWidth = 32 },
-                        new Button { Name = "MovePaletteColorRight", Content = "→", Command = palette.MoveRightCommand, MinWidth = 32 }
+                        new Button { Name = "MovePaletteColorLeft", Content = "←", Command = palette.MoveLeftCommand, MinWidth = 32, [Avalonia.Automation.AutomationProperties.NameProperty] = "Move Color Left" },
+                        new Button { Name = "MovePaletteColorRight", Content = "→", Command = palette.MoveRightCommand, MinWidth = 32, [Avalonia.Automation.AutomationProperties.NameProperty] = "Move Color Right" }
                     }
                 }
             }

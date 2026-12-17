@@ -34,14 +34,15 @@ internal sealed class GraphSetupWindow : Window
         ShowInTaskbar = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
-        _validation = new TextBlock
-        {
-            Name = "ValidationMessage",
-            Foreground = new SolidColorBrush(Color.FromRgb(0xD1, 0x34, 0x38)),
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(16, 0, 0, 0)
-        };
+        _validation = SetupDialogChrome.BindSemanticForeground(
+            new TextBlock
+            {
+                Name = "ValidationMessage",
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(16, 0, 0, 0)
+            },
+            SetupDialogChrome.DangerBrushKey);
         DockPanel.SetDock(_validation, Dock.Right);
         ShowValidation(setup.ValidationMessage);
 
@@ -359,13 +360,14 @@ internal sealed class GraphSetupWindow : Window
             Children = { addVariable, assignGroup, assignPanel }
         };
 
-        var bulkWarning = new TextBlock
-        {
-            Name = "BulkSelectionMessage",
-            Foreground = new SolidColorBrush(Color.FromRgb(0xB4, 0x53, 0x09)),
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 11.5
-        };
+        var bulkWarning = SetupDialogChrome.BindSemanticForeground(
+            new TextBlock
+            {
+                Name = "BulkSelectionMessage",
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 11.5
+            },
+            SetupDialogChrome.WarningBrushKey);
         bulkWarning.Bind(TextBlock.TextProperty, new Binding(nameof(GraphSetupViewModel.BulkSelectionMessage)) { Source = setup });
         bulkWarning.Bind(IsVisibleProperty, new Binding(nameof(GraphSetupViewModel.BulkSelectionMessage))
         {
