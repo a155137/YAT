@@ -116,7 +116,7 @@ internal sealed class FtImportWizardWindow : Window
         var profileCombo = new ComboBox
         {
             Name = "ProfileComboBox",
-            MinWidth = 240,
+            MinWidth = 180,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             ItemsSource = viewModel.Profiles,
             ItemTemplate = new FuncDataTemplate<ImportProfile>((p, _) => new TextBlock
@@ -134,7 +134,7 @@ internal sealed class FtImportWizardWindow : Window
         var stageCombo = new ComboBox
         {
             Name = "StageComboBox",
-            MinWidth = 140,
+            MinWidth = 130,
             PlaceholderText = "Select stage",
             ItemsSource = viewModel.AvailableStages
         };
@@ -149,9 +149,9 @@ internal sealed class FtImportWizardWindow : Window
         var removeBtn = new Button { Name = "RemoveSourcesButton", Content = "Remove", Command = viewModel.RemoveSelectedSourcesCommand };
         var clearBtn = new Button { Name = "ClearSourcesButton", Content = "Clear", Command = viewModel.ClearSourcesCommand };
 
-        var controlsBar = new Grid
+        var profileRow = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto,Auto,Auto,Auto"),
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"),
             ColumnSpacing = 8,
             Children =
             {
@@ -159,21 +159,27 @@ internal sealed class FtImportWizardWindow : Window
             }
         };
         Grid.SetColumn(profileCombo, 1);
-        controlsBar.Children.Add(profileCombo);
+        profileRow.Children.Add(profileCombo);
 
         var stageLabel = new TextBlock { Text = "Stage:", VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeight.Medium, Margin = new Thickness(8, 0, 0, 0) };
         Grid.SetColumn(stageLabel, 2);
-        controlsBar.Children.Add(stageLabel);
+        profileRow.Children.Add(stageLabel);
         Grid.SetColumn(stageCombo, 3);
-        controlsBar.Children.Add(stageCombo);
-        Grid.SetColumn(addFilesBtn, 4);
-        controlsBar.Children.Add(addFilesBtn);
-        Grid.SetColumn(addFolderBtn, 5);
-        controlsBar.Children.Add(addFolderBtn);
-        Grid.SetColumn(removeBtn, 6);
-        controlsBar.Children.Add(removeBtn);
-        Grid.SetColumn(clearBtn, 7);
-        controlsBar.Children.Add(clearBtn);
+        profileRow.Children.Add(stageCombo);
+
+        var actionsRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Children = { addFilesBtn, addFolderBtn, removeBtn, clearBtn }
+        };
+
+        var controlsBar = new StackPanel
+        {
+            Spacing = 8,
+            Children = { profileRow, actionsRow }
+        };
 
         var lotItemsControl = new ItemsControl
         {

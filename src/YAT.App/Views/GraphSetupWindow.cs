@@ -26,7 +26,7 @@ internal sealed class GraphSetupWindow : Window
         DataContext = setup;
         Title = $"{setup.Title} Setup";
         Width = setup.SupportsAvailableVariablesSidebar ? 900 : 640;
-        MinWidth = setup.SupportsAvailableVariablesSidebar ? 700 : 520;
+        MinWidth = setup.SupportsAvailableVariablesSidebar ? 780 : 520;
         MinHeight = 440;
         MaxHeight = 760;
         SizeToContent = SizeToContent.Height;
@@ -205,7 +205,7 @@ internal sealed class GraphSetupWindow : Window
 
         var dualRegion = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("270,14,*")
+            ColumnDefinitions = new ColumnDefinitions("245,14,*")
         };
 
         var sidebar = BuildAvailableVariablesSidebar(setup);
@@ -615,7 +615,17 @@ internal sealed class GraphSetupWindow : Window
     }
 
     private static void AddRoleRow(Grid panel, int row, string text, Control selector) =>
-        AddRoleRow(panel, row, new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center }, selector);
+        AddRoleRow(
+            panel,
+            row,
+            new TextBlock
+            {
+                Text = text,
+                VerticalAlignment = VerticalAlignment.Center,
+                MaxWidth = 165,
+                TextWrapping = TextWrapping.Wrap
+            },
+            selector);
 
     private static void AddRoleRow(Grid panel, int row, Control label, Control selector)
     {
@@ -664,12 +674,12 @@ internal sealed class GraphSetupWindow : Window
         AddLabelled(grid, 0, "Y scale", Choice(setup, setup.YScaleChoices, nameof(GraphSetupViewModel.SelectedYScale)));
         AddLabelled(grid, 1, "Bins", Choice(setup, setup.BinningChoices, nameof(GraphSetupViewModel.SelectedBinning)));
 
-        var fields = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(0, 4, 0, 2) };
+        var fields = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 2) };
         AddField(fields, setup, "Number", nameof(GraphSetupViewModel.BinCountText),
             placeholder: "30", enabledProperty: nameof(GraphSetupViewModel.IsBinCountEnabled));
-        AddField(fields, setup, "Width", nameof(GraphSetupViewModel.BinWidthText), leftMargin: 10,
+        AddField(fields, setup, "Width", nameof(GraphSetupViewModel.BinWidthText),
             placeholder: "100", enabledProperty: nameof(GraphSetupViewModel.IsBinWidthAndStartEnabled));
-        AddField(fields, setup, "Start", nameof(GraphSetupViewModel.BinStartText), leftMargin: 10,
+        AddField(fields, setup, "Start", nameof(GraphSetupViewModel.BinStartText),
             placeholder: "14000", enabledProperty: nameof(GraphSetupViewModel.IsBinWidthAndStartEnabled));
         Grid.SetRow(fields, 2);
         Grid.SetColumn(fields, 1);
@@ -699,29 +709,21 @@ internal sealed class GraphSetupWindow : Window
 
     private static Control Specification(GraphSetupViewModel setup)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var row = new WrapPanel { Orientation = Orientation.Horizontal };
         AddField(row, setup, "LSL", nameof(GraphSetupViewModel.LowerLimitText));
-        AddField(row, setup, "Target", nameof(GraphSetupViewModel.TargetText), leftMargin: 10);
-        AddField(row, setup, "USL", nameof(GraphSetupViewModel.UpperLimitText), leftMargin: 10);
+        AddField(row, setup, "Target", nameof(GraphSetupViewModel.TargetText));
+        AddField(row, setup, "USL", nameof(GraphSetupViewModel.UpperLimitText));
         return row;
     }
 
     private static void AddField(
-        StackPanel row,
+        Panel row,
         GraphSetupViewModel setup,
         string label,
         string property,
-        double leftMargin = 0,
         string placeholder = "—",
         string? enabledProperty = null)
     {
-        row.Children.Add(new TextBlock
-        {
-            Text = label,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(leftMargin, 0, 0, 0)
-        });
-
         var editor = new TextBox
         {
             Width = 76,
@@ -738,7 +740,17 @@ internal sealed class GraphSetupWindow : Window
             editor.Bind(IsEnabledProperty, new Binding(enabledProperty) { Source = setup });
         }
 
-        row.Children.Add(editor);
+        row.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            Margin = new Thickness(0, 2, 12, 2),
+            Children =
+            {
+                new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center },
+                editor
+            }
+        });
     }
 
     private static Control SingleSelector(GraphRoleViewModel role)
@@ -747,7 +759,7 @@ internal sealed class GraphSetupWindow : Window
         {
             ItemsSource = role.Options,
             ItemTemplate = ColumnTemplate(),
-            MinWidth = 200,
+            MinWidth = 160,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             PlaceholderText = role.IsRequired ? "Select a column" : null
         };
