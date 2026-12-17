@@ -151,6 +151,149 @@ public sealed class GraphManagementAndMainWindowTests : IDisposable
     }
 
     [Fact(Explicit = true)]
+    public void OwnerMinimizeAndTaskbarRestore_PreservesExplicitlyMinimizedGraphWindowsAndManagerState()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                if (AvaloniaApplication.Current is null)
+                {
+                    AppBuilder.Configure<YAT.app.App>()
+                        .UsePlatformDetect()
+                        .WithInterFont()
+                        .SetupWithoutStarting();
+                }
+
+                long fakeTick = 10_000;
+                var openGraphs = new OpenGraphsViewModel();
+                var owner = new Window { Title = "Main", Width = 800, Height = 500 };
+                var exportFactory = new AvaloniaGraphExportWorkflowFactory(
+                    new GraphExportService(),
+                    new PowerPointGraphExporter());
+                var presenter = new AvaloniaGraphWindowPresenter(owner, exportFactory, null, openGraphs, () => fakeTick);
+
+                owner.Show();
+                Dispatcher.UIThread.RunJobs();
+
+                var g1 = new Window { Title = "Graph 1", Width = 360, Height = 260, ShowInTaskbar = false };
+                var g2 = new Window { Title = "Graph 2", Width = 360, Height = 260, ShowInTaskbar = false };
+                var g3 = new Window { Title = "Graph 3", Width = 360, Height = 260, ShowInTaskbar = false };
+                var item1 = presenter.TrackWindow(openGraphs, g1, null, GraphType.ScatterPlot);
+                var item2 = presenter.TrackWindow(openGraphs, g2, null, GraphType.Histogram);
+                var item3 = presenter.TrackWindow(openGraphs, g3, null, GraphType.ProbabilityPlot);
+                g1.Show(owner);
+                g2.Show(owner);
+                g3.Show(owner);
+                Dispatcher.UIThread.RunJobs();
+
+                // Single taskbar entry invariant
+                Assert.False(g1.ShowInTaskbar);
+                Assert.False(g2.ShowInTaskbar);
+                Assert.False(g3.ShowInTaskbar);
+
+                // 1. Minimize All -> all 3 graphs minimized, button switches to Restore All
+                openGraphs.MinimizeRestoreAllCommand.Execute(null);
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(WindowState.Minimized, g1.WindowState);
+                Assert.Equal(WindowState.Minimized, g2.WindowState);
+                Assert.Equal(WindowState.Minimized, g3.WindowState);
+                Assert.True(openGraphs.HasBatchMinimizedGraphs);
+                Assert.Equal("Restore All", openGraphs.MinimizeRestoreAllButtonText);
+
+                // 2. Owner minimizes via taskbar, then restores via taskbar
+                owner.WindowState = WindowState.Minimized;
+                Dispatcher.UIThread.RunJobs();
+
+                // Simulate Win32 restoring owned window BEFORE owner finishes leaving Minimized (Order B)
+                g2.WindowState = WindowState.Normal;
+                Assert.Equal(WindowState.Minimized, g2.WindowState);
+
+                // Owner restores via taskbar
+                owner.WindowState = WindowState.Normal;
+
+                // Simulate Win32 restoring owned windows AFTER owner leaves Minimized (Order A, within suppression window)
+                fakeTick += 50;
+                g1.WindowState = WindowState.Normal;
+                g3.WindowState = WindowState.Normal;
+                Dispatcher.UIThread.RunJobs();
+
+                // All 3 must remain Minimized and Graph Manager must stay in Restore All state
+                Assert.Equal(WindowState.Minimized, g1.WindowState);
+                Assert.Equal(WindowState.Minimized, g2.WindowState);
+                Assert.Equal(WindowState.Minimized, g3.WindowState);
+                Assert.True(item1.IsBatchMinimized);
+                Assert.True(item2.IsBatchMinimized);
+                Assert.True(item3.IsBatchMinimized);
+                Assert.Equal("Restore All", openGraphs.MinimizeRestoreAllButtonText);
+
+                // 3. Explicit Activate on g1 right after owner restore -> ONLY g1 restores
+                openGraphs.BringToFrontCommand.Execute(item1);
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(WindowState.Normal, g1.WindowState);
+                Assert.False(item1.IsBatchMinimized);
+                Assert.Equal(WindowState.Minimized, g2.WindowState);
+                Assert.Equal(WindowState.Minimized, g3.WindowState);
+                Assert.Equal("Restore All", openGraphs.MinimizeRestoreAllButtonText);
+
+                // 4. Advance clock past suppression window; make g2 individually minimized (not batch)
+                fakeTick += AvaloniaGraphWindowPresenter.OwnerRestoreSuppressionMs + 100;
+                g2.WindowState = WindowState.Normal;
+                Dispatcher.UIThread.RunJobs();
+                Assert.False(item2.IsBatchMinimized);
+                g2.WindowState = WindowState.Minimized; // individual minimize
+                Dispatcher.UIThread.RunJobs();
+
+                // Mixed state: g1=Normal, g2=Individually Minimized, g3=Batch Minimized
+                owner.WindowState = WindowState.Minimized;
+                Dispatcher.UIThread.RunJobs();
+                owner.WindowState = WindowState.Normal;
+                fakeTick += 20;
+                g2.WindowState = WindowState.Normal; // simulated taskbar un-minimize
+                g3.WindowState = WindowState.Normal; // simulated taskbar un-minimize
+                Dispatcher.UIThread.RunJobs();
+
+                Assert.Equal(WindowState.Normal, g1.WindowState);
+                Assert.Equal(WindowState.Minimized, g2.WindowState);
+                Assert.Equal(WindowState.Minimized, g3.WindowState);
+                Assert.False(item2.IsBatchMinimized);
+                Assert.True(item3.IsBatchMinimized);
+
+                // 5. Restore All restores ONLY batch-minimized g3, leaving individually minimized g2 minimized
+                openGraphs.MinimizeRestoreAllCommand.Execute(null);
+                Dispatcher.UIThread.RunJobs();
+                Assert.Equal(WindowState.Normal, g3.WindowState);
+                Assert.Equal(WindowState.Minimized, g2.WindowState);
+                Assert.Equal("Minimize All", openGraphs.MinimizeRestoreAllButtonText);
+
+                // 6. Cleanup on close
+                g1.Close();
+                g2.Close();
+                g3.Close();
+                owner.Close();
+                Dispatcher.UIThread.RunJobs();
+                Assert.Empty(openGraphs.Items);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        });
+        if (OperatingSystem.IsWindows())
+        {
+            thread.SetApartmentState(ApartmentState.STA);
+        }
+        thread.Start();
+        thread.Join();
+
+        if (failure is not null)
+        {
+            throw new AggregateException(failure);
+        }
+    }
+
+    [Fact(Explicit = true)]
     public void MainWindowPolish_AndGraphWindowTaskbarBehavior_CapturesLightAndDarkScreenshots()
     {
         Exception? failure = null;
@@ -265,7 +408,10 @@ public sealed class GraphManagementAndMainWindowTests : IDisposable
 
         if (OperatingSystem.IsWindows())
         {
+            if (OperatingSystem.IsWindows())
+        {
             thread.SetApartmentState(ApartmentState.STA);
+        }
         }
 
         thread.Start();
