@@ -280,7 +280,7 @@
                             <TreeDataTemplate DataType="vm:ProjectExplorerProjectItem" ItemsSource="{Binding Children}">
                                 <StackPanel Orientation="Horizontal" Spacing="6" Background="Transparent">
                                     <StackPanel.ContextMenu>
-                                        <ContextMenu>
+                                        <ContextMenu Opened="OnExplorerContextMenuOpened" Closed="OnExplorerContextMenuClosed">
                                             <MenuItem Header="New Worksheet" Command="{Binding NewWorksheetCommand}" />
                                         </ContextMenu>
                                     </StackPanel.ContextMenu>
@@ -302,7 +302,7 @@
                             <DataTemplate DataType="vm:ProjectExplorerWorksheetItem">
                                 <StackPanel Orientation="Horizontal" Spacing="6" Background="Transparent">
                                     <StackPanel.ContextMenu>
-                                        <ContextMenu>
+                                        <ContextMenu Opened="OnExplorerContextMenuOpened" Closed="OnExplorerContextMenuClosed">
                                             <MenuItem Header="Export to Excel..."
                                                       Command="{Binding $parent[Window].((vm:MainWindowShellViewModel)DataContext).ExportWorksheetToExcelCommand}"
                                                       CommandParameter="{Binding}" />
@@ -413,7 +413,7 @@
                                       Background="Transparent"
                                       ToolTip.Tip="{Binding Title}">
                                     <Grid.ContextMenu>
-                                        <ContextMenu>
+                                        <ContextMenu Opened="OnExplorerContextMenuOpened" Closed="OnExplorerContextMenuClosed">
                                             <MenuItem Header="Activate" Click="OnGraphMenuActivateClick" />
                                             <MenuItem Header="Rename" Click="OnGraphMenuRenameClick" />
                                             <Separator />

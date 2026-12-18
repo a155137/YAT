@@ -32,6 +32,7 @@ public partial class MainWindow : Window
     private ListBoxItem? _dropIndicatorContainer;
     private WorksheetViewportDataCoordinator? _viewportCoordinator;
     private WorksheetViewportSessionBridge? _viewportBridge;
+    private int _openContextMenuCount;
 
     public MainWindow()
     {
@@ -266,8 +267,70 @@ public partial class MainWindow : Window
                 // not change), so the title kept its previous width and was clipped. Invalidating the header here
                 // makes the layout pass arrange it again.
                 WorksheetHeader.InvalidateMeasure();
+                ScheduleWorkspaceKeyboardFocusCheck();
                 break;
         }
+    }
+
+    private void OnExplorerContextMenuOpened(object? sender, RoutedEventArgs e)
+        => _openContextMenuCount++;
+
+    private void OnExplorerContextMenuClosed(object? sender, RoutedEventArgs e)
+    {
+        if (_openContextMenuCount > 0)
+        {
+            _openContextMenuCount--;
+        }
+
+        ScheduleWorkspaceKeyboardFocusCheck();
+    }
+
+    private void ScheduleWorkspaceKeyboardFocusCheck()
+        => Dispatcher.UIThread.Post(EnsureWorkspaceKeyboardFocus, DispatcherPriority.Loaded);
+
+    // Ensures keyboard focus stays on a live, visible element inside MainWindow after worksheet creation/switching
+    // or context-menu dismissal (e.g., when a previously focused grid becomes hidden or a closed PopupRoot held focus).
+    private void EnsureWorkspaceKeyboardFocus()
+    {
+        if (!IsVisible
+            || !IsEnabled
+            || _closeApproved
+            || _closeDecisionRunning
+            || _viewModel is null
+            || _openContextMenuCount > 0
+            || OwnedWindows.Any(window => window.IsActive))
+        {
+            return;
+        }
+
+        var focusManager = FocusManager;
+        if (focusManager?.GetFocusedElement() is Control focused
+            && ReferenceEquals(TopLevel.GetTopLevel(focused), this)
+            && focused.IsEffectivelyVisible
+            && focused.IsEffectivelyEnabled)
+        {
+            return;
+        }
+
+        if (_viewModel.HasGridColumns && VirtualizedWorksheetGrid.IsEffectivelyVisible)
+        {
+            VirtualizedWorksheetGrid.Focus();
+            return;
+        }
+
+        if (ProjectExplorerTree.IsEffectivelyVisible)
+        {
+            var container = (_viewModel.ProjectExplorer.SelectedItem is { } selected
+                ? ProjectExplorerTree.TreeContainerFromItem(selected)
+                : null)
+                ?? ProjectExplorerTree.ContainerFromIndex(0);
+            if (container is Control target && target.Focus())
+            {
+                return;
+            }
+        }
+
+        focusManager?.Focus(null);
     }
 
     private void OnOpenGraphsPropertyChanged(object? sender, PropertyChangedEventArgs e)
